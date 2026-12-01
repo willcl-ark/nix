@@ -56,12 +56,17 @@ class BotTests(unittest.TestCase):
                     "body": "",
                     "labels": ["Tests", "Wallet"],
                     "base_ref": "master",
+                    "draft": False,
                 },
             )
             issue["body"] = "Review the mirrored PR."
             self.assertEqual(
                 forgejo.pull_request_context(self.bot_config, "token", 36670)["body"],
                 issue["body"],
+            )
+            issue["draft"] = True
+            self.assertTrue(
+                forgejo.pull_request_context(self.bot_config, "token", 36670)["draft"]
             )
             del issue["base"]
             with self.assertRaisesRegex(ValueError, "invalid pull request$"):

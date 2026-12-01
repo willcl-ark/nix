@@ -687,6 +687,7 @@ def pull_request_context(bot_config, token, number):
         "title": title,
         "body": description or "",
         "labels": sorted({label["name"] for label in labels}),
+        "draft": pull.get("draft") is True,
     }
 
 
