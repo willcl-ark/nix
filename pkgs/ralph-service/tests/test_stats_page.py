@@ -265,6 +265,13 @@ class StatsPageTests(unittest.TestCase):
             self.assertNotIn("https://forge.example/bitcoin/bitcoin/pulls/123", gui)
             self.assertIn('href="../../../index.html"', gui)
 
+            pr = (output / "reviews/pr-123.html").read_text()
+            self.assertIn("https://forge.example/bitcoin/bitcoin/pulls/123", pr)
+            self.assertIn("https://github.com/bitcoin-core/gui-qml/pull/123", pr)
+            gui_pr = (output / "repos/gui/reviews/pr-123.html").read_text()
+            self.assertIn("https://github.com/bitcoin-core/gui-qml/pull/123", gui_pr)
+            self.assertNotIn("https://forge.example/bitcoin/bitcoin/pulls/123", gui_pr)
+
             # Finished reviews appear in the month they started; every
             # repository's Tokens page reads the same files.
             (month,) = summary["token_months"].values()
@@ -289,6 +296,50 @@ class StatsPageTests(unittest.TestCase):
             ledger.fail(unfinished)
             again = stats.collect_stats(root, reports, repositories=repositories)
             self.assertEqual(again["token_months"], summary["token_months"])
+
+    def test_pr_pages_include_exact_matches_and_remove_obsolete_prs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            count = stats_page.LIST_PAGE_SIZE + 1
+            reviews = [
+                {
+                    "number": 123,
+                    "job_id": index,
+                    "report_name": f"123-run-{index}.html",
+                }
+                for index in range(count)
+            ]
+            other = {"number": 1234, "report_name": "1234-run.html"}
+            summary = {"reviews": [*reviews, other]}
+            stats_page.save_stats(
+                output,
+                summary,
+                "https://example.com/repo",
+                "https://example.com/reports",
+                archive_base_url="https://reports.example.org/traces",
+            )
+            path = output / "reviews/pr-123.html"
+            page = path.read_text()
+            self.assertIn("<h1>Reviews for PR #123</h1>", page)
+            self.assertEqual(
+                page.count('href="https://example.com/reports/123-run-'), count
+            )
+            self.assertNotIn("1234-run.html", page)
+            self.assertLess(
+                page.index(f"123-run-{count - 1}.html"), page.index("123-run-0.html")
+            )
+            self.assertTrue((output / "reviews/pr-1234.html").is_file())
+
+            summary["reviews"] = [other]
+            stats_page.save_stats(
+                output,
+                summary,
+                "https://example.com/repo",
+                "https://example.com/reports",
+                archive_base_url="https://reports.example.org/traces",
+            )
+            self.assertFalse(path.exists())
+            self.assertTrue((output / "reviews/pr-1234.html").is_file())
 
     def test_timestamp_refresh_preserves_pages_and_removes_obsolete_agents(self):
         with tempfile.TemporaryDirectory() as directory:

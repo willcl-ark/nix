@@ -272,6 +272,10 @@ updates address earlier findings, using its own checkout and usage ledger under
 old PR updates. See [reports and statistics](../../pkgs/ralph-service/operations.md#reports-and-statistics)
 for interpretation, backfill and cache recovery.
 
+The statistics refresh writes `reviews/pr-<number>.html` under `reportDir/stats/`
+and under each repository's stats directory. A reverse proxy can map
+`/stats/reviews/?pr=<number>` to the exact PR page on the server.
+
 The Overview page counts cyber refusals and the Reviews page filters them. It identifies
 explicit provider cybersecurity refusals, tags affected reviews `[cyber]` with
 the stages and models in a tooltip, and links to their reports. Each review

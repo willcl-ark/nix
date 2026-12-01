@@ -2036,14 +2036,18 @@ def _stage_html(summary, stage, repository_url, archive_base_url):
     return _page(str(stage.get("stage", "Agent")), summary, body, "../", "Agents")
 
 
-def _reviews_html(summary, repository_url, report_base_url):
+def _reviews_html(summary, repository_url, report_base_url, *, number=None):
+    title = "Reviews" if number is None else f"Reviews for PR #{number}"
+    description = (
+        "Search saved reviews by PR, commit or outcome. " if number is None else ""
+    )
     body = (
-        '<h1>Reviews</h1><p class="subtitle">Search saved reviews by PR, commit or outcome. Severity is estimated by Ralph.</p>'
+        f'<h1>{title}</h1><p class="subtitle">{description}Severity is estimated by Ralph.</p>'
         + '<section class="reviews-list">'
         + _reviews_table(_sorted_reviews(summary), repository_url, report_base_url)
         + "</section>"
     )
-    return _page("Reviews", summary, body, "../", "Reviews")
+    return _page(title, summary, body, "../", "Reviews")
 
 
 def _addressed_html(summary, repository_url, report_base_url):
@@ -2931,6 +2935,25 @@ def save_stats(
         ("addressed/index.html", _addressed_html),
     ):
         write(name, render(summary, repository_url, report_base_url))
+    reviews_by_pr = {}
+    for review in _list(summary.get("reviews")):
+        number = _pr_number(review)
+        if number is not None:
+            reviews_by_pr.setdefault(number, []).append(review)
+    for number, reviews in reviews_by_pr.items():
+        write(
+            f"reviews/pr-{number:d}.html",
+            _reviews_html(
+                {**summary, "reviews": reviews},
+                repository_url,
+                report_base_url,
+                number=number,
+            ),
+        )
+    for path in (output_dir / "reviews").glob("pr-*.html"):
+        match = re.fullmatch(r"pr-([1-9][0-9]*)\.html", path.name)
+        if match and int(match[1]) not in reviews_by_pr:
+            path.unlink(missing_ok=True)
     write("limits/index.html", _limits_html(summary, repository_url, archive_base_url))
     write("usage/index.html", _usage_html(summary))
     write("tokens/index.html", _tokens_html(summary, repository_url, report_base_url))

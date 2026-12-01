@@ -193,6 +193,11 @@ stage or used a changed stage model, and days with a new engine code or
 configuration version. Configurations differ between repositories; a repository's
 first one is not a change.
 
+On `review.fish.foo`, use `/stats/reviews/?pr=30036` to open all saved reviews
+for that exact PR number. The same number can exist in several repositories.
+Append the same query to a repository's Reviews URL to search just that repository.
+The filtered HTML includes report links and can be fetched without JavaScript.
+
 The Overview page counts saved reviews with explicit provider cyber refusals once
 per review, even when several stages fail. On the Reviews page, select **Cyber
 refusals** in the Show filter to find affected reports.
