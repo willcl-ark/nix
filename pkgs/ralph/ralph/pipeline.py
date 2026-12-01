@@ -879,7 +879,11 @@ def review_with_independent_passes(
         )
 
     select_profile()
-    log_plan("routing", mode=routing_mode, strategy=strategy.name)
+    log_plan(
+        "routing",
+        mode="draft" if concept_only else routing_mode,
+        strategy=strategy.name,
+    )
     historical_context = None
     notes = None
     test_paths = sorted(
