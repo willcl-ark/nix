@@ -2453,7 +2453,16 @@ class PipelineTests(unittest.TestCase):
             stage = kwargs["stage_name"]
             calls[stage] = kwargs
             if stage == "archaeologist":
-                return archaeology()
+                # The judge links only the first; drafts need not cite them all.
+                return archaeology(
+                    {
+                        **assessment(),
+                        "citations": [
+                            "https://example.invalid/o/r/pulls/42",
+                            "https://example.invalid/o/r/pulls/7",
+                        ],
+                    }
+                )
             if stage == "alternatives":
                 return json.dumps({"coverage": COMPLETE, "alternatives": []})
             if stage == "concept_verifier":
@@ -2499,10 +2508,58 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(self.debug["stages"]["independent"]["status"], "skipped")
         self.assertEqual(self.debug["coverage"]["status"], "complete")
         self.assertEqual(self.debug["concept_assessment"]["status"], "verified")
+        self.assertEqual(self.debug["concept_assessment"]["edited_by"], "judge")
         self.assertFalse(self.result.concept_concern)
         self.assertIn(final_comment.DRAFT_NOTICE, content)
         self.assertIn(assessment()["recommendation"], content)
         self.assertNotIn("Review completed with no actionable findings", content)
+
+    def test_draft_concept_appears_whatever_the_verifier_and_judge_decide(self):
+        self.source = {**self.source, "draft": True}
+        self.plan = Mock(side_effect=AssertionError("Drafts skip routing"))
+        verdict = {
+            "disposition": "drop",
+            "reason": "The adoption claim is unsupported.",
+        }
+        judged = []
+
+        def review(*args, **kwargs):
+            stage = kwargs["stage_name"]
+            if stage == "archaeologist":
+                return archaeology({**assessment(), "alternatives": []})
+            if stage == "alternatives":
+                return json.dumps({"coverage": COMPLETE, "alternatives": []})
+            if stage == "concept_verifier":
+                return concept_verification(
+                    concept={
+                        **verdict,
+                        "proposed_review": "undetermined",
+                        "review_reason": "Adoption is unknown.",
+                    }
+                )
+            raise AssertionError(f"Drafts do not run {stage}")
+
+        def judge(*args, **kwargs):
+            payload = json.loads(args[1].split("Judgment input:\n")[1])
+            judged.append(payload["concept_assessment"]["verifier_verdict"])
+            return self.judge(*args, **kwargs)
+
+        unavailable = Mock(side_effect=TimeoutError("Judge unavailable"))
+        for judge_stage, edited_by in ((judge, "judge"), (unavailable, "fallback")):
+            with self.subTest(edited_by=edited_by):
+                self.debug = {}
+                content = self.run_review(
+                    review, archaeology_enabled=True, judge=judge_stage
+                )
+                self.assertIn(assessment()["recommendation"], content)
+                self.assertEqual(
+                    self.debug["concept_assessment"]["edited_by"], edited_by
+                )
+                self.assertEqual(self.debug["concept_assessment"]["status"], "verified")
+                self.assertEqual(
+                    self.debug["coverage"]["verification"]["status"], "complete"
+                )
+        self.assertEqual(judged, [verdict])
 
     def test_draft_without_archaeology_keeps_code_review(self):
         self.source = {**self.source, "draft": True}

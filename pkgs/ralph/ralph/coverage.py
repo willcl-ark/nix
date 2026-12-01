@@ -87,6 +87,8 @@ def summarize(debug):
     concept_reason = (
         concept.get("reason") if concept.get("disposition") == "unresolved" else None
     )
+    # A draft's judge only words its concept assessment, which always appears.
+    draft = (debug.get("routing") or {}).get("mode") == "draft"
 
     def issue(name, category, reason, kind="caveat"):
         item = {"stage": name, "category": category, "kind": kind, "reason": reason}
@@ -115,7 +117,7 @@ def summarize(debug):
             continue
         category = (
             "context"
-            if name in CONTEXT_STAGES
+            if name in CONTEXT_STAGES or (draft and name == "judge")
             else "verification"
             if name in {"verifier", "backport_assessment", "judge"}
             else "inspection"

@@ -57,7 +57,7 @@ source-verification and judge attribution alongside approved wording.
 | Decisive evidence is missing or mismatched | Withhold that finding and record the missing evidence. |
 | Concept objection is unsupported or invalid | Withhold the objection; retain eligible code findings. |
 | Judge drops or cannot settle a finding | Withhold it from publication and retain the decision in the trace. |
-| Judge fails or returns invalid accounting | Withhold pending findings; no wording fallback. |
+| Judge fails or returns invalid accounting | Withhold pending findings; no wording fallback, except for a [draft](#draft-reviews) concept assessment. |
 
 The verifier may merge supplied candidates with the same root cause but cannot
 introduce code findings. Every decision must account for supplied candidate IDs.
@@ -221,10 +221,17 @@ reconciliation, code verification and experiments, and records routing mode
 `draft`. Historical research runs in full mode. The archaeologist uses
 historical_context's model, reasoning effort and output limit in place of its
 own. The concept verifier and judge receive the
-[draft instructions](../agents/shared/draft.md) and may publish a supported
-favorable assessment, since a draft asks whether its approach is worth pursuing.
-Comments and reports open with a notice that only the concept was reviewed.
-Earlier findings stay unresolved until a code review runs.
+[draft instructions](../agents/shared/draft.md).
+
+A draft asks whether its approach is worth pursuing, so its assessment always
+appears. The concept verifier's verdict reaches the judge as `verifier_verdict`
+rather than deciding publication, and the judge states which claims remain
+unconfirmed. The judge's summary may link a subset of the verified citations but
+no others. If the judge fails or its wording fails validation, the archaeologist's
+recommendation is published with all of its citations, recorded as edited by
+`fallback`. The judge's failure then reduces context coverage instead of
+failing the review. Comments and reports open with a notice that only the
+concept was reviewed. Earlier findings stay unresolved until a code review runs.
 
 ## Backport reviews
 

@@ -423,8 +423,12 @@ def _verify_concept(
             for decision in result["alternatives"]
             if decision["disposition"] == "publish"
         ]
-        verified_concept = (
-            {
+        # A draft's assessment is its whole review, so the verdict shapes the
+        # judge's wording instead of deciding whether the assessment appears.
+        if result["concept"]["disposition"] == "publish" or (
+            draft and concept_candidate is not None
+        ):
+            verified_concept = {
                 **concept_candidate,
                 "proposed_review": result["concept"]["proposed_review"],
                 "review_reason": result["concept"]["review_reason"],
@@ -434,9 +438,10 @@ def _verify_concept(
                     if source == "concept_candidate"
                 ],
             }
-            if result["concept"]["disposition"] == "publish"
-            else None
-        )
+            if draft:
+                verified_concept["verifier_verdict"] = {
+                    key: result["concept"][key] for key in ("disposition", "reason")
+                }
         verified_alternatives = [
             option
             for source, option in selected_alternatives
@@ -460,6 +465,15 @@ def _verify_concept(
         raise
     except Exception as exc:
         _record_validation_failure(stages["concept_verifier"], exc)
+        if draft and concept_candidate is not None:
+            verified_concept = {
+                **concept_candidate,
+                "alternatives": [],
+                "verifier_verdict": {
+                    "disposition": "unresolved",
+                    "reason": "Concept verification did not complete.",
+                },
+            }
     return verified_concept, verified_alternatives
 
 
@@ -563,7 +577,9 @@ def _historical_input(context):
     }
 
 
-def _judge_findings(run_stage, prompt_config, review, snapshot, verified, debug):
+def _judge_findings(
+    run_stage, prompt_config, review, snapshot, verified, debug, draft=False
+):
     stages = debug["stages"]
     findings = []
     concept_summary = None
@@ -596,7 +612,7 @@ def _judge_findings(run_stage, prompt_config, review, snapshot, verified, debug)
                 protocol.JUDGE_SCHEMA,
             )
             result, findings, concept_summary = protocol.judgment(
-                answer, verified.findings, verified.concept, snapshot
+                answer, verified.findings, verified.concept, snapshot, draft=draft
             )
             stages["judge"].update(result)
             decisions = result["decisions"]
@@ -635,6 +651,14 @@ def _judge_findings(run_stage, prompt_config, review, snapshot, verified, debug)
             judgment=concept,
             summary=concept_summary,
             edited_by="judge",
+        )
+    if draft and concept_summary is None and verified.concept is not None:
+        # Without approved wording, a draft still gets the assessment itself.
+        concept_summary = protocol.concept_summary(
+            verified.concept, verified.concept["review_reason"]
+        )
+        debug["concept_assessment"].update(
+            status="verified", summary=concept_summary, edited_by="fallback"
         )
     by_candidates = {
         tuple(verified.candidate_ids[decision["finding_id"]]): decision
@@ -1438,7 +1462,7 @@ def review_with_independent_passes(
         run_stage, runtime, prompt_config, review, snapshot, verified.findings
     )
     findings, concept_summary = _judge_findings(
-        run_stage, prompt_config, review, snapshot, verified, debug
+        run_stage, prompt_config, review, snapshot, verified, debug, concept_only
     )
     finding_candidates = verified.candidate_ids
     verified_alternatives = verified.alternatives

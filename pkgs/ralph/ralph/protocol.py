@@ -1187,7 +1187,7 @@ def challenge(text, candidates, snapshot):
     return result
 
 
-def judgment(text, verified_findings, verified_concept, snapshot):
+def judgment(text, verified_findings, verified_concept, snapshot, *, draft=False):
     result = json.loads(text)
     _object(result, JUDGE_SCHEMA["properties"])
     _coverage(result["coverage"])
@@ -1266,7 +1266,9 @@ def judgment(text, verified_findings, verified_concept, snapshot):
                 _text(concept, ("summary",))
                 urls = _summary_urls(concept["summary"])
                 citations = set(_concept_citations(verified_concept))
-                if citations - urls:
+                # A draft summary is broader than an objection and cannot carry
+                # every source; the run archive keeps the complete assessment.
+                if citations - urls and not draft:
                     raise InvalidReview("Judge omitted a concept citation")
                 if urls - citations:
                     raise InvalidReview("Judge added an unverified concept citation")
