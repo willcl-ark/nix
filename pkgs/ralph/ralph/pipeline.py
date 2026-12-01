@@ -365,7 +365,13 @@ def _verify_candidates(
 
 
 def _verify_concept(
-    run_stage, input_text, prompt_config, concept_candidate, blind_alternatives, debug
+    run_stage,
+    input_text,
+    prompt_config,
+    concept_candidate,
+    blind_alternatives,
+    debug,
+    draft=False,
 ):
     stages = debug["stages"]
     if concept_candidate is None and not blind_alternatives:
@@ -391,7 +397,7 @@ def _verify_concept(
             protocol.CONCEPT_VERIFIER_SCHEMA,
         )
         result = protocol.concept_verification(
-            answer, concept_candidate, blind_alternatives
+            answer, concept_candidate, blind_alternatives, draft=draft
         )
         stages["concept_verifier"]["coverage"] = result["coverage"]
         previous_concept = debug.get("concept_assessment", {})
@@ -777,9 +783,12 @@ def review_with_independent_passes(
     is_current = runtime.is_current
     research_evidence = case.research_evidence
     backport_evidence = case.backport_evidence
+    concept_only = archaeology and (case.source or {}).get("draft") is True
     feedback_packet = (
         case.review_feedback
-        if case.review_feedback and case.review_feedback.get("findings")
+        if case.review_feedback
+        and case.review_feedback.get("findings")
+        and not concept_only
         else None
     )
     feedback_mappings = None
@@ -816,9 +825,27 @@ def review_with_independent_passes(
 
     debug["pipeline_stage"] = "routing"
     strategy = prompt_config.strategy
-    plan = routing.plan_review(
-        runtime, review, snapshot, prompt_config, debug, routing_mode
-    )
+    if concept_only:
+        plan = routing.draft_plan(prompt_config, debug)
+        # Drafts skip code review, so the concept assessment gets the
+        # research model's settings instead.
+        research = prompt_config.profile.stages["historical_context"]
+        prompt_config = replace(
+            prompt_config,
+            profile=prompt_config.profile.with_stages(
+                {
+                    "archaeologist": {
+                        "model": research.model,
+                        "reasoning_effort": research.reasoning_effort,
+                        "max_output_tokens": research.max_output_tokens,
+                    }
+                }
+            ),
+        )
+    else:
+        plan = routing.plan_review(
+            runtime, review, snapshot, prompt_config, debug, routing_mode
+        )
     debug["profile_selection"] = {
         "requested": prompt_config.profile.name,
         "effective": prompt_config.profile.name,
@@ -838,7 +865,7 @@ def review_with_independent_passes(
             )
 
     def log_plan(event, **fields):
-        agents = {"independent", *plan["audits"]}
+        agents = set() if concept_only else {"independent", *plan["audits"]}
         if plan["tier"] == "sensitive":
             agents.update(ADVERSARIAL_STAGES)
         progress.emit(
@@ -884,6 +911,8 @@ def review_with_independent_passes(
         if backport_evidence is not None:
             input_text = _backport_input(input_text, backport_evidence)
             prompt += "\n\n" + prompt_config.audit_prompts["backport"]
+        if concept_only and name in {"concept_verifier", "judge"}:
+            prompt += "\n\n" + prompt_config.audit_prompts["draft"]
         # Read the current plan after any discovery-driven escalation.
         return _run_stage(
             runtime,
@@ -1081,7 +1110,7 @@ def review_with_independent_passes(
             }
         return concept, None
 
-    selected = {"independent", *plan["audits"]}
+    selected = set() if concept_only else {"independent", *plan["audits"]}
     if plan["tier"] == "sensitive":
         selected.update(ADVERSARIAL_STAGES)
 
@@ -1366,18 +1395,41 @@ def review_with_independent_passes(
         raise model.StaleReview()
     if backport_evidence is not None:
         _assess_backport(run_stage, review, backport_evidence, debug)
-    verified = _verify_candidates(
-        run_stage,
-        review,
-        prompt_config,
-        candidates,
-        snapshot,
-        concept_candidate,
-        debug,
-        feedback_packet,
-        feedback_mappings,
-        alternatives_candidate,
-    )
+    if concept_only:
+        stages["reconciliation"] = {"status": "skipped", "reason": routing.DRAFT_REASON}
+        stages["verifier"] = {
+            "status": "skipped",
+            "reason": routing.DRAFT_REASON,
+            "required": False,
+            "decisions": [],
+        }
+        debug["decisions"] = []
+        verified = VerifiedReview(
+            [],
+            {},
+            *_verify_concept(
+                run_stage,
+                review,
+                prompt_config,
+                concept_candidate,
+                alternatives_candidate,
+                debug,
+                draft=True,
+            ),
+        )
+    else:
+        verified = _verify_candidates(
+            run_stage,
+            review,
+            prompt_config,
+            candidates,
+            snapshot,
+            concept_candidate,
+            debug,
+            feedback_packet,
+            feedback_mappings,
+            alternatives_candidate,
+        )
     _write_majors(
         run_stage, runtime, prompt_config, review, snapshot, verified.findings
     )
@@ -1506,6 +1558,7 @@ def review_with_independent_passes(
         review_tier=plan["tier"],
         verification_failed=debug["coverage"]["verification"]["status"] == "failed",
         comment_format=comment_format,
+        draft=concept_only,
     )
     concept_concern = (
         verified.concept is not None

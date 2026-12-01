@@ -28,6 +28,7 @@ ADVERSARIAL_PROFILES = ("consensus", "wallet", "p2p")
 SHARED_PROMPTS = {
     "common": "shared/discovery.md",
     "backport": "shared/backport.md",
+    "draft": "shared/draft.md",
     "concept_verifier": "verifier/concept.md",
     **{name: f"adversarial/domains/{name}.md" for name in ADVERSARIAL_PROFILES},
 }

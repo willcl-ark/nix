@@ -5,6 +5,7 @@ from pathlib import Path
 from threading import Barrier
 from unittest.mock import Mock, patch
 
+import final_comment
 from ralph import (
     config,
     coverage,
@@ -2427,6 +2428,94 @@ class PipelineTests(unittest.TestCase):
         self.assertFalse(self.result.concept_concern)
         self.assertNotIn(concern["recommendation"], self.result.content)
         self.assertEqual(self.result.findings, [])
+
+    def test_draft_publishes_a_favourable_concept_without_code_review(self):
+        self.source = {**self.source, "draft": True}
+        self.plan = Mock(side_effect=AssertionError("Drafts skip routing"))
+        research = self.prompts.profile.stages["historical_context"]
+        packet = {
+            "repository": self.source["repository"],
+            "number": self.source["number"],
+            "revisions": {"new_head": self.snapshot.head_sha},
+            "findings": [
+                {
+                    "key": "previous:1",
+                    **self.published,
+                    "id": "finding:1",
+                    "finding_id": "finding:1",
+                }
+            ],
+            "comments": [],
+        }
+        calls = {}
+
+        def review(*args, **kwargs):
+            stage = kwargs["stage_name"]
+            calls[stage] = kwargs
+            if stage == "archaeologist":
+                return archaeology()
+            if stage == "alternatives":
+                return json.dumps({"coverage": COMPLETE, "alternatives": []})
+            if stage == "concept_verifier":
+                return concept_verification(
+                    concept={
+                        "disposition": "publish",
+                        "reason": "The assessment is supported as written.",
+                        "proposed_review": "continue",
+                        "review_reason": "No material concept concern.",
+                    },
+                    alternatives=[
+                        {
+                            "source": "concept_candidate",
+                            "index": 0,
+                            "disposition": "drop",
+                            "reason": "Doing nothing is not a useful alternative here.",
+                        }
+                    ],
+                )
+            raise AssertionError(f"Drafts do not run {stage}")
+
+        def judge(*args, **kwargs):
+            calls["judge"] = kwargs
+            return self.judge(*args, **kwargs)
+
+        content = self.run_review(
+            review, archaeology_enabled=True, review_feedback=packet, judge=judge
+        )
+
+        self.assertEqual(
+            set(calls), {"archaeologist", "alternatives", "concept_verifier", "judge"}
+        )
+        archaeologist = calls["archaeologist"]
+        self.assertEqual(archaeologist["model"], research.model)
+        self.assertEqual(archaeologist["reasoning_effort"], research.reasoning_effort)
+        self.assertEqual(archaeologist["max_output_tokens"], research.max_output_tokens)
+        draft_prompt = self.prompts.audit_prompts["draft"]
+        self.assertIn(draft_prompt, calls["concept_verifier"]["prompt"])
+        self.assertIn(draft_prompt, calls["judge"]["prompt"])
+        self.assertNotIn(draft_prompt, archaeologist["prompt"])
+        self.assertEqual(self.debug["routing"]["mode"], "draft")
+        self.assertEqual(self.debug["stages"]["reconciliation"]["status"], "skipped")
+        self.assertEqual(self.debug["stages"]["independent"]["status"], "skipped")
+        self.assertEqual(self.debug["coverage"]["status"], "complete")
+        self.assertEqual(self.debug["concept_assessment"]["status"], "verified")
+        self.assertFalse(self.result.concept_concern)
+        self.assertIn(final_comment.DRAFT_NOTICE, content)
+        self.assertIn(assessment()["recommendation"], content)
+        self.assertNotIn("Review completed with no actionable findings", content)
+
+    def test_draft_without_archaeology_keeps_code_review(self):
+        self.source = {**self.source, "draft": True}
+        self.tier, self.audits = "routine", []
+        seen = []
+
+        def review(*args, **kwargs):
+            seen.append(kwargs["stage_name"])
+            return discovery()
+
+        content = self.run_review(review)
+        self.assertEqual(seen, ["independent"])
+        self.assertNotIn(final_comment.DRAFT_NOTICE, content)
 
 
 if __name__ == "__main__":

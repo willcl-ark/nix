@@ -81,6 +81,7 @@ research result can stop the selected code-review stages.
 | Overview requests sensitive review from a lower tier | Add all general audits and profiles, excluding script. |
 | A focused audit requests sensitive review from a lower tier | Add adversarial, state and concurrency; keep selected profiles, or use all profiles if none were selected. |
 | Consensus domain or conservative fallback | Promote remaining stages to high settings, preserving explicit stage overrides. |
+| Draft PR with archaeology enabled | Skip routing and code review; run full historical research and the concept stages. See [draft reviews](../docs/engine.md#draft-reviews). |
 
 
 Path rules add required audits for tests, production code, synchronization,

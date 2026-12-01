@@ -205,12 +205,26 @@ actionable objection or one evidence-backed optional alternative with stated
 tradeoffs. Conceptual feedback has no finding ID, severity or artificial source
 location. The judge may approve it without any eligible code findings; failure
 produces no fallback wording. Optional alternatives render from verifier-approved
-fields. Favorable assessments and rejected alternatives remain in diagnostics.
+fields. Favorable assessments and rejected alternatives remain in diagnostics,
+except in draft reviews.
 
 Reports distinguish completed research from published assessments and retain
 both proposed and verified recommendations. These counts measure output, not
 recommendation quality. Use [frozen evaluation](../../../modules/ralph/evaluation.md)
 for repeatable comparisons; a live rerun can see newer discussion.
+
+## Draft reviews
+
+When archaeology is enabled and the PR source is marked `draft`, the current
+engine reviews only the concept. It skips the router, discovery, challenge,
+reconciliation, code verification and experiments, and records routing mode
+`draft`. Historical research runs in full mode. The archaeologist uses
+historical_context's model, reasoning effort and output limit in place of its
+own. The concept verifier and judge receive the
+[draft instructions](../agents/shared/draft.md) and may publish a supported
+favorable assessment, since a draft asks whether its approach is worth pursuing.
+Comments and reports open with a notice that only the concept was reviewed.
+Earlier findings stay unresolved until a code review runs.
 
 ## Backport reviews
 

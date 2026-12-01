@@ -800,7 +800,7 @@ def _alternative_decisions(decisions, concept_assessment, blind_alternatives):
         raise InvalidReview("Public feedback may include at most one alternative")
 
 
-def _concept_decision(concept, concept_assessment):
+def _concept_decision(concept, concept_assessment, draft=False):
     _object(concept, CONCEPT_VERIFICATION["properties"])
     if concept["disposition"] not in ("publish", "drop", "unresolved", "no_concern"):
         raise InvalidReview("Invalid concept disposition")
@@ -809,7 +809,8 @@ def _concept_decision(concept, concept_assessment):
         if concept_assessment is None:
             raise InvalidReview("Concept assessment had no archaeology candidate")
         _concept_assessment(concept_assessment)
-        if concept_assessment["assessment"] == "worth_pursuing":
+        # A draft asks whether its approach is worth pursuing; a yes answers it.
+        if concept_assessment["assessment"] == "worth_pursuing" and not draft:
             raise InvalidReview("Favorable concept assessments are not public feedback")
     _review_proposal(
         concept["proposed_review"],
@@ -850,7 +851,9 @@ def _verified_finding(finding, snapshot, *, allow_commit=False):
     )
 
 
-def concept_verification(text, concept_candidate=None, blind_alternatives=None):
+def concept_verification(
+    text, concept_candidate=None, blind_alternatives=None, *, draft=False
+):
     result = json.loads(text)
     _object(result, CONCEPT_VERIFIER_SCHEMA["properties"])
     _coverage(result["coverage"])
@@ -871,7 +874,7 @@ def concept_verification(text, concept_candidate=None, blind_alternatives=None):
     concept = result["concept"]
     result["concept_validation_error"] = None
     try:
-        _concept_decision(concept, concept_candidate)
+        _concept_decision(concept, concept_candidate, draft)
     except InvalidReview as exc:
         error = str(exc)
         concept = {

@@ -114,6 +114,34 @@ def full_plan(reason, strategy=None):
     }
 
 
+DRAFT_REASON = "Draft pull request: concept review only."
+
+
+def draft_plan(prompt_config, debug):
+    """Research the concept of a draft; its code is reviewed once it is ready."""
+    strategy = prompt_config.strategy
+    plan = {
+        **full_plan(DRAFT_REASON, strategy),
+        "tier": "routine",
+        "audits": [],
+        "profiles": [],
+    }
+    debug.setdefault("stages", {})["router"] = {
+        "model": prompt_config.models["router"],
+        "status": "skipped",
+        "reason": DRAFT_REASON,
+        "turns": [],
+        "tools": [],
+    }
+    debug["routing"] = {
+        "mode": "draft",
+        "strategy": strategy.name,
+        "proposed": plan,
+        "selected": plan,
+    }
+    return plan
+
+
 def validate_plan(text, paths, strategy=None):
     strategy = strategy or ReviewStrategy.load()
     result = json.loads(text)

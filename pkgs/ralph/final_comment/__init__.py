@@ -99,6 +99,10 @@ def _render_sections(template, sections):
 # A display limit only. Review reports and structured exports retain every finding.
 COMMENT_FINDING_LIMIT = 6
 SEVERITY_ORDER = ("critical", "major", "minor", "suggestion")
+DRAFT_NOTICE = (
+    "This is a draft pull request, so Ralph reviewed only its concept. "
+    "Code review runs on the first push after it is marked ready for review."
+)
 
 
 def _ordered_findings(findings):
@@ -195,6 +199,7 @@ def render(
     head_sha=None,
     repository_url=None,
     base_sha=None,
+    draft=False,
 ):
     """Render a bounded PR comment using the approved finding summaries."""
     comment_format = (
@@ -231,7 +236,7 @@ def render(
         sections["backport"] = Template(comment_format["backport"]).substitute(
             verdict=backport["verdict"], summary=backport["summary"], details=""
         )
-    notices = []
+    notices = [DRAFT_NOTICE] if draft else []
     if len(findings) > len(selected) and not verification_failed:
         count = len(findings) - len(selected)
         label = f"{count} additional verified finding{'s' if count != 1 else ''} in the Review report"
@@ -255,6 +260,7 @@ def render(
         and not concept_summary
         and not backport
         and not verification_failed
+        and not draft
     ):
         sections["empty"] = (
             "No findings were published from this review."
@@ -286,6 +292,7 @@ def render_report(
     finding_prefix=None,
     finding_suffix=None,
     historical_context=None,
+    draft=False,
 ):
     """Render the approved review; diagnostic detail belongs in the run archive."""
     comment_format = (
@@ -366,6 +373,10 @@ def render_report(
         )
     unconfirmed = _unconfirmed_history(memory)
     sections["overview"] = _severity_counts(findings)
+    if draft:
+        sections["overview"] = "\n\n".join(
+            part for part in (DRAFT_NOTICE, sections["overview"]) if part
+        )
     if unconfirmed:
         sections["overview"] = "\n\n".join(
             part
@@ -392,6 +403,7 @@ def render_report(
         and not concept_summary
         and not backport
         and not verification_failed
+        and not draft
     ):
         sections["empty"] = (
             "The review is inconclusive; no findings were published."

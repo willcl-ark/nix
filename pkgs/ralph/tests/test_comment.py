@@ -92,6 +92,14 @@ class CommentTests(unittest.TestCase):
             )
         self.assertIn(example["findings"][0]["title"], result.stdout)
 
+    def test_draft_notice_replaces_empty_review(self):
+        for render in (final_comment.render, final_comment.render_report):
+            with self.subTest(render=render.__name__):
+                rendered = render([], draft=True)
+                self.assertIn(final_comment.DRAFT_NOTICE, rendered)
+                self.assertNotIn("actionable", rendered)
+                self.assertNotIn(final_comment.DRAFT_NOTICE, render([]))
+
     def test_review_tier_preserves_empty_review_and_is_optional(self):
         rendered = final_comment.render([], review_tier="sensitive")
         self.assertIn("Review tier: sensitive", rendered)

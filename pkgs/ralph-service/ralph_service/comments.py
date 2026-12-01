@@ -33,4 +33,5 @@ def review_comment(result, *, repository_url=None):
         head_sha=result["head_sha"],
         repository_url=repository_url,
         base_sha=result["merge_base"],
+        draft=diagnostics.get("routing", {}).get("mode") == "draft",
     )

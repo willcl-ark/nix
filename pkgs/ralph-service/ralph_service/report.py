@@ -747,6 +747,7 @@ def _public_record(
         record["stage_metrics"] = core_trace.stage_metrics(debug)
         record["concept_assessment"] = _public_concept_assessment(debug)
         record["historical_context"] = _public_historical_context(debug)
+        record["draft"] = (debug.get("routing") or {}).get("mode") == "draft"
         record["finding_attribution"] = _public_attribution(debug)
         record["provisional_findings"] = _provisional_findings(debug)
         record["decisions"] = _public_decisions(debug)
@@ -1479,6 +1480,7 @@ def _html_report(record, archive_url, history_url, *, github_repository=None):
             finding_prefix=finding_prefix,
             finding_suffix=finding_suffix,
             historical_context=record.get("historical_context"),
+            draft=record.get("draft") is True,
         )
     notice = refusal_notice(record)
     if notice:

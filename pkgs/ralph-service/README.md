@@ -364,6 +364,13 @@ needed. See the
 [module guide](../../modules/ralph/README.md#telegram-publishing-and-monitoring)
 for NixOS setup and delivery behavior.
 
+## Draft reviews
+
+The service passes the pull request's `draft` flag from Forgejo or GitHub to the
+engine, which then reviews only the concept. See
+[draft reviews](../ralph/docs/engine.md#draft-reviews). Marking a draft ready
+does not start a review; the next push reviews the code.
+
 ## Backport reviews
 
 Backport PRs receive the core's fidelity and release-branch review. The service
