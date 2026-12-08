@@ -5,21 +5,20 @@ finding; report only concrete risks introduced or worsened by this PR.
 
 ## CMake and targets
 
-Check missing target links, `PRIVATE`/`PUBLIC`/`INTERFACE` propagation,
-`src/CMakeLists.txt` source and header lists, and `find_package` or pkg-config
-fallbacks. Trace option combinations: `BUILD_WALLET=OFF`, `BUILD_GUI=OFF`,
-`BUILD_TX=OFF`, `ENABLE_IPC`, `WITH_ZMQ`, `BUILD_BENCH`, `BUILD_FUZZ_BINARY`,
-and `BUILD_KERNEL_LIB`.
+Check missing target links, `PRIVATE`/`PUBLIC`/`INTERFACE` propagation, target
+source and header lists, and package-discovery fallbacks. Trace optional build
+configurations with wallet, GUI, CLI/tx utilities, IPC, optional backends,
+benchmarks, fuzzers, or kernel library toggled on or off.
 
 ## `depends/`, Guix, and CI
 
-Check SHA256 hashes, patch applicability, and cross-compilation host vs target
-tools. Check Guix reproducibility (timestamps, host paths, archive/link order),
-CI `FILE_ENV` and env-var propagation, ASan/UBSan/TSan/MSan and
-`test_runner.py` flags, and workflow triggers or secret/permission boundaries.
+Check dependency checksums, patch applicability, and cross-compilation host vs
+target tools. Check Guix reproducibility (timestamps, host paths, archive and
+link order), CI environment propagation, sanitizer and test-runner flags, and
+workflow triggers or secret/permission boundaries.
 
 ## Portability
 
-Check glibc vs musl, macOS/BSD/`WIN32` APIs, endianness, 32-bit
+Check glibc vs musl, macOS, BSD, and Windows APIs, endianness, 32-bit
 `size_t`/`long` vs `int64_t` widths, and the C++20 stdlib version floor across
-GCC, Clang, AppleClang, and MSVC.
+supported compilers.

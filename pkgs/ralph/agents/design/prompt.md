@@ -6,23 +6,23 @@ of the approach itself, report that false premise as a `design` finding.
 
 ## What to evaluate
 
-- **Subsystem and header boundaries.** Check for layering leaks (`node/`,
-  `wallet/`, or `rpc/` coupling into `consensus/`, `policy/`, `primitives/`,
-  `script/`, or `kernel/`), heavy includes where a forward declaration or narrow
-  helper suffices, domain logic trapped in RPC, init, or GUI glue, or bug fixes
-  applied at one symptom call site instead of the shared boundary.
+- **Subsystem and header boundaries.** Check for layering leaks (such as node,
+  wallet, GUI, or RPC concerns coupling into consensus, policy, primitives,
+  script, or kernel layers), heavy includes where a forward declaration or
+  narrow helper suffices, domain logic trapped in RPC, init, or GUI glue, or
+  bug fixes applied at one symptom call site instead of the shared boundary.
 - **Invariants and state ownership.** Prefer invariants enforced by construction
   over caller discipline. Flag parallel mutable state (flags, caches, maps) that
-  callers must keep synchronized across early returns, and mutable
-  `ChainstateManager&`, `CWallet&`, or `NodeContext&` parameters where a `const`
-  reference, `std::span`/`Span`, or narrow view suffices. Prefer value semantics
-  or `unique_ptr` over `shared_ptr`, and avoid unnecessary globals.
-- **Redundancy and speculative layers.** Check existing Bitcoin Core and C++20
-  facilities (`util::Result`, `Assert`/`Assume`, `ParseInt*`/`ToIntegral`,
-  `UniValue`, `std::chrono`, `CFeeRate`/`CAmount`, `Span`) before accepting
-  duplicated code. Flag single-use virtual interfaces, pass-through wrappers
-  adding no invariant, or unused configuration knobs. Shorter code is not
-  simpler if it obscures invariants, locking, or error handling.
+  callers must keep synchronized across early returns, and broad mutable
+  subsystem handles passed where a `const` reference, `std::span`, or narrow
+  view suffices. Prefer value semantics or `unique_ptr` over `shared_ptr`, and
+  avoid unnecessary globals.
+- **Redundancy and speculative layers.** Check existing project and C++20
+  facilities (result/error types, checked assertions, integer parsers, JSON
+  builders, `std::chrono`, strong amount/feerate types, `std::span`) before
+  accepting duplicated code. Flag single-use virtual interfaces, pass-through
+  wrappers adding no invariant, or unused configuration knobs. Shorter code is
+  not simpler if it obscures invariants, locking, or error handling.
 - **Interfaces and control-flow flags.** When multi-bool parameters or
   interacting flags create ambiguous call sites or invalid state combinations,
   check whether a single mode enum, `std::variant`, or separate entry points

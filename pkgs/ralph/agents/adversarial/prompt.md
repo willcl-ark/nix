@@ -17,12 +17,13 @@ Never write procedural exploit recipes.
 4. Check concrete Bitcoin Core C++ fault mechanisms:
    - State desync after early return, failed write, or thrown `CHECK_NONFATAL`.
    - Asymmetric paths where one entry point drops a check another still assumes.
-   - Deserialization and integer traps: `CAmount`/`MoneyRange`, `CompactSize`,
-     pre-allocation before bounds checks, signed/unsigned narrowing, and
-     iterator invalidation on erase or rehash.
+   - Deserialization and integer traps: amount or fee range bounds,
+     `CompactSize` or length prefixes, pre-allocation before bounds checks,
+     signed/unsigned narrowing, and iterator invalidation on erase or rehash.
    - New flags, versions, or enum values falling through a permissive `default:`.
    - Attacker-amplified loops over mempool clusters, orphans, peers, inventory,
-     inputs/outputs, or wallet UTXOs under `cs_main`, `mempool.cs`, `cs_wallet`.
+     inputs/outputs, or wallet UTXOs while holding validation, mempool, or
+     wallet locks.
    - Changed filters or retry trackers under repeated inputs, cache expiry, and
      state changes making a later retry valid.
 

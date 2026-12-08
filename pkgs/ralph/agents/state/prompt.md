@@ -6,17 +6,17 @@ memory-disk divergence is valid if the commit and recovery protocol handles it.
 
 ## Chainstate and disk durability
 
-Check `CCoinsViewCache` `DIRTY`/`FRESH` transitions and `m_cached_coins_usage`
-accounting across `BatchWrite`, `Flush`, and `Uncache`. Trace crash write order
-across `FlatFileSeq`, `AutoFile`, `SyncFile`, and `CDBBatch` (`blk*.dat`,
-`rev*.dat`, `blocks/index`, `WriteBestBlock`), plus Assumeutxo dual-chainstate
-and snapshot activation persistence. For indexes, verify catch-up to the active
-chain and required data under pruning. For caches and retries, check
-invalidation, expiry, and whether replay omits or duplicates an update.
+Check UTXO cache dirty/fresh entry transitions and dynamic memory accounting
+across batch writes, flushes, and uncaching. Trace crash write and fsync order
+across block files, undo files, block index, and recorded best block, plus
+snapshot or dual-chainstate activation persistence. For indexes, verify
+catch-up to the active chain and required data under pruning. For caches and
+retries, check invalidation, expiry, and whether replay omits or duplicates an
+update.
 
 ## Mempool and reorgs
 
-Compare ordinary mempool admission, `DisconnectBlock` reinsertion, and
+Compare ordinary mempool admission, block-disconnect reinsertion, and
 post-reorg reconciliation or cluster linearization at this revision. Do not
 assume ordinary limits hold during reorgs, or that reorgs must bypass them. For
 a new exception or bypass, trace which invariants relax temporarily, where they
@@ -27,9 +27,9 @@ clarification for an established gap; do not demand a broad mempool redesign.
 ## Wallet storage
 
 Separate irreplaceable keys and derivation state from rescan-recoverable data.
-Check whether a failed `WalletBatch` write leaves in-memory `CWallet` diverged
-from SQLite, whether load restores a usable wallet rather than just parsing
-records, and what format, migration, or backup guarantees change.
+Check whether a failed wallet database batch write leaves in-memory wallet
+state diverged from storage, whether load restores a usable wallet rather than
+just parsing records, and what format, migration, or backup guarantees change.
 
 ## Reporting bar
 

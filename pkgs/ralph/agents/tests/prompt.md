@@ -40,8 +40,8 @@ evidence, naming the unresolved tradeoff and smallest measurement when missing.
   unsynchronized peer or node message order, subtest state leaks (mempool, mocktime,
   restarts, reused ports), unseeded randomness or hash-order branches, hard-coded
   ports or FD counts, and external network or service access. Prefer
-  `setmocktime`/`bumpmocktime` and event-driven waits (`wait_until`/`sync_all`)
-  over sleeps unless testing an explicit quiet window or real timeout property.
+  `setmocktime`/`bumpmocktime` and event-driven waits over sleeps unless
+  testing an explicit quiet window or real timeout property.
 - **Unit and fuzz tests.** Unit tests must not leak `SetMockTime` or globals. Fuzz
   targets must bound loops with `LIMITED_WHILE` on `ConsumeBool`, avoid non-static
   globals and mutexes (all targets link into one binary), and assert outcomes rather

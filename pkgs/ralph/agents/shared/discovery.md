@@ -14,8 +14,8 @@ Verify these semantics in this revision and build configuration:
 - `assert` and `Assert` stay active in release builds; `false` aborts the node.
 - `Assume` evaluates and returns its `bool` without aborting in release builds;
   trace the post-`false` path.
-- `CHECK_NONFATAL` and `NONFATAL_UNREACHABLE` throw `NonFatalCheckError`; trace
-  the catch boundary before calling it an RPC error or node crash.
+- `CHECK_NONFATAL` and `NONFATAL_UNREACHABLE` throw a non-fatal check error;
+  trace the catch boundary before calling it an RPC error or node crash.
 - Defensive checks are not redundant just because current callers satisfy them;
   keep explicit failure over undefined behavior on unreachable paths.
 - Consensus differs from policy: a mempool or relay policy rejection does not

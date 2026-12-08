@@ -26,15 +26,14 @@ exist. Never suggest deleting code merely because documentation is stale.
 ## False-positive guards
 
 Separate executable uses from declarations, comments, and references inside
-other dead code. Check `#ifdef` guards (`WIN32`, `__APPLE__`, `USE_SQLITE`,
-`ENABLE_WALLET`, `ENABLE_ZMQ`, `ENABLE_IPC`, `ENABLE_EXTERNAL_SIGNER`),
-optional CMake targets, macro registrations (`BOOST_AUTO_TEST_CASE`,
-`FUZZ_TARGET`, `BENCHMARK`, `CRPCCommand`), Qt `Q_INVOKABLE`, `Q_PROPERTY`,
-slots, and signals, virtual dispatch, callbacks, templates, generated code,
-exported APIs, and tests, benchmarks, or fuzzers. Preserve RAII scope and lock
-guards (`LOCK`, `WITH_LOCK`, `ScopeExit`), evaluation side effects, validation,
-security checks, protocol-reserved paths, and deliberate invariant checks whose
-removal would replace explicit failure with undefined behavior.
+other dead code. Check platform and optional-feature preprocessor guards
+(`#ifdef`), optional build targets, macro-registered test, fuzz, benchmark, and
+RPC tables, Qt meta-object properties, slots, and signals, virtual dispatch,
+callbacks, templates, generated code, exported APIs, and tests, benchmarks, or
+fuzzers. Preserve RAII lock and scope guards whose destructors are the side
+effect, evaluation side effects, validation, security checks, protocol-reserved
+paths, and deliberate invariant checks whose removal would replace explicit
+failure with undefined behavior.
 
 ## Reporting
 
