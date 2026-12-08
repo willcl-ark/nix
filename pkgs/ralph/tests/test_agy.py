@@ -1,0 +1,328 @@
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from ralph import agy, config, coverage, engine, model, pipeline, trace, usage
+from ralph.repository import snapshot_repository
+
+
+def _git(directory, *args):
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+    return subprocess.run(
+        ["git", "-C", str(directory), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        env=env,
+    ).stdout.strip()
+
+
+def _make_repo(root):
+    repo = Path(root) / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+    _git(repo, "add", "app.py")
+    _git(repo, "commit", "-q", "-m", "base")
+    base_sha = _git(repo, "rev-parse", "HEAD")
+
+    (repo / "app.py").write_text("x = 2\n", encoding="utf-8")
+    (repo / "new_head_only.py").write_text("secret_pr = True\n", encoding="utf-8")
+    _git(repo, "add", "app.py", "new_head_only.py")
+    _git(repo, "commit", "-q", "-m", "head change")
+    head_sha = _git(repo, "rev-parse", "HEAD")
+    return repo, base_sha, head_sha
+
+
+def _write_fake_agy(directory, body):
+    script = Path(directory) / "fake-agy"
+    script.write_text(f"#!{sys.executable}\n{body}\n", encoding="utf-8")
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return script
+
+
+class AgyBackendTests(unittest.TestCase):
+    def test_agy_review_exports_head_and_base_and_records_metrics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base_sha, head_sha = _make_repo(tmp)
+            snapshot = snapshot_repository(repo, base_sha, head_sha)
+            ledger = usage.Ledger(Path(tmp) / "usage.sqlite3")
+            req_usage = usage.RequestUsage(ledger, "rev-1")
+            observed_path = Path(tmp) / "observed.json"
+
+            fake = _write_fake_agy(
+                tmp,
+                f"""
+import json, os, sys
+from pathlib import Path
+cwd = Path.cwd()
+args = sys.argv[1:]
+add_dir = Path(args[args.index("--add-dir") + 1])
+schema_path = Path(args[args.index("--json-schema") + 1])
+prompt = sys.stdin.read()
+Path({str(observed_path)!r}).write_text(json.dumps({{
+    "cwd_files": sorted(p.name for p in cwd.iterdir()),
+    "add_dir_files": sorted(p.name for p in add_dir.iterdir()),
+    "head_has_git": (cwd / ".git").exists(),
+    "base_has_git": (add_dir / ".git").exists(),
+    "head_content": (cwd / "app.py").read_text(),
+    "base_content": (add_dir / "app.py").read_text(),
+    "schema_loaded": "properties" in json.loads(schema_path.read_text()),
+    "prompt_has_diff": "PR DIFF" in prompt,
+    "cwd_str": str(cwd),
+}}))
+print(json.dumps({{"event": "init", "conversation_id": "conv-123"}}))
+print(json.dumps({{"event": "step_update", "step_update": {{"step_type": "view_file", "state": "DONE"}}}}))
+print(json.dumps({{"event": "result", "result": {{
+    "conversation_id": "conv-123",
+    "status": "SUCCESS",
+    "duration_seconds": 3.5,
+    "num_turns": 2,
+    "structured_output": {{"ok": True}},
+    "usage": {{"input_tokens": 100, "output_tokens": 20, "thinking_tokens": 5, "cache_read_tokens": 10}},
+}}}}))
+""",
+            )
+
+            record = {}
+            answer = agy.agy_review(
+                str(fake),
+                "PR DIFF",
+                snapshot,
+                record,
+                prompt="Review this PR",
+                model="gemini-4-neon-high",
+                stage_name="adversarial_agy",
+                usage=req_usage,
+                response_schema={
+                    "type": "object",
+                    "properties": {"ok": {"type": "boolean"}},
+                },
+                timeout=30,
+            )
+
+            self.assertEqual(json.loads(answer), {"ok": True})
+            observed = json.loads(observed_path.read_text())
+            self.assertEqual(observed["head_content"], "x = 2\n")
+            self.assertEqual(observed["base_content"], "x = 1\n")
+            self.assertFalse(observed["head_has_git"])
+            self.assertFalse(observed["base_has_git"])
+            self.assertIn("new_head_only.py", observed["cwd_files"])
+            self.assertNotIn("new_head_only.py", observed["add_dir_files"])
+            self.assertTrue(observed["schema_loaded"])
+            self.assertTrue(observed["prompt_has_diff"])
+            # Temp workspace must be cleaned up after agy_review returns.
+            self.assertFalse(Path(observed["cwd_str"]).exists())
+
+            metrics = trace.request_metrics([record])
+            self.assertEqual(metrics["model_turns"], 1)
+            self.assertEqual(metrics["tool_calls"], 1)
+            self.assertEqual(metrics["total_input_tokens"], 100)
+            self.assertEqual(metrics["total_output_tokens"], 20)
+            self.assertEqual(metrics["total_cached_tokens"], 10)
+            self.assertEqual(metrics["total_reasoning_tokens"], 5)
+            self.assertEqual(req_usage.summary()["request_count"], 1)
+
+    def test_base_only_export_hides_pr_head_and_git(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base_sha, head_sha = _make_repo(tmp)
+            snapshot = snapshot_repository(repo, base_sha, head_sha)
+            observed_path = Path(tmp) / "observed.json"
+
+            fake = _write_fake_agy(
+                tmp,
+                f"""
+import json, sys
+from pathlib import Path
+cwd = Path.cwd()
+Path({str(observed_path)!r}).write_text(json.dumps({{
+    "has_add_dir": "--add-dir" in sys.argv,
+    "parent_entries": sorted(p.name for p in cwd.parent.iterdir()),
+    "cwd_files": sorted(p.name for p in cwd.iterdir()),
+    "app_content": (cwd / "app.py").read_text(),
+}}))
+print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "structured_output": {{"ok": True}}}}}}))
+""",
+            )
+
+            agy.agy_review(
+                str(fake),
+                "Neutral problem",
+                snapshot,
+                {},
+                prompt="Propose alternatives",
+                model="gemini-4-neon-high",
+                base_only=True,
+                timeout=30,
+            )
+
+            observed = json.loads(observed_path.read_text())
+            self.assertFalse(observed["has_add_dir"])
+            self.assertNotIn("head", observed["parent_entries"])
+            self.assertNotIn("new_head_only.py", observed["cwd_files"])
+            self.assertEqual(observed["app_content"], "x = 1\n")
+
+    def test_nonzero_exit_records_detail_for_coverage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base_sha, head_sha = _make_repo(tmp)
+            snapshot = snapshot_repository(repo, base_sha, head_sha)
+            fake = _write_fake_agy(
+                tmp,
+                'import sys; sys.stderr.write("OAuth token expired\\n"); sys.exit(1)',
+            )
+            record = {"model": "gemini-4-neon-high", "turns": [], "tools": []}
+            with self.assertRaises(agy.AgyError) as ctx:
+                agy.agy_review(
+                    str(fake),
+                    "diff",
+                    snapshot,
+                    record,
+                    prompt="Review",
+                    model="gemini-4-neon-high",
+                    timeout=30,
+                )
+            self.assertEqual(ctx.exception.exit_code, 1)
+            self.assertIn("OAuth token expired", ctx.exception.detail)
+            record["status"] = "failed"
+            record["error_type"] = "AgyError"
+            summary = coverage.summarize({"stages": {"adversarial_agy": record}})
+            self.assertEqual(coverage.lost_stages(summary), ["adversarial_agy"])
+            self.assertIn("OAuth token expired", summary["issues"][0]["reason"])
+
+    def test_timeout_cleans_up_workspace_and_records_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base_sha, head_sha = _make_repo(tmp)
+            snapshot = snapshot_repository(repo, base_sha, head_sha)
+            cwd_file = Path(tmp) / "cwd.txt"
+            fake = _write_fake_agy(
+                tmp,
+                f"import time; from pathlib import Path; Path({str(cwd_file)!r}).write_text(str(Path.cwd())); time.sleep(30)",
+            )
+            record = {}
+            with self.assertRaises(agy.AgyError) as ctx:
+                agy.agy_review(
+                    str(fake),
+                    "diff",
+                    snapshot,
+                    record,
+                    prompt="Review",
+                    model="gemini-4-neon-high",
+                    timeout=1,
+                )
+            self.assertIn("Timed out", ctx.exception.detail)
+            self.assertIn("Timed out", record["error_detail"])
+            self.assertFalse(Path(cwd_file.read_text()).exists())
+
+    def test_cancellation_raises_stale_review(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base_sha, head_sha = _make_repo(tmp)
+            snapshot = snapshot_repository(repo, base_sha, head_sha)
+            fake = _write_fake_agy(tmp, "import time; time.sleep(30)")
+            calls = 0
+
+            def cancelled():
+                nonlocal calls
+                calls += 1
+                return calls > 1
+
+            with self.assertRaises(model.StaleReview):
+                agy.agy_review(
+                    str(fake),
+                    "diff",
+                    snapshot,
+                    {},
+                    prompt="Review",
+                    model="gemini-4-neon-high",
+                    is_cancelled=cancelled,
+                    timeout=30,
+                )
+
+    def test_current_engine_preserves_identity_without_agy_executable(self):
+        saved = engine.load().config
+        self.assertNotIn("agy_executable", saved)
+        with_agy = engine.load(config={"agy_executable": "/nix/store/fake/bin/agy"})
+        self.assertEqual(with_agy.config["agy_executable"], "/nix/store/fake/bin/agy")
+
+    def test_adversarial_agy_failure_is_nonfatal_in_pipeline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base_sha, head_sha = _make_repo(tmp)
+            snapshot = snapshot_repository(repo, base_sha, head_sha)
+            fake = _write_fake_agy(
+                tmp,
+                'import sys; sys.stderr.write("quota exhausted\\n"); sys.exit(1)',
+            )
+            case = engine.ReviewCase(review="diff", snapshot=snapshot)
+            runtime = engine.Runtime(case=case, api_key="key")
+            runtime.agy_executable = str(fake)
+            prompts = config.PromptConfig.load(profile="default")
+
+            def fake_http_review(*args, **kwargs):
+                stage = kwargs["stage_name"]
+                if stage == "verifier":
+                    return json.dumps(
+                        {
+                            "coverage": {"status": "complete", "limitations": []},
+                            "decisions": [],
+                        }
+                    )
+                if stage == "challenger":
+                    return json.dumps({"challenges": []})
+                if stage == "judge":
+                    return json.dumps(
+                        {
+                            "coverage": {"status": "complete", "limitations": []},
+                            "summary": "No issues.",
+                            "decisions": [],
+                        }
+                    )
+                return json.dumps(
+                    {
+                        "coverage": {"status": "complete", "limitations": []},
+                        "requires_sensitive_review": False,
+                        "findings": [],
+                    }
+                )
+
+            plan = {
+                "tier": "sensitive",
+                "audits": [],
+                "profiles": ["consensus"],
+                "evidence": [],
+                "historical_research": {
+                    "mode": "none",
+                    "queries": [],
+                    "reason": "none",
+                },
+            }
+            with (
+                patch.object(model, "openai_review", side_effect=fake_http_review),
+                patch.object(pipeline.routing, "plan_review", return_value=plan),
+            ):
+                result = pipeline.review_with_independent_passes(
+                    case, runtime, prompts, routing_mode="enabled"
+                )
+
+            self.assertIsInstance(result.content, str)
+            agy_stage = runtime.debug["stages"]["adversarial_agy"]
+            self.assertEqual(agy_stage["status"], "failed")
+            self.assertEqual(agy_stage["error_type"], "AgyError")
+            self.assertIn("quota exhausted", agy_stage["error_detail"])
+            self.assertEqual(
+                coverage.lost_stages(runtime.debug["coverage"]), ["adversarial_agy"]
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

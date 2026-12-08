@@ -88,6 +88,11 @@ def configure(value):
     # runs and explicitly selected strategies persist the resolved recipe.
     if "strategy" in value or "prompts" not in value:
         normalized["strategy"] = strategy.to_dict()
+    if value.get("agy_executable") is not None:
+        agy_executable = value["agy_executable"]
+        if not isinstance(agy_executable, str) or not agy_executable.strip():
+            raise ValueError("agy_executable must be a nonempty path")
+        normalized["agy_executable"] = agy_executable
     if normalized["routing_mode"] not in {"enabled", "shadow", "full"}:
         raise ValueError("Unknown routing mode")
     if type(normalized["blind_alternatives"]) is not bool:
@@ -149,6 +154,7 @@ def validate_saved_configuration(configured):
 def run(case, runtime, configured):
     prompt_config = validate_saved_configuration(configured)
     runtime.openai_api_base = configured["openai_api_base"]
+    runtime.agy_executable = configured.get("agy_executable")
     if configured["archaeology"]:
         if (
             not isinstance(case.source, dict)

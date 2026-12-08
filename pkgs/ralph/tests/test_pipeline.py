@@ -2134,7 +2134,12 @@ class PipelineTests(unittest.TestCase):
         usage.summary.return_value = {"request_count": 3}
         rendezvous = Barrier(2)
         inputs = {}
-        candidate_ids = [f"{stage}:1" for stage in pipeline.ADVERSARIAL_STAGES]
+        http_adversarial = [
+            stage
+            for stage in pipeline.ADVERSARIAL_STAGES
+            if high_prompts.profile.stages[stage].backend == "http"
+        ]
+        candidate_ids = [f"{stage}:1" for stage in http_adversarial]
 
         def review(*args, **kwargs):
             stage = kwargs["stage_name"]
@@ -2189,7 +2194,7 @@ class PipelineTests(unittest.TestCase):
         )
         self.assertEqual(
             finding["raised_by_models"],
-            sorted(self.prompts.models[stage] for stage in pipeline.ADVERSARIAL_STAGES),
+            sorted(self.prompts.models[stage] for stage in http_adversarial),
         )
 
     def test_discovery_prompts_place_role_before_domains_and_common(self):

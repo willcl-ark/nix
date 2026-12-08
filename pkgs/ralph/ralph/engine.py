@@ -54,6 +54,7 @@ class Runtime:
         self.case = case
         self.api_key = api_key
         self.openai_api_base = "https://api.openai.com/v1"
+        self.agy_executable = None
         self.usage = usage
         self.is_current = is_current
         self.is_cancelled = is_cancelled
@@ -101,12 +102,36 @@ class Runtime:
         final_timeout=1800,
         experiment_session=None,
         check_answer=None,
+        backend="http",
+        base_only=False,
     ):
-        from .model import openai_review
-
         record = record if record is not None else {}
         self._records.append(record)
         selected_usage = self.usage if usage is _DEFAULT_USAGE else usage
+        if backend == "agy":
+            from .agy import agy_review
+
+            with progress.stage(self.log_context, stage_name, model_name):
+                return agy_review(
+                    self.agy_executable,
+                    input_text,
+                    self.case.snapshot,
+                    record,
+                    prompt=prompt,
+                    model=model_name,
+                    stage_name=stage_name,
+                    usage=selected_usage,
+                    response_schema=response_schema,
+                    reasoning_effort=reasoning_effort,
+                    max_output_tokens=max_output_tokens,
+                    base_only=base_only,
+                    is_current=self.is_current,
+                    is_cancelled=self.is_cancelled,
+                    timeout=timeout,
+                )
+
+        from .model import openai_review
+
         selected_api_base = api_base or self.openai_api_base
         with progress.stage(self.log_context, stage_name, model_name):
             return openai_review(

@@ -47,6 +47,11 @@ def _failure(stage):
             return f"Model response reached its {limit:,}-token output limit."
         return "Model response reached its output-token limit."
     error = stage.get("error_type")
+    if error == "AgyError":
+        detail = stage.get("error_detail")
+        return (
+            f"Antigravity CLI failed: {detail}" if detail else "Antigravity CLI failed."
+        )
     return {
         "HTTPError": "Model API request failed.",
         "StreamError": "Model API stream failed.",

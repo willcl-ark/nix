@@ -26,6 +26,7 @@ DISCOVERY_ORDER = (
     "independent",
     "adversarial",
     "adversarial_claude",
+    "adversarial_agy",
     "concurrency",
     "gui",
     "state",
@@ -38,7 +39,7 @@ DISCOVERY_ORDER = (
     "design",
 )
 DISCOVERY_WORKERS = 6
-ADVERSARIAL_STAGES = ("adversarial", "adversarial_claude")
+ADVERSARIAL_STAGES = ("adversarial", "adversarial_claude", "adversarial_agy")
 POOLED_STAGES = frozenset({*DISCOVERY_ORDER, "archaeologist", "alternatives"})
 FULL_CONTEXT_STAGES = {
     "commit_flow",
@@ -171,6 +172,14 @@ def _run_stage(
                 **(
                     {"experiment_session": experiment_session}
                     if experiment_session is not None
+                    else {}
+                ),
+                **(
+                    {
+                        "backend": settings.backend,
+                        "base_only": settings.tool_set == "base",
+                    }
+                    if settings.backend != "http"
                     else {}
                 ),
             )
@@ -959,6 +968,21 @@ def review_with_independent_passes(
 
     def discover(name, required_test_paths=None):
         nonlocal notes
+        stage_settings = prompt_config.profile.stages[
+            "tests" if name == "tests_followup" else name
+        ]
+        if stage_settings.backend == "agy" and not getattr(
+            runtime, "agy_executable", None
+        ):
+            stages[name] = {
+                "model": stage_settings.model,
+                "backend": "agy",
+                "status": "skipped",
+                "reason": "Antigravity CLI is not configured.",
+                "turns": [],
+                "tools": [],
+            }
+            return None
         prompt_name = "tests" if name == "tests_followup" else name
         required_test_paths = (
             test_paths if required_test_paths is None else required_test_paths

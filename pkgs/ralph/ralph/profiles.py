@@ -15,6 +15,7 @@ STAGE_NAMES = (
     "independent",
     "adversarial",
     "adversarial_claude",
+    "adversarial_agy",
     "script",
     "crypto",
     "concurrency",
@@ -51,8 +52,11 @@ class StageSettings:
     final_timeout: int = 1800
     refusal_model: str | None = None
     refusal_max_output_tokens: int | None = None
+    backend: str = "http"
 
     def __post_init__(self):
+        if self.backend not in {"http", "agy"}:
+            raise ValueError("Unknown stage backend")
         if not isinstance(self.model, str) or not self.model.strip():
             raise ValueError("Stage model must be a nonempty string")
         if self.reasoning_effort not in {"low", "medium", "high", "xhigh"}:

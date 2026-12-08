@@ -1,0 +1,447 @@
+"""Antigravity CLI (`agy -p`) stage backend with isolated snapshot exports."""
+
+import hashlib
+import json
+import os
+import select
+import signal
+import subprocess
+import tarfile
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from . import repository
+
+_NON_TOOL_STEPS = frozenset({"user_input", "agent_response", "finish", "thinking"})
+_POLL_SECONDS = 0.25
+
+
+class AgyError(RuntimeError):
+    """Failure running an Antigravity CLI stage."""
+
+    def __init__(self, message, *, exit_code=None, detail=None):
+        super().__init__(message)
+        self.exit_code = exit_code
+        self.detail = detail or message
+
+
+def _truncate(text, limit=240):
+    compact = " ".join(str(text).split())
+    if len(compact) <= limit:
+        return compact
+    return compact[: limit - 1] + "…"
+
+
+def _export_tree(snapshot, sha, destination):
+    """Extract a single immutable Git tree into destination without a .git dir."""
+    destination.mkdir(parents=True, exist_ok=True)
+    with repository.object_git_command(
+        snapshot.checkout, ["archive", "--format=tar", sha], attr_source=None
+    ) as (command, env):
+        process = subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+        try:
+            with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
+                archive.extractall(destination, filter="data")
+            stderr = process.stderr.read().decode("utf-8", errors="replace")
+            code = process.wait(timeout=60)
+            if code != 0:
+                raise AgyError(
+                    f"git archive failed for {sha[:12]}",
+                    exit_code=code,
+                    detail=_truncate(stderr or f"git archive exited {code}"),
+                )
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
+            if process.stdout is not None:
+                process.stdout.close()
+            if process.stderr is not None:
+                process.stderr.close()
+
+
+def _workspace_note(base_only):
+    if base_only:
+        return (
+            "Workspace note: your current working directory contains only the "
+            "pinned comparison-base tree (no .git directory and no PR changes). "
+            "Use your native file-reading and search tools to inspect it; do not "
+            "modify files or run shell commands."
+        )
+    return (
+        "Workspace note: your current working directory is the pinned PR head "
+        "tree, and the sibling directory ../base contains the pinned comparison-"
+        "base tree (neither has a .git directory). The PR diff is included in "
+        "the review input below. Use your native file-reading and search tools "
+        "to inspect head and ../base; do not modify files or run shell commands."
+    )
+
+
+def _kill_group(process):
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def _parse_stream_lines(lines):
+    conversation_id = None
+    result_event = None
+    tools = []
+    error_detail = None
+    for raw in lines:
+        line = raw.strip()
+        if not line or not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        if event.get("conversation_id") and not conversation_id:
+            conversation_id = str(event["conversation_id"])
+        kind = event.get("event")
+        if kind == "result" and isinstance(event.get("result"), dict):
+            result_event = event["result"]
+            if result_event.get("conversation_id"):
+                conversation_id = str(result_event["conversation_id"])
+        elif kind == "step_update" and isinstance(event.get("step_update"), dict):
+            step = event["step_update"]
+            step_type = step.get("step_type")
+            if (
+                step.get("state") == "DONE"
+                and isinstance(step_type, str)
+                and step_type not in _NON_TOOL_STEPS
+            ):
+                tools.append(
+                    {
+                        "name": step_type,
+                        "outcome": "ok",
+                        "evidence": "source",
+                    }
+                )
+        elif kind == "error":
+            err = event.get("error")
+            if isinstance(err, dict):
+                error_detail = _truncate(err.get("message") or json.dumps(err))
+            elif err:
+                error_detail = _truncate(err)
+    return conversation_id, result_event, tools, error_detail
+
+
+def _extract_answer(result_event):
+    structured = result_event.get("structured_output")
+    if structured is not None:
+        return json.dumps(structured, ensure_ascii=False)
+    response = result_event.get("response")
+    if isinstance(response, str) and response.strip():
+        return response.strip()
+    raise AgyError(
+        "agy returned no response text",
+        detail="Result event contained neither structured_output nor response",
+    )
+
+
+def _usage_from_result(result_event):
+    raw = result_event.get("usage")
+    if not isinstance(raw, dict):
+        return {
+            "input_tokens": None,
+            "output_tokens": None,
+            "cached_tokens": None,
+            "cache_write_tokens": None,
+            "reasoning_tokens": None,
+        }
+    return {
+        "input_tokens": raw.get("input_tokens"),
+        "output_tokens": raw.get("output_tokens"),
+        "cached_tokens": raw.get("cache_read_tokens", 0),
+        "cache_write_tokens": 0,
+        "reasoning_tokens": raw.get("thinking_tokens", 0),
+    }
+
+
+def agy_review(
+    executable,
+    review,
+    snapshot,
+    debug=None,
+    *,
+    prompt,
+    model,
+    stage_name="adversarial_agy",
+    usage=None,
+    response_schema=None,
+    reasoning_effort="high",
+    max_output_tokens=32000,
+    base_only=False,
+    is_current=None,
+    is_cancelled=None,
+    timeout=1800,
+):
+    """Run a single non-interactive `agy -p` pass against an exported snapshot."""
+    from .model import StaleReview
+
+    if not executable:
+        raise AgyError("agy executable is not configured")
+    if is_cancelled is not None and is_cancelled():
+        raise StaleReview()
+    if is_current is not None and not is_current():
+        raise StaleReview()
+
+    combined_prompt = f"{prompt}\n\n{_workspace_note(base_only)}\n\n{review}"
+    prompt_bytes = combined_prompt.encode("utf-8")
+
+    if debug is not None:
+        debug.update(
+            {
+                "backend": "agy",
+                "instructions": prompt,
+                "review_input_bytes": len(review.encode("utf-8")),
+                "review_input_sha256": hashlib.sha256(
+                    review.encode("utf-8")
+                ).hexdigest(),
+                "turns": [],
+                "tools": [],
+                "reasoning_effort": reasoning_effort,
+                "max_output_tokens": max_output_tokens,
+            }
+        )
+
+    usage_token = None
+    if usage is not None:
+        usage_token = usage.start(stage_name, {"model": model})
+
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="ralph-agy-") as tmpdir:
+        root = Path(tmpdir)
+        base_dir = root / "base"
+        _export_tree(snapshot, snapshot.base_sha, base_dir)
+        if base_only:
+            cwd = base_dir
+            add_dirs = []
+        else:
+            head_dir = root / "head"
+            _export_tree(snapshot, snapshot.head_sha, head_dir)
+            cwd = head_dir
+            add_dirs = [base_dir]
+
+        cmd = [
+            str(executable),
+            "--print",
+            "--model",
+            model,
+            "--effort",
+            reasoning_effort,
+            "--output-format",
+            "stream-json",
+            "--disable-slash-commands",
+            "--print-timeout",
+            f"{int(timeout)}s",
+        ]
+        for extra_dir in add_dirs:
+            cmd.extend(["--add-dir", str(extra_dir)])
+
+        if response_schema is not None:
+            schema_path = root / "schema.json"
+            schema_path.write_text(
+                json.dumps(response_schema, sort_keys=True), encoding="utf-8"
+            )
+            cmd.extend(["--json-schema", str(schema_path)])
+
+        env = {
+            **os.environ,
+            "RALPH_AGY_STAGE": stage_name,
+        }
+
+        process = subprocess.Popen(
+            cmd,
+            cwd=str(cwd),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            start_new_session=True,
+        )
+
+        def _write_stdin():
+            try:
+                process.stdin.write(prompt_bytes)
+            except BrokenPipeError:
+                pass
+            finally:
+                try:
+                    process.stdin.close()
+                except OSError:
+                    pass
+
+        writer = threading.Thread(target=_write_stdin, daemon=True)
+        writer.start()
+        try:
+            deadline = started + timeout
+            stdout_chunks = []
+            stderr_chunks = []
+            open_streams = [process.stdout, process.stderr]
+
+            while open_streams:
+                if is_cancelled is not None and is_cancelled():
+                    _kill_group(process)
+                    if usage is not None and usage_token is not None:
+                        usage.fail(usage_token, usage_unknown=True)
+                    raise StaleReview()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    _kill_group(process)
+                    detail = f"Timed out after {int(timeout)}s"
+                    if debug is not None:
+                        debug["error_detail"] = detail
+                    if usage is not None and usage_token is not None:
+                        usage.fail(usage_token, usage_unknown=True)
+                    raise AgyError(
+                        f"agy timed out after {int(timeout)}s", detail=detail
+                    )
+                ready, _, _ = select.select(
+                    open_streams, [], [], min(_POLL_SECONDS, remaining)
+                )
+                for stream in ready:
+                    chunk = os.read(stream.fileno(), 65536)
+                    if not chunk:
+                        open_streams.remove(stream)
+                        stream.close()
+                    elif stream is process.stdout:
+                        stdout_chunks.append(chunk)
+                    else:
+                        stderr_chunks.append(chunk)
+
+            remaining = max(1.0, deadline - time.monotonic())
+            try:
+                exit_code = process.wait(timeout=remaining)
+            except subprocess.TimeoutExpired as exc:
+                _kill_group(process)
+                detail = f"Timed out after {int(timeout)}s"
+                if debug is not None:
+                    debug["error_detail"] = detail
+                if usage is not None and usage_token is not None:
+                    usage.fail(usage_token, usage_unknown=True)
+                raise AgyError(
+                    f"agy timed out after {int(timeout)}s",
+                    detail=detail,
+                ) from exc
+        except BaseException:
+            if process.poll() is None:
+                _kill_group(process)
+            raise
+        finally:
+            writer.join(timeout=2)
+            for stream in (process.stdin, process.stdout, process.stderr):
+                if stream is not None and not stream.closed:
+                    stream.close()
+
+    elapsed = round(time.monotonic() - started, 2)
+    stdout_text = b"".join(stdout_chunks).decode("utf-8", errors="replace")
+    stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
+    conversation_id, result_event, tools, stream_error = _parse_stream_lines(
+        stdout_text.splitlines()
+    )
+
+    if debug is not None:
+        debug["tools"] = tools
+        if conversation_id:
+            debug["conversation_id"] = conversation_id
+        if stderr_text.strip():
+            debug["stderr_tail"] = _truncate(stderr_text, 500)
+
+    if exit_code != 0:
+        detail = stream_error or _truncate(stderr_text) or f"exit code {exit_code}"
+        if debug is not None:
+            debug["error_detail"] = detail
+            debug["exit_code"] = exit_code
+        if usage is not None and usage_token is not None:
+            usage.fail(usage_token, usage_unknown=True)
+        raise AgyError(
+            f"agy exited with status {exit_code}: {detail}",
+            exit_code=exit_code,
+            detail=detail,
+        )
+
+    if result_event is None:
+        detail = stream_error or _truncate(stderr_text) or "missing result event"
+        if debug is not None:
+            debug["error_detail"] = detail
+        if usage is not None and usage_token is not None:
+            usage.fail(usage_token, usage_unknown=True)
+        raise AgyError(f"agy stream ended without result: {detail}", detail=detail)
+
+    result_status = result_event.get("status")
+    if result_status not in (None, "SUCCESS"):
+        detail = _truncate(
+            result_event.get("error") or stream_error or f"status {result_status}"
+        )
+        if debug is not None:
+            debug["error_detail"] = detail
+        if usage is not None and usage_token is not None:
+            usage.fail(usage_token, usage_unknown=True)
+        raise AgyError(f"agy failed: {detail}", detail=detail)
+
+    answer = _extract_answer(result_event)
+    token_usage = _usage_from_result(result_event)
+    duration = result_event.get("duration_seconds")
+    turn_seconds = (
+        round(float(duration), 2) if isinstance(duration, (int, float)) else elapsed
+    )
+
+    if debug is not None:
+        debug["turns"] = [
+            {
+                "turn": 1,
+                "response_id": conversation_id,
+                "model": model,
+                "status": "completed",
+                **token_usage,
+                "elapsed_seconds": turn_seconds,
+                "request_bytes": len(prompt_bytes),
+                "num_turns": result_event.get("num_turns"),
+            }
+        ]
+
+    if usage is not None and usage_token is not None:
+        usage.complete(
+            usage_token,
+            {
+                "id": conversation_id,
+                "model": model,
+                "output": [],
+                "usage": {
+                    "input_tokens": token_usage["input_tokens"],
+                    "output_tokens": token_usage["output_tokens"],
+                    "input_tokens_details": {
+                        "cached_tokens": token_usage["cached_tokens"],
+                        "cache_write_tokens": token_usage["cache_write_tokens"],
+                    },
+                    "output_tokens_details": {
+                        "reasoning_tokens": token_usage["reasoning_tokens"],
+                    },
+                },
+            },
+        )
+
+    return answer
