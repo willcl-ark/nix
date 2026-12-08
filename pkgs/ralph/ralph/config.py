@@ -25,6 +25,9 @@ AUDIT_NAMES = (
     "build",
 )
 ADVERSARIAL_PROFILES = ("consensus", "wallet", "p2p")
+DISCOVERY_STAGES = frozenset(
+    {"independent", "adversarial", "adversarial_claude", *AUDIT_NAMES}
+)
 SHARED_PROMPTS = {
     "common": "shared/discovery.md",
     "backport": "shared/backport.md",
@@ -129,10 +132,6 @@ class PromptConfig:
         )
         if any(not prompt.strip() for prompt in prompts.values()):
             raise ValueError("agent prompt files must not be empty")
-        finding_format = load_prompt_file(agents_dir / "shared/finding-format.md")
-        if not finding_format.strip():
-            raise ValueError("shared finding format must not be empty")
-        prompts["judge"] += f"\n\n{finding_format}"
         if strategy.name == "gui":
             prompts["router"] = load_prompt_file(agents_dir / "gui/router.md")
             context = load_prompt_file(agents_dir / "shared/gui.md")
@@ -165,13 +164,22 @@ class PromptConfig:
         if not limitations.strip():
             raise ValueError("shared limitation instructions must not be empty")
         for name in ("challenger", "verifier", "judge"):
-            prompts[name] = f"{limitations}\n\n{prompts[name]}"
+            prompts[name] = f"{prompts[name]}\n\n{limitations}"
         tool_use = load_prompt_file(agents_dir / "shared/tool-use.md")
         if not tool_use.strip():
             raise ValueError("shared tool instructions must not be empty")
         for name in (
-            *(name for name, values in configs.items() if values["tool_set"] != "none"),
+            "common",
             "concept_verifier",
+            *(
+                name
+                for name, values in configs.items()
+                if name not in DISCOVERY_STAGES and values["tool_set"] != "none"
+            ),
         ):
-            prompts[name] = f"{tool_use}\n\n{prompts[name]}"
+            prompts[name] = f"{prompts[name]}\n\n{tool_use}"
+        finding_format = load_prompt_file(agents_dir / "shared/finding-format.md")
+        if not finding_format.strip():
+            raise ValueError("shared finding format must not be empty")
+        prompts["judge"] += f"\n\n{finding_format}"
         return cls(prompts.pop("independent"), prompts, selected, high, strategy)

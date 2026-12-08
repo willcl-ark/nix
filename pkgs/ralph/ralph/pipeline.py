@@ -966,11 +966,11 @@ def review_with_independent_passes(
             if name == "independent"
             else prompt_config.audit_prompts[prompt_name]
         )
-        if name in ADVERSARIAL_STAGES:
+        if name in ADVERSARIAL_STAGES and plan["profiles"]:
             prompt += "\n\n" + "\n\n".join(
                 prompt_config.audit_prompts[profile] for profile in plan["profiles"]
             )
-        prompt = prompt_config.audit_prompts["common"] + "\n\n" + prompt
+        prompt += "\n\n" + prompt_config.audit_prompts["common"]
         input_text = (
             review
             if name in FULL_CONTEXT_STAGES
@@ -979,7 +979,7 @@ def review_with_independent_passes(
         if name == "design":
             if notes is None:
                 notes = audit_developer_notes(snapshot)
-            input_text += "\n\nComparison-base developer notes:\n" + notes
+            input_text += "\n\nComparison-base doc/developer-notes.md index:\n" + notes
         if prompt_name == "tests":
             input_text += "\n\nRequired test-review paths:\n" + json.dumps(
                 required_test_paths

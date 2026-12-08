@@ -1,5 +1,5 @@
 prompt = "prompt.md"
-tool_set = "research"
+tool_set = "full"
 model = "gpt-6-luna"
 reasoning_effort = "low"
 max_output_tokens = 4000

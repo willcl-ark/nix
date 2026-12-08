@@ -2192,6 +2192,63 @@ class PipelineTests(unittest.TestCase):
             sorted(self.prompts.models[stage] for stage in pipeline.ADVERSARIAL_STAGES),
         )
 
+    def test_discovery_prompts_place_role_before_domains_and_common(self):
+        self.tier, self.audits = "sensitive", ["design"]
+        self.profiles = ["consensus", "wallet"]
+        prompts_seen = {}
+        inputs_seen = {}
+
+        def review(*args, **kwargs):
+            stage = kwargs["stage_name"]
+            inputs_seen[stage] = args[1]
+            prompts_seen[stage] = kwargs["prompt"]
+            return discovery()
+
+        self.run_review(review)
+        common = self.prompts.audit_prompts["common"]
+        discovery_shared = config.load_prompt_file(
+            config.DEFAULT_AGENTS_DIR / "shared/discovery.md"
+        )
+        tool_use = config.load_prompt_file(
+            config.DEFAULT_AGENTS_DIR / "shared/tool-use.md"
+        )
+        self.assertEqual(common, f"{discovery_shared}\n\n{tool_use}")
+        self.assertEqual(
+            prompts_seen["adversarial"],
+            "\n\n".join(
+                (
+                    self.prompts.audit_prompts["adversarial"],
+                    self.prompts.audit_prompts["consensus"],
+                    self.prompts.audit_prompts["wallet"],
+                    common,
+                )
+            ),
+        )
+        self.assertEqual(
+            prompts_seen["design"],
+            f"{self.prompts.audit_prompts['design']}\n\n{common}",
+        )
+        self.assertEqual(
+            prompts_seen["independent"],
+            f"{self.prompts.instructions}\n\n{common}",
+        )
+        self.assertIn(
+            "\n\nComparison-base doc/developer-notes.md index:\nPolicy",
+            inputs_seen["design"],
+        )
+        for stage in ("adversarial", "design", "independent"):
+            self.assertEqual(prompts_seen[stage].count(tool_use), 1)
+            self.assertTrue(prompts_seen[stage].endswith(f"\n\n{tool_use}"))
+
+        self.debug = {}
+        self.audits, self.profiles = [], []
+        prompts_seen.clear()
+        self.run_review(review)
+        self.assertEqual(
+            prompts_seen["adversarial"],
+            f"{self.prompts.audit_prompts['adversarial']}\n\n{common}",
+        )
+
     def test_discovery_stages_run_concurrently_with_ordered_candidates(self):
         self.tier, self.audits = "routine", ["tests", "symbol_usage"]
         rendezvous = Barrier(3)

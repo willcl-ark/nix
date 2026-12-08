@@ -19,7 +19,6 @@ MAX_FILE_BYTES = 1_000_000
 MAX_TOOL_BYTES = 12_000
 MAX_RANGE_PARTS = 3
 MAX_FOCUSED_DIFF_BYTES = 80_000
-MAX_AUDIT_DOC_BYTES = 100_000
 MAX_FOLLOWUP_DIFF_BYTES = 80_000
 MAX_FOLLOWUP_PATH_DIFF_BYTES = 20_000
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -1038,23 +1037,108 @@ def read_pr_commit(
     )
 
 
+_ATX_HEADING = re.compile(r"^(#{1,4})\s+(.+?)(?:\s+#+)?\s*$")
+_SETEXT_H1 = re.compile(r"^=+\s*$")
+_SETEXT_H2 = re.compile(r"^-+\s*$")
+_FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+_SETEXT_EXCLUDED = re.compile(r"^(?:>|#|(?:[-*+]|\d+[.)])(?:\s|$)|[-=*_]{3,}\s*$)")
+
+
+def _markdown_headings(lines):
+    headings = []
+    fence = None
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if fence is not None:
+            stripped = line.strip()
+            if len(stripped) >= fence[1] and set(stripped) == {fence[0]}:
+                fence = None
+            index += 1
+            continue
+        fence_match = _FENCE.match(line)
+        if fence_match:
+            marker, rest = fence_match.groups()
+            if marker[0] == "~" or "`" not in rest:
+                fence = (marker[0], len(marker))
+                index += 1
+                continue
+        atx = _ATX_HEADING.match(line)
+        if atx:
+            title = atx.group(2).strip()
+            if title.strip("#"):
+                headings.append((len(atx.group(1)), title, index + 1))
+            index += 1
+            continue
+        if index + 1 < len(lines) and not line.startswith(("    ", "\t")):
+            stripped = line.strip()
+            underline = lines[index + 1]
+            if stripped and not _SETEXT_EXCLUDED.match(stripped):
+                if _SETEXT_H1.match(underline):
+                    headings.append((1, stripped, index + 1))
+                    index += 2
+                    continue
+                if _SETEXT_H2.match(underline):
+                    headings.append((2, stripped, index + 1))
+                    index += 2
+                    continue
+        index += 1
+    return headings
+
+
 def audit_developer_notes(snapshot):
     checkout, base = snapshot.checkout, snapshot.diff_base_sha
     try:
-        notes = bounded_git(
+        raw = bounded_git(
             checkout,
             "show",
             f"{base}:doc/developer-notes.md",
-            max_bytes=MAX_AUDIT_DOC_BYTES,
-        ).decode(errors="replace")
+            max_bytes=MAX_FILE_BYTES,
+        )
     except subprocess.CalledProcessError:
         return "Developer notes are unavailable at the comparison base."
-    content = notes.encode()[:MAX_AUDIT_DOC_BYTES].decode(errors="replace")
-    return content + (
-        "\n[Developer notes truncated]"
-        if len(notes.encode()) > MAX_AUDIT_DOC_BYTES
-        else ""
-    )
+    content = raw[:MAX_FILE_BYTES].decode(errors="replace")
+    lines = content.splitlines()
+    total_lines = len(lines)
+    headings = _markdown_headings(lines)
+    if not headings:
+        if len(content.encode()) <= 4000:
+            return content
+        return (
+            f"doc/developer-notes.md ({total_lines} lines, no Markdown headings). "
+            "Use read_base_file to inspect if needed."
+        )
+    entries = [
+        f"Index of doc/developer-notes.md ({total_lines} lines). "
+        "Use read_base_file to read relevant sections:"
+    ]
+    for index, (level, title, start_line) in enumerate(headings):
+        end_line = next(
+            (
+                other_start - 1
+                for other_level, _, other_start in headings[index + 1 :]
+                if other_level <= level
+            ),
+            total_lines,
+        )
+        entries.append(
+            f"{'  ' * (level - 1)}- {'#' * level} {title} "
+            f"(lines {start_line}-{end_line})"
+        )
+    full = "\n".join(entries)
+    if len(full.encode()) <= MAX_TOOL_BYTES:
+        return full
+    marker = "\n[Developer notes index truncated]"
+    limit = MAX_TOOL_BYTES - len(marker.encode())
+    kept = [entries[0]]
+    size = len(entries[0].encode())
+    for entry in entries[1:]:
+        entry_bytes = len(entry.encode()) + 1
+        if size + entry_bytes > limit:
+            break
+        kept.append(entry)
+        size += entry_bytes
+    return "\n".join(kept) + marker
 
 
 def is_test_path(path):

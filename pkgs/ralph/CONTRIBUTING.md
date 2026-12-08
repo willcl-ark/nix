@@ -92,14 +92,16 @@ Frozen evaluations keep those saved values until explicitly given new settings.
 ## Shared prompts and special cases
 
 - [shared/finding-format.md](agents/shared/finding-format.md) is automatically
-  appended to verifier and judge prompts when loading an agent directory.
-  Saved reviews retain the loaded text for replay.
-- [shared/limitations.md](agents/shared/limitations.md) is automatically prepended
+  appended to the judge prompt when loading an agent directory. Saved reviews
+  retain the loaded text for replay.
+- [shared/limitations.md](agents/shared/limitations.md) is automatically appended
   to the challenger, verifier and judge prompts. A recorded limitation makes an
   empty review inconclusive.
-- [shared/tool-use.md](agents/shared/tool-use.md) is automatically prepended to
-  the prompt of every agent with tools, and to reconciliation and concept
-  verification, which use the verifier's tools.
+- [shared/tool-use.md](agents/shared/tool-use.md) is automatically appended to
+  [shared/discovery.md](agents/shared/discovery.md) (`common`, for discovery
+  stages) and to every other stage with tools (`router`, `historical_context`,
+  `archaeologist`, `alternatives`, `challenger`, `verifier`, `reconciliation`,
+  `concept_verifier`, `write_verifier`, `judge`).
 - Both adversarial reviewers use [adversarial/prompt.md](agents/adversarial/prompt.md).
   Claude's config points to that file; its model and limits remain independent.
   Domain instructions live in [adversarial/domains](agents/adversarial/domains).

@@ -688,6 +688,86 @@ class LocalRepositoryTests(unittest.TestCase):
             ),
         )
 
+    def test_audit_developer_notes_indexes_markdown_headings(self):
+        missing = repository.snapshot_repository(self.repo, self.ancestor, self.head)
+        self.assertEqual(
+            repository.audit_developer_notes(missing),
+            "Developer notes are unavailable at the comparison base.",
+        )
+
+        self.git("checkout", "-q", "topic")
+        notes_path = self.repo / "doc" / "developer-notes.md"
+        notes_path.parent.mkdir(parents=True, exist_ok=True)
+        notes_path.write_text(
+            "\n".join(
+                [
+                    "Developer Notes",
+                    "===============",
+                    "",
+                    "## Locking",
+                    "```cpp",
+                    "# not a heading",
+                    "also ignored",
+                    "---",
+                    "```",
+                    "### Assertions",
+                    "- list item",
+                    "---",
+                    "> quote line",
+                    "---",
+                    "Style Guide",
+                    "-----------",
+                    "~~~sh",
+                    "## ignored in tilde",
+                    "~~~",
+                    "#### Details",
+                    "body",
+                    "##### Level 5 ignored",
+                    "end",
+                ]
+            )
+            + "\n"
+        )
+        self.git("add", "doc/developer-notes.md")
+        self.git("commit", "-qm", "add developer notes")
+        base = self.git("rev-parse", "HEAD").strip()
+        snapshot = repository.snapshot_repository(self.repo, base, base)
+        self.assertEqual(
+            repository.audit_developer_notes(snapshot),
+            "\n".join(
+                [
+                    "Index of doc/developer-notes.md (23 lines). "
+                    "Use read_base_file to read relevant sections:",
+                    "- # Developer Notes (lines 1-23)",
+                    "  - ## Locking (lines 4-14)",
+                    "    - ### Assertions (lines 10-14)",
+                    "  - ## Style Guide (lines 15-23)",
+                    "      - #### Details (lines 20-23)",
+                ]
+            ),
+        )
+
+        notes_path.write_text("Plain note without headings.\n")
+        self.git("commit", "-qam", "short plain developer notes")
+        short_base = self.git("rev-parse", "HEAD").strip()
+        self.assertEqual(
+            repository.audit_developer_notes(
+                repository.snapshot_repository(self.repo, short_base, short_base)
+            ),
+            "Plain note without headings.\n",
+        )
+
+        notes_path.write_text("plain line\n" * 500)
+        self.git("commit", "-qam", "long plain developer notes")
+        long_base = self.git("rev-parse", "HEAD").strip()
+        self.assertEqual(
+            repository.audit_developer_notes(
+                repository.snapshot_repository(self.repo, long_base, long_base)
+            ),
+            "doc/developer-notes.md (500 lines, no Markdown headings). "
+            "Use read_base_file to inspect if needed.",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

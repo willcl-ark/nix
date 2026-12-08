@@ -94,19 +94,32 @@ class StageConfigurationTests(unittest.TestCase):
         instruction = config.load_prompt_file(
             config.DEFAULT_AGENTS_DIR / "shared/limitations.md"
         )
+        tool_use = config.load_prompt_file(
+            config.DEFAULT_AGENTS_DIR / "shared/tool-use.md"
+        )
+        finding_format = config.load_prompt_file(
+            config.DEFAULT_AGENTS_DIR / "shared/finding-format.md"
+        )
         for strategy in ("core", "gui"):
             prompts = config.PromptConfig.load(strategy=strategy)
             stages = {**prompts.audit_prompts, "independent": prompts.instructions}
             for name, prompt in stages.items():
                 with self.subTest(strategy=strategy, stage=name):
-                    self.assertEqual(
-                        prompt.count(instruction),
-                        name in {"challenger", "verifier", "judge"},
-                    )
+                    expected = name in {"challenger", "verifier", "judge"}
+                    self.assertEqual(prompt.count(instruction), expected)
+                    if expected:
+                        suffix = f"\n\n{instruction}\n\n{tool_use}"
+                        if name == "judge":
+                            suffix += f"\n\n{finding_format}"
+                        self.assertFalse(prompt.startswith(instruction))
+                        self.assertTrue(prompt.endswith(suffix))
 
     def test_tool_instructions_reach_every_stage_with_tools_once(self):
         instruction = config.load_prompt_file(
             config.DEFAULT_AGENTS_DIR / "shared/tool-use.md"
+        )
+        finding_format = config.load_prompt_file(
+            config.DEFAULT_AGENTS_DIR / "shared/finding-format.md"
         )
         for strategy in ("core", "gui"):
             prompts = config.PromptConfig.load(strategy=strategy)
@@ -114,11 +127,18 @@ class StageConfigurationTests(unittest.TestCase):
             expected = {
                 name
                 for name, settings in prompts.profile.stages.items()
-                if settings.tool_set != "none"
-            } | {"reconciliation", "concept_verifier"}
+                if name not in config.DISCOVERY_STAGES and settings.tool_set != "none"
+            } | {"common", "concept_verifier"}
             for name, prompt in stages.items():
                 with self.subTest(strategy=strategy, stage=name):
                     self.assertEqual(prompt.count(instruction), name in expected)
+                    if name in expected:
+                        suffix = (
+                            f"\n\n{instruction}\n\n{finding_format}"
+                            if name == "judge"
+                            else f"\n\n{instruction}"
+                        )
+                        self.assertTrue(prompt.endswith(suffix))
 
     def test_stage_override_survives_high_profile_and_changes_identity(self):
         baseline = engine.load(config={"profile": "high"})
