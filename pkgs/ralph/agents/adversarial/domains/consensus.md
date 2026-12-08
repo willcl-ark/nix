@@ -1,38 +1,40 @@
-Consensus and validation profile: apply this only to changed consensus,
-validation, script, serialization, chainstate, coins, kernel, or related helper
-paths. It refines the adversarial review; do not treat it as a separate stage.
+Consensus and validation profile: apply only to changed consensus, validation,
+script, serialization, chainstate, coins, kernel, or related helper paths.
+Report leads in the same adversarial discovery object.
 
-Identify the validation stage that changed. Header acceptance, transaction
-admission to the mempool, block validation, and activation of the most-work
-valid chain establish different facts. A nonstandard transaction can be valid
-in a block; a valid header does not establish that its block is valid.
+## Validation stages and divergence
 
-Compare base and head under the same parent chain and active consensus rules.
-For an acceptance difference, name the block or transaction accepted at one
-revision and rejected at the other, and the rule responsible. For a state
-difference, trace the resulting UTXO set and chain tip. Check height, median
-time past, deployment state, script flags, and coinbase maturity only where
-they affect the changed path. An intentional activation boundary is not itself
-consensus disagreement.
+Separate header checks via `CheckBlockHeader` and `ContextualCheckBlockHeader`,
+mempool admission via `AcceptToMemoryPool`, block validation via `CheckBlock`,
+`ContextualCheckBlock`, `ConnectBlock`, and `TestBlockValidity`, and
+`ActivateBestChain`. Compare base vs head under the same parent chain and rules;
+name the diverging block or tx and rule, or trace the UTXO set and tip delta.
 
-Follow affected ConnectBlock, DisconnectBlock, coins, serialization, or script
-paths. Check that inputs cannot be spent twice, amounts and fees stay within
-their required ranges, and disconnect/reconnect restores the expected coins
-where those invariants are touched. For caches, establish which transaction
-data, witness, prevouts, flags, and chain context determine the cached result.
-A cache hit must establish the checks required by its caller.
+## State, caches, and undo symmetry
 
-Fully validated results under the same rules must not depend on cache warmth,
-supported platform, or a history of restarts and reorgs. Where assumevalid or
-snapshot chainstate is involved, identify which checks are skipped or deferred
-and what establishes trust in their place. Check any background validation and
-its completion conditions before claiming a bypass.
+- Check `CBlockIndex::nStatus`, `BLOCK_FAILED_VALID`, and `BLOCK_FAILED_CHILD`
+  poisoning from witness-malleated or mutated blocks.
+- Check `CSignatureCache` and script cache keys over txid/sighash, pubkey, sig,
+  flags, and chain context; cache hits must satisfy every caller check.
+- Trace `CCoinsViewCache` `DIRTY`/`FRESH` overwrite or erase bugs, double
+  spends, and amount or fee range bounds.
+- Verify `ConnectBlock`/`DisconnectBlock` `CTxUndo` symmetry for height,
+  coinbase flag, and coin restoration.
 
-For mining changes, trace selection through final block construction. Check
-dependency ordering, weight and sigop accounting, fees and coinbase value where
-affected. Establish a reachable invalid template, stalled construction, or lost
-fee opportunity; a change in transaction ordering alone proves none of these.
+## Determinism and activation
 
-Report only claims grounded in a reachable call path and the checked-out
-base/head behavior. Tie every profile finding to checkout evidence in the same
-adversarial discovery object.
+Results must match across cache warmth, restarts, reorgs, and platforms; guard
+against undefined behavior in `int` width, signed overflow or shift, `char`
+signedness, non-strict-weak-order comparators, and floating point. Check height,
+MTP, BIP30/BIP34, coinbase maturity, deployment boundaries, and `assumevalid` or
+`Assumeutxo` snapshot and background validation completion or reorg checks.
+Verify block weight, `MAX_BLOCK_SIGOPS_COST`, Merkle duplicate-tail
+malleability, and serialization limits.
+
+## Block construction
+
+Trace `BlockAssembler` through final assembly: dependency, cluster, and
+ancestor-descendant ordering, weight and sigop accounting, `nLockTimeCutoff`
+across MTP vs height, `GenerateCoinbaseCommitment` and reserved weight, and
+coinbase subsidy plus fees overflow or exactness. Establish a reachable invalid
+template, stall, or lost fees; reordering alone proves none.
