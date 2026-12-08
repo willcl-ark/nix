@@ -22,17 +22,21 @@ still uses the approved commit. Start a new comparison to evaluate a newer one.
 The workflow fetches the Bitcoin PR from GitHub and freezes its code, metadata
 and available discussion once. Open and merged Bitcoin PRs are supported; capture
 pins the base commit recorded by GitHub so a merged PR retains its original diff.
-Both reviews use that same case. BASE takes the
-agent and template files from the merge base of the Ralph PR and the trusted
-runtime commit. HEAD takes those files from the approved PR commit. Both use
-Ralph's default profile and the same executable code from the default branch at
-dispatch time. Python, Nix and workflow changes in the PR are not live-tested.
+Both reviews use that same case. BASE exports and runs `pkgs/ralph` (its Python
+modules, `agents/`, and `final_comment/` templates) from the merge base of the
+Ralph PR and the default branch. HEAD exports and runs `pkgs/ralph` from the
+maintainer-approved PR commit in a separate Python process. Both use Ralph's
+default profile and `ralph-service` orchestration from the default branch.
+`pkgs/ralph-service`, Nix, and workflow changes in the PR are not live-tested.
 
-Only regular Markdown and TOML files under `agents/` and the Markdown comment
-templates are exported. Candidate Python is never imported. Review tools read
-the frozen repository and discussion; replay disables live discussion lookup
-and hosted web search. This keeps the comparison repeatable, though model output
-can still vary between runs.
+Only regular files under `pkgs/ralph/ralph/*.py`, `pkgs/ralph/agents/*.{md,toml}`,
+and `pkgs/ralph/final_comment/*.{py,md}` are exported. Because maintainer
+approval of `head_sha` authorizes executing `pkgs/ralph` Python from that exact
+commit on the comparison runner, review Python changes under `pkgs/ralph` as
+well as prompts and models before starting a run. Review tools read the frozen
+repository and discussion; replay disables live discussion lookup and hosted
+web search. This keeps the comparison repeatable, though model output can still
+vary between runs.
 
 The Actions summary compares findings, coverage, elapsed time, model/tool calls
 and reported token usage. Expand **BASE review** and **HEAD review** to read the
@@ -65,6 +69,7 @@ rerun starts a fresh pair of reviews and records their reported usage. Subscript
 quotas are enforced by the proxy and provider.
 
 The credentialed workflow uses `workflow_dispatch` and runs only from the default
-branch. The automatic checks use `pull_request`. Candidate files are read as data
-by trusted code before CI joins Tailscale or receives the inference key. Artifacts
-contain results only, and the temporary key file is deleted after replay.
+branch. The automatic checks use `pull_request`. Candidate files are validated
+and exported against the maintainer-approved `head_sha` before CI joins
+Tailscale or receives the inference key. Artifacts contain results only, and the
+temporary key file is deleted after replay.

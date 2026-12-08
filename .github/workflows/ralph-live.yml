@@ -73,7 +73,7 @@ jobs:
           authkey: ${{ secrets.TAILSCALE_AUTH_KEY }}
           hostname: ralph-ci-${{ github.run_id }}-${{ github.run_attempt }}
           use-cache: "false"
-      - name: Review the frozen case with BASE and HEAD settings
+      - name: Review the frozen case with BASE and approved HEAD Ralph code
         env:
           CLI_PROXY_API_KEY: ${{ secrets.CLI_PROXY_API_KEY }}
         run: |

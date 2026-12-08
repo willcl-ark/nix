@@ -1,4 +1,4 @@
-"""Compare approved PR agent data with its merge base using trusted Ralph code."""
+"""Compare approved PR Ralph code and data with its merge base."""
 
 import argparse
 import html
@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+from types import SimpleNamespace
 import urllib.request
 import uuid
 from pathlib import Path, PurePosixPath
@@ -20,7 +21,12 @@ from . import config, evaluate
 
 MAX_FILE_BYTES = 1_000_000
 MAX_DATA_BYTES = 8_000_000
-DATA_ROOTS = ("pkgs/ralph/agents", "pkgs/ralph/final_comment")
+SIDE_ROOTS = (
+    "pkgs/ralph/ralph",
+    "pkgs/ralph/agents",
+    "pkgs/ralph/final_comment",
+)
+SERVICE_ROOT = Path(__file__).resolve().parent.parent
 # Two reviews plus metadata must fit GitHub's 1 MiB job-summary limit.
 MAX_SUMMARY_REVIEW_BYTES = 400_000
 
@@ -80,10 +86,10 @@ def _validate_pull(pull, repository, number, head_sha):
         raise ValueError("Approved HEAD SHA does not match the open PR")
 
 
-def _export_data(repository, commit, destination):
-    """Read Git blobs directly; never check out or execute candidate files."""
+def _export_side(repository, commit, destination):
+    """Export one commit's pkgs/ralph package and agent data as regular Git blobs."""
     entries = _git(
-        repository, "ls-tree", "-rz", "--long", "--full-tree", commit, "--", *DATA_ROOTS
+        repository, "ls-tree", "-rz", "--long", "--full-tree", commit, "--", *SIDE_ROOTS
     )
     total = 0
     for entry in entries.split(b"\0"):
@@ -94,18 +100,23 @@ def _export_data(repository, commit, destination):
         path = PurePosixPath(raw_path.decode("utf-8"))
         if path.is_absolute() or ".." in path.parts:
             raise ValueError("Candidate data path escapes its directory")
-        if path.is_relative_to(DATA_ROOTS[0]):
+        if path.is_relative_to(SIDE_ROOTS[0]):
+            relative = path.relative_to("pkgs/ralph")
+            selected = path.suffix == ".py"
+        elif path.is_relative_to(SIDE_ROOTS[1]):
             relative = path.relative_to("pkgs/ralph")
             selected = path.suffix in {".toml", ".md"}
-        elif path.parent == PurePosixPath(DATA_ROOTS[1]):
+        elif path.parent == PurePosixPath(SIDE_ROOTS[2]):
             relative = path.relative_to("pkgs/ralph")
-            selected = path.suffix == ".md" and path.name != "README.md"
+            selected = path.suffix == ".py" or (
+                path.suffix == ".md" and path.name != "README.md"
+            )
         else:
             continue
         if not selected:
             continue
         if mode not in {b"100644", b"100755"} or kind != b"blob":
-            raise ValueError(f"Candidate data must be a regular Git blob: {path}")
+            raise ValueError(f"Candidate file must be a regular Git blob: {path}")
         length = int(size)
         total += length
         if length > MAX_FILE_BYTES or total > MAX_DATA_BYTES:
@@ -117,6 +128,87 @@ def _export_data(repository, commit, destination):
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with target.open("xb") as output:
             output.write(content)
+    for required in ("ralph/__init__.py", "final_comment/__init__.py"):
+        if not (destination / required).is_file():
+            raise ValueError(f"Candidate commit is missing pkgs/ralph/{required}")
+
+
+def _side_env(side_dir):
+    """Put the exported side's pkgs/ralph ahead of ralph-service, excluding master's."""
+    env = dict(os.environ)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONPATH"] = f"{side_dir.resolve()}{os.pathsep}{SERVICE_ROOT}"
+    return env
+
+
+def _load_side(work, side_dir, proxy_url):
+    state_dir = evaluate.private_dir(work / "state")
+    result_path = state_dir / f"prepare-{side_dir.name}.json"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ralph_service.ci_compare",
+            "_prepare-side",
+            "--side-dir",
+            str(side_dir),
+            "--proxy-url",
+            proxy_url,
+            "--result-file",
+            str(result_path),
+        ],
+        cwd=str(work),
+        env=_side_env(side_dir),
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip()
+        raise ValueError(f"Failed to configure {side_dir.name} Ralph package: {detail}")
+    return json.loads(result_path.read_text(encoding="utf-8"))
+
+
+def _prepare_side(args):
+    side_dir = args.side_dir.resolve()
+    proxy_url = _proxy_url(args.proxy_url)
+    loaded = engine.load(
+        "current",
+        {
+            "agents_dir": side_dir / "agents",
+            "comment_format": load_format(side_dir / "final_comment"),
+            "openai_api_base": proxy_url,
+            "archaeology": True,
+        },
+    )
+    evaluate.write_private_json(args.result_file, loaded.identity)
+    return 0
+
+
+def _run_side(args):
+    work = args.work_dir.resolve()
+    side = args.side
+    prepared = json.loads((work / "prepared.json").read_text())
+    proxy_url = _proxy_url(prepared["proxy_url"])
+    selected = engine.load(
+        "current",
+        {**prepared["engines"][side]["config"], "openai_api_base": proxy_url},
+    )
+    api_key = evaluate.read_secret(args.openai_key_file, "OpenAI key")
+    ledger = usage_tracking.Ledger(work / "state" / "usage.sqlite3")
+    artifact_path = evaluate.run_case(
+        work / prepared["case"],
+        api_key,
+        args.output_dir,
+        ledger,
+        engine_name="current",
+        engine_config=selected.config,
+    )
+    evaluate.write_private_json(
+        args.result_file,
+        {"artifact": str(artifact_path), "engine": selected.identity},
+    )
+    return 0
 
 
 def prepare(args):
@@ -169,16 +261,8 @@ def prepare(args):
         resolved = {}
         for side, commit in (("base", base_sha), ("head", fetched)):
             directory = work / "data" / side
-            _export_data(repository, commit, directory)
-            resolved[side] = engine.load(
-                "current",
-                {
-                    "agents_dir": directory / "agents",
-                    "comment_format": load_format(directory / "final_comment"),
-                    "openai_api_base": proxy_url,
-                    "archaeology": True,
-                },
-            ).identity
+            _export_side(repository, commit, directory)
+            resolved[side] = _load_side(work, directory, proxy_url)
     finally:
         _git(repository, "update-ref", "-d", candidate_ref)
 
@@ -195,7 +279,7 @@ def prepare(args):
         work / "cases",
         args.bitcoin_pr,
         bot,
-        engine.load("current", resolved["base"]["config"], configured=True),
+        SimpleNamespace(identity=resolved["base"], config=resolved["base"]["config"]),
         state_dir=work / "state",
     )
     frozen = json.loads(case.read_text())
@@ -323,12 +407,51 @@ def render_summary(summary, artifacts):
             "<summary>Run details</summary>",
             "",
             f"Runtime: `{summary['runtime_sha']}`",
+            f"Base code: `{summary['sides']['base']['engine']['code_sha256'][:12]}`",
+            f"Head code: `{summary['sides']['head']['engine']['code_sha256'][:12]}`",
             f"Frozen case: `{summary['case_id']}`",
             "",
             "</details>",
         ]
     )
     return "\n".join(rows) + "\n"
+
+
+def _execute_side(work, side, key_path, directory):
+    side_dir = (work / "data" / side).resolve()
+    if not side_dir.is_relative_to(work.resolve()) or not side_dir.is_dir():
+        raise ValueError(f"Prepared {side} Ralph package is missing")
+    state_dir = evaluate.private_dir(work / "state")
+    result_path = state_dir / f"run-{side}.json"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ralph_service.ci_compare",
+            "_run-side",
+            "--work-dir",
+            str(work),
+            "--side",
+            side,
+            "--openai-key-file",
+            str(key_path),
+            "--output-dir",
+            str(directory),
+            "--result-file",
+            str(result_path),
+        ],
+        cwd=str(work),
+        env=_side_env(side_dir),
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip() or (
+            f"exited with status {result.returncode}"
+        )
+        raise RuntimeError(detail)
+    payload = json.loads(result_path.read_text(encoding="utf-8"))
+    return Path(payload["artifact"]), payload["engine"]
 
 
 def run(args):
@@ -338,14 +461,7 @@ def run(args):
     prepared = json.loads((work / "prepared.json").read_text())
     if prepared["schema_version"] != 1:
         raise ValueError("Unsupported prepared comparison schema")
-    proxy_url = _proxy_url(prepared["proxy_url"])
-    selected = {
-        side: engine.load(
-            "current",
-            {**prepared["engines"][side]["config"], "openai_api_base": proxy_url},
-        )
-        for side in ("base", "head")
-    }
+    _proxy_url(prepared["proxy_url"])
     results = work / "results"
     key_path = args.openai_key_file.resolve()
     if key_path.is_relative_to(results.resolve()) or key_path.is_relative_to(
@@ -355,7 +471,6 @@ def run(args):
     # Refuse a second invocation rather than accidentally buying duplicate reviews.
     results.mkdir(mode=0o700)
     api_key = evaluate.read_secret(args.openai_key_file, "OpenAI key")
-    ledger = usage_tracking.Ledger(work / "state" / "usage.sqlite3")
     summary = {
         key: value
         for key, value in prepared.items()
@@ -365,16 +480,9 @@ def run(args):
     artifacts = {}
     for side in ("base", "head"):
         directory = evaluate.private_dir(results / side)
-        identity = selected[side].identity
+        identity = prepared["engines"][side]
         try:
-            artifact_path = evaluate.run_case(
-                work / prepared["case"],
-                api_key,
-                directory,
-                ledger,
-                engine_name="current",
-                engine_config=selected[side].config,
-            )
+            artifact_path, identity = _execute_side(work, side, key_path, directory)
             artifact = json.loads(artifact_path.read_text())
         except Exception as error:  # noqa: BLE001 - HEAD must still run if BASE fails.
             artifact = {
@@ -420,14 +528,30 @@ def main(argv=None):
     capture.add_argument("--bitcoin-pr", type=int, required=True)
     capture.add_argument("--proxy-url", required=True)
     replay = commands.add_parser(
-        "run", help="Run both prepared sides with trusted code"
+        "run", help="Run each prepared side with its exported pkgs/ralph package"
     )
     replay.add_argument("--openai-key-file", type=Path, required=True)
     for command in (capture, replay):
         command.add_argument("--work-dir", type=Path, required=True)
+    prepare_side = commands.add_parser("_prepare-side")
+    prepare_side.add_argument("--side-dir", type=Path, required=True)
+    prepare_side.add_argument("--proxy-url", required=True)
+    prepare_side.add_argument("--result-file", type=Path, required=True)
+    run_side = commands.add_parser("_run-side")
+    run_side.add_argument("--work-dir", type=Path, required=True)
+    run_side.add_argument("--side", choices=("base", "head"), required=True)
+    run_side.add_argument("--openai-key-file", type=Path, required=True)
+    run_side.add_argument("--output-dir", type=Path, required=True)
+    run_side.add_argument("--result-file", type=Path, required=True)
     args = parser.parse_args(argv)
+    handlers = {
+        "prepare": prepare,
+        "run": run,
+        "_prepare-side": _prepare_side,
+        "_run-side": _run_side,
+    }
     try:
-        return prepare(args) if args.command == "prepare" else run(args)
+        return handlers[args.command](args)
     except (OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
         print(f"ralph-ci: {error}", file=sys.stderr)
         return 2
