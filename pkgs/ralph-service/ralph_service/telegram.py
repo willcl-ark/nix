@@ -31,6 +31,20 @@ def truncate_message(text, limit=MESSAGE_LIMIT):
     )
 
 
+def _agy_failure_notice(debug):
+    stages = debug.get("stages") or {}
+    lines = []
+    for name, stage in stages.items():
+        if (
+            isinstance(stage, dict)
+            and stage.get("status") == "failed"
+            and (stage.get("backend") == "agy" or stage.get("error_type") == "AgyError")
+        ):
+            detail = stage.get("error_detail") or stage.get("error_type") or "failed"
+            lines.append(f"{name}: {detail}")
+    return "\n".join(lines)
+
+
 def review_message(repository_url, number, result, *, repository_id):
     run = result["run"]
     findings_export = trace.findings_export(result)
@@ -81,10 +95,14 @@ def review_message(repository_url, number, result, *, repository_id):
     if findings_export is None or outcome:
         summary = "unavailable"
     debug = trace.current_diagnostics(result)
-    notice = refusal_notice(debug)
+    parts = []
     if lost := coverage.lost_stages(debug.get("coverage") or {}):
-        notice = f"Stages lost: {', '.join(lost)}" + (f"\n{notice}" if notice else "")
-    notice = "\n" + truncate_message(notice, 1200) if notice else ""
+        parts.append(f"Stages lost: {', '.join(lost)}")
+    if agy_notice := _agy_failure_notice(debug):
+        parts.append(agy_notice)
+    if ref_notice := refusal_notice(debug):
+        parts.append(ref_notice)
+    notice = "\n" + truncate_message("\n".join(parts), 1200) if parts else ""
     provisional = _provisional_findings(debug)
     provisional_note = (
         f"\nProvisional findings on report: {len(provisional)}. Final assessment unavailable."

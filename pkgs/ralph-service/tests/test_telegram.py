@@ -51,6 +51,38 @@ class TelegramTests(unittest.TestCase):
         issues.pop(0)
         self.assertNotIn("Stages lost", self.render(result))
 
+    def test_agy_stage_failure_includes_remediation_detail(self):
+        result = self.result()
+        result["engine"] = {"name": "current"}
+        result["output"].update(
+            schema_version=2,
+            data={
+                "schema_version": 2,
+                "coverage": {
+                    "issues": [
+                        {
+                            "stage": "adversarial_agy",
+                            "category": "inspection",
+                            "kind": "lost",
+                            "reason": "Antigravity CLI failed: OAuth token expired",
+                        }
+                    ]
+                },
+                "stages": {
+                    "adversarial_agy": {
+                        "backend": "agy",
+                        "status": "failed",
+                        "error_type": "AgyError",
+                        "error_detail": "OAuth token expired",
+                    }
+                },
+            },
+        )
+        text = self.render(result)
+        self.assertIn("Stages lost: adversarial_agy", text)
+        self.assertIn("adversarial_agy: OAuth token expired", text)
+        self.assertNotIn("Review failed", text)
+
     def test_refusals_preserve_outcome_and_links_with_long_titles_and_stage_lists(self):
         result = self.result()
         result["engine"] = {"name": "current"}
