@@ -37,6 +37,12 @@
           cli-proxy-api =
             (nixpkgs.legacyPackages.${system}.extend llm-agents.overlays.shared-nixpkgs)
             .llm-agents.cli-proxy-api;
+          antigravity-cli =
+            (import nixpkgs {
+              inherit system;
+              config.allowUnfreePredicate = pkg: nixpkgs.lib.getName pkg == "antigravity-cli";
+              overlays = [ llm-agents.overlays.shared-nixpkgs ];
+            }).llm-agents.antigravity-cli;
         }
       );
 

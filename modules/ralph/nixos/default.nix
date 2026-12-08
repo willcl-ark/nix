@@ -64,6 +64,9 @@ let
         // lib.optionalAttrs (repo.agentsDir != null && !(repo.engineConfig ? prompts)) {
           agents_dir = toString repo.agentsDir;
         }
+        // lib.optionalAttrs (cfg.agyPackage != null) {
+          agy_executable = lib.getExe cfg.agyPackage;
+        }
       )
       // repo.engineConfig;
     experiment_shell =
@@ -388,6 +391,12 @@ in
       default = "https://api.openai.com/v1";
       example = "http://127.0.0.1:8317/v1";
       description = "OpenAI-compatible Responses API base URL for the current engine, including Claude adversarial review, and follow-up assessments.";
+    };
+
+    agyPackage = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      default = null;
+      description = "Optional Antigravity CLI package (`agy`) used by `backend = \"agy\"` review stages.";
     };
 
     user = lib.mkOption {
