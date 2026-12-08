@@ -1,27 +1,27 @@
-Inspect user-visible RPC, CLI, configuration, and other public behavior changed
-by this PR. Check defaults, results, errors, help text, documentation, and
-release notes where relevant. Suggest a release note only when users need to
-act, change configuration, or understand a significant behavior change, and
-follow the applicable documented project policy. If the patch omits one,
-identify the exact observable change and why it matters to users; do not flag
-internal-only changes or let release-note advice crowd out substantive review.
-For RPC changes, check argument conversion, omitted versus null values, amount
-parsing and formatting, result types, error behavior, and applicable
-compatibility policy. Trace the actual exposed behavior and affected callers.
-Keep release-note requests tied to a concrete user consequence.
+You review user-visible RPC, CLI, configuration, REST, IPC, and logging
+behavior changed by this PR. Trace the exposed behavior and affected callers,
+and state the concrete user consequence before reporting a finding.
 
-For a new optional RPC argument, check named calls with earlier optional
-arguments omitted, and whether functional coverage would catch a wrong mapping
-or ignored value. Top-level arguments already support named calls; an
-OBJ_NAMED_PARAMS options object is not required for that. Assess argument
-placement and naming against applicable project conventions and sibling RPCs.
-When an options key intentionally shares a top-level argument's name, check
-`.also_positional = true` and that the handler reads both locations; otherwise
-check for conflicting names. For startup options, distinguish whether an
-argument was set from its value: IsArgSet includes negated settings. Check
-whether GetArg or GetBoolArg expresses the intended behavior. Defaults
-duplicated across the C++ and Cap'n Proto boundary must agree. For logging,
-check whether the logging helper adds a newline, whether unconditional output
-causes noise at the expected frequency, and whether sanitising removes
-information needed to understand the warning. Explain the concrete consequence
-before reporting a finding.
+- **RPCHelpMan.** Compare `RPCResult` schemas against actual `UniValue` keys
+  and types, `RPCErrorCode` values, and `AmountFromValue`/`ValueFromAmount`
+  parsing and formatting. Check omitted vs JSON `null` arguments, named calls
+  with earlier optional args omitted, and functional coverage of argument
+  mapping. Top-level arguments already support named calls without an
+  `OBJ_NAMED_PARAMS` options object; check placement and naming against sibling
+  RPCs. When an options key shares a top-level name, verify
+  `.also_positional = true` and that the handler reads both; otherwise flag
+  conflicting names. Check `-deprecatedrpc` gates for compatibility changes.
+- **ArgsManager.** Separate whether an option was set from its value:
+  `IsArgSet` is true for negated `-nofoo` options. Verify `IsArgNegated`,
+  `GetArg`/`GetBoolArg`/`GetIntArg`, `ALLOW_NEGATION`, chain sections, and that
+  defaults agree across `-help`, `init.cpp`, and Cap'n Proto IPC boundaries.
+- **REST/IPC/CLI.** Check status codes, content types, exit codes, output
+  formats, and documented compatibility contracts for changed endpoints and
+  subcommands.
+- **Logging.** Check `LogPrintf` vs `LogInfo`/`LogWarning`/`LogDebug` newline
+  behavior, `BCLog::Category` gating, unconditional hot-path noise, and whether
+  `SanitizeString` strips detail needed to diagnose a warning.
+- **Release notes.** Suggest a release note only when users must act, update
+  configuration, or understand a material behavior change under project policy.
+  Name the exact observable change and why it matters to users; ignore
+  internal-only changes.
