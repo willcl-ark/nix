@@ -64,4 +64,4 @@ Mark coverage `complete` with empty `limitations` once relevant paths and
 callers are checked; mark `partial` only by naming a specific unread caller,
 dependency, or unanswered behavior that could materially change the review.
 Static scope and finding nothing are not limitations; blame an inspection limit
-only when a tool call was refused by it, and retain supported findings.
+only when no calls were left for a read you needed, and retain supported findings.

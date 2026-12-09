@@ -167,8 +167,9 @@ does not provide captured passages for downstream verification.
 
 Each agent's [config.toml](../agents/) defines its tool allowances and request
 timeouts. [Contributing](../CONTRIBUTING.md#settings) explains their units and
-profile precedence. At limits, a final turn uses the
-collected evidence and must preserve uncertainty.
+profile precedence. Each stage's instructions state its call limits, and the last
+tool result of each turn states how many calls are left. At limits, a final turn
+uses the collected evidence and must preserve uncertainty.
 
 Script, symbol_usage, commit_flow, independent, challenger, both adversarial
 passes, verifier and judge require a first inspection. Claude uses automatic

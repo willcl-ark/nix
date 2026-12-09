@@ -10,7 +10,7 @@ prompt, model, reasoning effort or tool limit.
 | General first-pass review | [independent/prompt.md](agents/independent/prompt.md) |
 | Instructions shared by discovery agents | [shared/discovery.md](agents/shared/discovery.md) |
 | What counts as a limitation for the challenger, verifier and judge | [shared/limitations.md](agents/shared/limitations.md) |
-| Tool-call batching for every agent with tools | [shared/tool-use.md](agents/shared/tool-use.md) |
+| Tool-call batching and limits for every agent with tools | [shared/tool-use.md](agents/shared/tool-use.md) |
 | A specialist's review | `<agent>/prompt.md`, such as [design/prompt.md](agents/design/prompt.md) |
 | Attempt to refute candidate findings | [challenger/prompt.md](agents/challenger/prompt.md) |
 | Assess which claims source supports | [verifier/prompt.md](agents/verifier/prompt.md) |

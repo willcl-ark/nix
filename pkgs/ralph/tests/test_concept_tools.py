@@ -129,6 +129,8 @@ class ConceptToolTests(unittest.TestCase):
                 max_output_tokens=model.MAX_OUTPUT_TOKENS,
                 **kwargs,
             )
+        last = requests[-1]["input"][-1]
+        last["output"] = last["output"].partition("\n\n[Inspection limit:")[0]
         return requests
 
     def test_blind_tools_search_only_base_and_reject_head_and_discussions(self):

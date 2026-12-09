@@ -749,6 +749,14 @@ class ModelUsageTests(unittest.TestCase):
         self.assertEqual(final_request["reasoning"], {"effort": "xhigh"})
         self.assertEqual(final_request["max_output_tokens"], 25_000)
         self.assertIn("Inspection limit reached", final_request["input"][-1]["output"])
+        self.assertIn(
+            "6 of 6 tool calls, 1 of 1 discussion lookups, 1 of 1 history lookups left",
+            final_request["instructions"],
+        )
+        self.assertIn(
+            "0 of 6 tool calls, 0 of 1 discussion lookups, 0 of 1 history lookups left",
+            final_request["input"][-1]["output"],
+        )
         self.assertEqual(debug["max_tool_calls"], 6)
         self.assertEqual(debug["reasoning_effort"], "xhigh")
         self.assertEqual(debug["max_output_tokens"], 25_000)

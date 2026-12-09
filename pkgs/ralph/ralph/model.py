@@ -796,6 +796,21 @@ def _limit_metrics(**limits):
     }
 
 
+def _calls_left(limits):
+    labels = {
+        "tool_calls": "tool calls",
+        "context_calls": "discussion lookups",
+        "history_calls": "history lookups",
+    }
+    counts = ", ".join(
+        f"{max(0, limits[name]['limit'] - limits[name]['used'])} of "
+        f"{limits[name]['limit']} {label}"
+        for name, label in labels.items()
+        if name in limits
+    )
+    return f"[Inspection limit: {counts} left]"
+
+
 def _record_response_limits(limits, result):
     output = limits["output_tokens"]
     used = (result.get("usage") or {}).get("output_tokens")
@@ -1042,6 +1057,8 @@ def openai_review(
                 web_search_calls_per_response=max_web_search_calls_per_response
             )
         )
+    if tools:
+        prompt = f"{prompt}\n\n{_calls_left(limits)}"
     checkout = snapshot.checkout
     files = snapshot.head_files
     inputs = [{"role": "user", "content": review}]
@@ -1509,6 +1526,7 @@ def openai_review(
                     if skipped:
                         tool_record["skipped"] = "inspection_limit"
                     debug["tools"].append(tool_record)
+            inputs[-1]["output"] += f"\n\n{_calls_left(limits)}"
             continue
         text = output_text(output)
         if hosted_search_items and not text.strip():
