@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 import json
+import os
 import re
 import urllib.error
 import urllib.parse
@@ -91,6 +92,7 @@ def forgejo_request(bot_config, token, path, method="GET", data=None):
 def public_discussion_request(bot_config, path):
     """Read only discussion data available without credentials."""
     url = urllib.parse.urlsplit(f"{bot_config.forgejo_api}{path}")
+    headers = {"Accept": "application/json", "User-Agent": "ralph/1.0"}
     if url.hostname == "api.github.com":
         query = urllib.parse.parse_qsl(url.query, keep_blank_values=True)
         url = url._replace(
@@ -98,10 +100,9 @@ def public_discussion_request(bot_config, path):
                 [("per_page" if key == "limit" else key, value) for key, value in query]
             )
         )
-    request = urllib.request.Request(
-        url.geturl(),
-        headers={"Accept": "application/json", "User-Agent": "ralph/1.0"},
-    )
+        if token := os.environ.get("GITHUB_TOKEN"):
+            headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url.geturl(), headers=headers)
     with urllib.request.urlopen(request, timeout=30) as response:
         content = response.read(MAX_DISCUSSION_RESPONSE_BYTES + 1)
     if len(content) > MAX_DISCUSSION_RESPONSE_BYTES:

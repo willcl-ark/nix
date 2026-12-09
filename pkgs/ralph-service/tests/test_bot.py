@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import tempfile
 import unittest
 import urllib.error
@@ -515,9 +516,12 @@ class BotTests(unittest.TestCase):
             request.full_url,
             "https://git.fish.foo/api/v1/repos/bitcoin/bitcoin/issues/42",
         )
-        with patch.object(
-            urllib.request, "urlopen", return_value=Response(b"[]")
-        ) as send:
+        with (
+            patch.dict(os.environ, {"GITHUB_TOKEN": "ghs_test"}, clear=False),
+            patch.object(
+                urllib.request, "urlopen", return_value=Response(b"[]")
+            ) as send,
+        ):
             path = "/issues/42/comments?limit=10&page=2"
             forgejo.public_discussion_request(self.bot_config, path)
             forgejo.public_discussion_request(
@@ -528,13 +532,16 @@ class BotTests(unittest.TestCase):
                 ),
                 path,
             )
+        requests = [call.args[0] for call in send.call_args_list]
         self.assertEqual(
-            [call.args[0].full_url for call in send.call_args_list],
+            [request.full_url for request in requests],
             [
                 "https://git.fish.foo/api/v1/repos/bitcoin/bitcoin" + path,
                 "https://api.github.com/repos/bitcoin/bitcoin/issues/42/comments?per_page=10&page=2",
             ],
         )
+        self.assertNotIn("Authorization", requests[0].headers)
+        self.assertEqual(requests[1].headers.get("Authorization"), "Bearer ghs_test")
         with (
             patch.object(
                 urllib.request,
