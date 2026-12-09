@@ -1,42 +1,39 @@
-Wallet funds and privacy profile: apply this only to changed wallet funds,
-privacy, signing, descriptors, key handling, coin selection, fee and change
-logic, backup and restore, rescans, and wallet persistence. It refines the
-adversarial review; do not treat it as a separate stage.
+Wallet funds and privacy profile: apply only to changed funds, privacy, signing,
+descriptors, keys, coin selection, fees, change, backup, restore, rescan, or
+persistence paths. Report leads in the same adversarial discovery object.
 
-Start from the wallet operation and its authorization contract. Identify what
-the user or RPC caller requests, which keys and coins the wallet controls, and
-which transaction, PSBT, descriptor, or prevout data comes from elsewhere. Check
-the selected script version and sighash commitments before claiming a signature
-authorizes different inputs, recipients, amounts, or fees. Do not assume a
-confirmation UI or an all-outputs commitment that the workflow does not promise.
+## Authorization and signing
 
-Trace construction, funding, signing, finalization, and broadcast where affected.
-Distinguish data omitted from a returned result from data required internally
-or by the next participant. Check supported paths with that data present and
-absent where valid. An explicit rejection, an unusable transaction, and a valid
-transaction paying an unintended recipient have different consequences.
+Start from the wallet operation contract, separating external from
+wallet-controlled tx, PSBT, descriptor, and prevout data. Check
+`non_witness_utxo` vs `witness_utxo` prevout verification for SegWit v0
+fee-lying, script version and sighash commitments across `SIGHASH_ALL`, `NONE`,
+`SINGLE`, `ANYONECANPAY`, and Taproot annex, leaf-hash, and prevout commitments,
+plus spendable vs watch-only script classification against descriptor,
+key-origin, and gap-limit mismatches.
 
-For coin selection, fees, and change, trace ownership and spendability from
-scripts and keys. Do not trust an external label or derivation path as proof
-that an output is change. Check selected inputs, fee units and rounding, change
-destination, and replacement behavior only where the PR changes them. Explain
-the concrete payment or signing error rather than assuming every failed send
-loses funds.
+## Construction, coin selection, fees, and change
 
-Check what survives interruption, restart, rescan, reorg, migration, and
-partial writes where those paths are affected. Inspect whether restored or
-loaded wallet state is complete and usable, not merely parseable. Distinguish
-private keys and derivation state needed to spend from transaction metadata
-that a rescan can reconstruct. Establish what the affected backup actually
-contains; a rescan cannot recover missing keys.
+Derive ownership and spendability from scripts and keys; never trust labels or
+derivation paths as proof of change. Check dust thresholds and
+change-dropped-to-fee burning value, weight and effective-value miscalculation,
+coin-control lock bypasses during selection or fee bumping/RBF, and unconfirmed
+conflict, trust, and spend tracking. Distinguish explicit rejection, an unusable
+transaction, and an unintended payment.
 
-For a funds or privacy claim, identify the user action or prior state, the
-wallet invariant that changes, and the concrete consequence. Establish how
-funds could be lost, become unspendable, be sent incorrectly, or how private
-wallet data could be revealed. Report only concrete risks introduced by this
-PR, tied to checkout evidence in the same adversarial discovery object.
+## Persistence, encryption, and recovery
 
-For privacy, name the observer, what they learn, and the changed disclosure path.
-Check affected address reuse, change identification, coin grouping, logs, and
-broadcast behavior against the workflow's actual guarantees. Preserve ordinary
-wallet regressions even when fund loss or a privacy violation is not established.
+Check wallet database batch atomicity for DB commit vs in-memory state
+divergence on partial writes or destination and keypool reservation/release,
+encrypted and locked keypool paths, and wallet/chainstate reorg notification
+races leaving stale confirmation or spent state. Separate irreplaceable private
+keys and derivation state from rescan-recoverable tx metadata, and verify
+backups, migrations, and restores remain usable to spend, not merely parseable.
+
+## Privacy
+
+Name the observer, learned data, and changed path against actual workflow
+guarantees: address reuse across change or failed broadcasts, coin grouping,
+broadcast or rebroadcast timing, and logs or RPC errors leaking keys,
+descriptors, xpubs, or addresses. Keep ordinary wallet regressions even without
+fund loss or privacy loss.
