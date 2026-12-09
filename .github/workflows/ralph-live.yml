@@ -73,6 +73,29 @@ jobs:
           authkey: ${{ secrets.TAILSCALE_AUTH_KEY }}
           hostname: ralph-ci-${{ github.run_id }}-${{ github.run_attempt }}
           use-cache: "false"
+      - name: Check inference proxy reachability
+        env:
+          PROXY_URL: ${{ inputs.proxy_url }}
+          CLI_PROXY_API_KEY: ${{ secrets.CLI_PROXY_API_KEY }}
+        run: |
+          umask 077
+          hdr="$RUNNER_TEMP/ralph-proxy-header"
+          trap 'rm -f -- "$hdr"' EXIT
+          key="${CLI_PROXY_API_KEY#"${CLI_PROXY_API_KEY%%[![:space:]]*}"}"
+          key="${key%"${key##*[![:space:]]}"}"
+          printf 'Authorization: Bearer %s\n' "$key" > "$hdr"
+          unset CLI_PROXY_API_KEY key
+          probe_url="${PROXY_URL%/}/models"
+          status=$(curl -sS --connect-timeout 10 --max-time 20 -o /dev/null -w '%{http_code}' -H "@$hdr" -- "$probe_url")
+          case "$status" in
+            2??|404|405)
+              echo "Inference proxy reachable at ${probe_url} (HTTP ${status})."
+              ;;
+            *)
+              echo "::error::Inference proxy probe to ${probe_url} returned HTTP ${status}."
+              exit 1
+              ;;
+          esac
       - name: Review the frozen case with BASE and approved HEAD Ralph code
         env:
           CLI_PROXY_API_KEY: ${{ secrets.CLI_PROXY_API_KEY }}

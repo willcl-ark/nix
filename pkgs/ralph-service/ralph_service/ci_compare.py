@@ -454,6 +454,18 @@ def _execute_side(work, side, key_path, directory):
     return Path(payload["artifact"]), payload["engine"]
 
 
+def _all_stages_failed(artifact):
+    stages = trace.current_diagnostics(artifact).get("stages")
+    if not isinstance(stages, dict) or not stages:
+        return False
+    statuses = [
+        stage.get("status")
+        for stage in stages.values()
+        if isinstance(stage, dict) and stage.get("status") != "skipped"
+    ]
+    return bool(statuses) and all(status != "completed" for status in statuses)
+
+
 def run(args):
     work = args.work_dir
     if not work.is_absolute():
@@ -511,7 +523,10 @@ def run(args):
     (results / "summary.md").write_text(render_summary(summary, artifacts))
     print(results / "summary.md")
     return int(
-        any(result["status"] != "completed" for result in summary["sides"].values())
+        any(
+            result["status"] != "completed" or _all_stages_failed(artifacts[side])
+            for side, result in summary["sides"].items()
+        )
     )
 
 

@@ -324,3 +324,83 @@ class ComparisonTests(unittest.TestCase):
         capture.assert_not_called()
         self.assertFalse((self.root / "outside-prompt").exists())
         self.assertFalse((self.root / "executed").exists())
+
+    def test_run_fails_when_every_attempted_stage_fails(self):
+        with (
+            patch.object(ci_compare, "_pull_request", return_value=self.pull),
+            self.fetch_patch,
+            self.capture_patch,
+        ):
+            self.assertEqual(ci_compare.prepare(self.args), 0)
+        prepared = json.loads((self.args.work_dir / "prepared.json").read_text())
+        key = self.root / "test-key"
+        key.write_text("synthetic-test-key")
+        for label, stages_by_side, expected_exit in (
+            (
+                "all_failed_on_base",
+                {
+                    "base": {
+                        "router": {"status": "failed"},
+                        "independent": {"status": "failed"},
+                        "verifier": {"status": "skipped"},
+                    },
+                    "head": {
+                        "router": {"status": "completed"},
+                        "independent": {"status": "failed"},
+                        "verifier": {"status": "skipped"},
+                    },
+                },
+                1,
+            ),
+            (
+                "partial_coverage_on_both",
+                {
+                    "base": {
+                        "router": {"status": "completed"},
+                        "independent": {"status": "failed"},
+                        "verifier": {"status": "skipped"},
+                    },
+                    "head": {
+                        "router": {"status": "completed"},
+                        "independent": {"status": "completed"},
+                        "verifier": {"status": "skipped"},
+                    },
+                },
+                0,
+            ),
+        ):
+            with self.subTest(label=label):
+                results_dir = self.args.work_dir / "results"
+                if results_dir.exists():
+                    shutil.rmtree(results_dir)
+
+                def fake_execute(
+                    _work, side, _key_path, directory, stages_by_side=stages_by_side
+                ):
+                    identity = prepared["engines"][side]
+                    artifact_path = directory / "review.json"
+                    evaluate.write_private_json(
+                        artifact_path,
+                        {
+                            "schema_version": 1,
+                            "engine": identity,
+                            "content": f"{side} review",
+                            "output": {
+                                "schema_version": 2,
+                                "data": {
+                                    "schema_version": 2,
+                                    "stages": stages_by_side[side],
+                                },
+                            },
+                            "run": {"status": "completed"},
+                        },
+                    )
+                    return artifact_path, identity
+
+                run_args = argparse.Namespace(
+                    work_dir=self.args.work_dir, openai_key_file=key
+                )
+                with patch.object(
+                    ci_compare, "_execute_side", side_effect=fake_execute
+                ):
+                    self.assertEqual(ci_compare.run(run_args), expected_exit)
