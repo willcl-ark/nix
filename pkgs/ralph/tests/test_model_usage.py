@@ -1004,6 +1004,36 @@ class ModelUsageTests(unittest.TestCase):
         self.assertEqual(debug["raw_output"], "Partial review")
         self.assertEqual(debug["turns"][0]["output_tokens"], 100)
 
+    def test_connection_failure_records_sanitized_error_message(self):
+        debug = {}
+        error = ConnectionError(
+            "Model stream connection failed: Cannot connect to https://user:secret@proxy.invalid:8443/v1 Bearer secret"
+        )
+        with (
+            patch.object(model.transport, "request", side_effect=error),
+            patch.object(model.time, "sleep"),
+            self.assertRaises(ConnectionError),
+        ):
+            model.run_audit(
+                "secret",
+                "router",
+                "Route.",
+                "patch",
+                model_name="gpt-6-luna",
+                max_output_tokens=100,
+                debug=debug,
+            )
+        self.assertEqual(debug["error"], "ConnectionError")
+        self.assertIn("proxy.invalid:8443", debug["error_message"])
+        self.assertNotIn("secret", debug["error_message"])
+        self.assertEqual(debug["turns"][-1]["error_message"], debug["error_message"])
+        direct = model.request_failure_record(
+            {"model": "gpt-6-luna"},
+            TimeoutError("stage deadline expired with Bearer tok123"),
+        )
+        self.assertIn("stage deadline expired", direct["error_message"])
+        self.assertNotIn("tok123", direct["error_message"])
+
 
 if __name__ == "__main__":
     unittest.main()

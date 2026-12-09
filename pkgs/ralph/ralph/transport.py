@@ -164,4 +164,10 @@ def request(url, payload, api_key, timeout, *, is_cancelled=None):
             _cancellable_request(url, payload, api_key, timeout, is_cancelled)
         )
     except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError) as error:
-        raise ConnectionError("Model stream connection failed") from error
+        detail = " ".join(str(error).split())
+        message = (
+            f"Model stream connection failed: {detail}"
+            if detail
+            else "Model stream connection failed"
+        )
+        raise ConnectionError(message) from error

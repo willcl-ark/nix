@@ -1,4 +1,5 @@
 import json
+import socket
 import threading
 import time
 import unittest
@@ -311,6 +312,15 @@ class TransportTests(unittest.TestCase):
                     elapsed = time.monotonic() - started
                     self.assertLess(elapsed, 1.5)
                     self.assertTrue(closed.wait(1), "request socket remained open")
+
+    def test_connection_failure_preserves_underlying_transport_detail(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as unused:
+            unused.bind(("127.0.0.1", 0))
+            port = unused.getsockname()[1]
+            with self.assertRaises(ConnectionError) as raised:
+                transport.request(f"http://127.0.0.1:{port}/responses", b"{}", "key", 5)
+        self.assertIn("Model stream connection failed:", str(raised.exception))
+        self.assertIn(f"127.0.0.1:{port}", str(raised.exception))
 
 
 if __name__ == "__main__":

@@ -529,6 +529,14 @@ def _safe_error_message(detail, api_key=None):
     return " ".join(detail.split())[:500]
 
 
+_TRANSPORT_ERRORS = (
+    urllib.error.URLError,
+    TimeoutError,
+    ConnectionError,
+    http.client.HTTPException,
+)
+
+
 def request_response(
     api_key,
     data,
@@ -590,15 +598,9 @@ def request_response(
                 exc.failure_kind = refusals.failure_kind({"error": exc.error})
                 retryable = exc.retryable
             else:
-                retryable = isinstance(
-                    exc,
-                    (
-                        urllib.error.URLError,
-                        TimeoutError,
-                        ConnectionError,
-                        http.client.HTTPException,
-                    ),
-                )
+                retryable = isinstance(exc, _TRANSPORT_ERRORS)
+                if retryable and str(exc).strip():
+                    exc.provider_error_message = _safe_error_message(str(exc), api_key)
             if (
                 getattr(exc, "failure_kind", None)
                 or not retryable
@@ -740,6 +742,13 @@ def request_failure_record(data, error):
         message = _safe_error_message(
             f"Subprocess failed with exit status {error.returncode}: {stderr}"
         )
+    elif (
+        message is None
+        and isinstance(error, _TRANSPORT_ERRORS)
+        and not isinstance(error, urllib.error.HTTPError)
+        and str(error).strip()
+    ):
+        message = _safe_error_message(str(error))
     if message:
         record["error_message"] = message
     kind = getattr(error, "failure_kind", None)
