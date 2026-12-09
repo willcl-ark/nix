@@ -22,6 +22,7 @@ from .repository import audit_developer_notes, focused_review_input
 # This sequence orders pooled candidates before the challenger examines them.
 DISCOVERY_ORDER = (
     "script",
+    "crypto",
     "independent",
     "adversarial",
     "adversarial_claude",
@@ -42,6 +43,7 @@ POOLED_STAGES = frozenset({*DISCOVERY_ORDER, "archaeologist", "alternatives"})
 FULL_CONTEXT_STAGES = {
     "commit_flow",
     "script",
+    "crypto",
     "symbol_usage",
     "independent",
     "challenger",
@@ -1146,8 +1148,10 @@ def review_with_independent_passes(
         nonlocal plan
         if not requested or plan["tier"] == "sensitive":
             return
-        if name in {"script", "independent"}:
-            selected.update(audit for audit in strategy.audits if audit != "script")
+        if name in {"script", "crypto", "independent"}:
+            selected.update(
+                audit for audit in strategy.audits if audit not in {"script", "crypto"}
+            )
             profiles = list(strategy.adversarial_profiles)
             evidence = "Overview requested sensitive review"
         else:

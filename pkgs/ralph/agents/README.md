@@ -9,7 +9,7 @@ Major findings before that decision.
 ```mermaid
 flowchart TD
     router[Router] --> context[Historical design context, when enabled and selected]
-    context --> discovery[Discovery pool: overview, script, adversarial pair and selected audits]
+    context --> discovery[Discovery pool: overview, script, crypto, adversarial pair and selected audits]
     context --> history[Archaeologist and blind alternatives, when enabled]
     discovery --> followup[Test coverage follow-up, when needed]
     discovery --> escalation[Escalation adds audits to the running pool]
@@ -34,7 +34,7 @@ still apply. Comment-only changes in a consensus file do not automatically
 select the consensus domain.
 
 The [independent](independent/prompt.md) agent reviews the overall change.
-Specialists cover script, concurrency, state, public contracts, build changes,
+Specialists cover script, crypto, concurrency, state, public contracts, build changes,
 tests, dead code, commit flow and design. Discovery agents run concurrently in
 a bounded pool and never receive each other's output; pooled candidates keep a fixed
 stage order. Sensitive reviews add the two adversarial reviewers. They share a
@@ -75,10 +75,10 @@ research result can stop the selected code-review stages.
 | Selection or escalation | Result |
 | --- | --- |
 | Enabled routing | Use the semantic tier and profiles; add mandatory specialist audits from paths. |
-| Explicit full mode | Select every audit and profile, including script. |
-| Shadow mode | Record the routing proposal, then select every audit and profile, including script. This also applies after routing fallback. |
-| Invalid or failed routing, material missing context, or oversized patch | Use the sensitive general plan with all profiles, excluding script. Full and shadow modes still include script. Provider or stage failures remain explicit. |
-| Overview requests sensitive review from a lower tier | Add all general audits and profiles, excluding script. |
+| Explicit full mode | Select every audit and profile, including script and crypto. |
+| Shadow mode | Record the routing proposal, then select every audit and profile, including script and crypto. This also applies after routing fallback. |
+| Invalid or failed routing, material missing context, or oversized patch | Use the sensitive general plan with all profiles, excluding script and excluding crypto unless crypto paths match. Full and shadow modes still include both. Provider or stage failures remain explicit. |
+| Overview requests sensitive review from a lower tier | Add all general audits and profiles, excluding script and crypto. |
 | A focused audit requests sensitive review from a lower tier | Add adversarial, state and concurrency; keep selected profiles, or use all profiles if none were selected. |
 | Consensus domain or conservative fallback | Promote remaining stages to high settings, preserving explicit stage overrides. |
 | Draft PR with archaeology enabled | Skip routing and code review; run full historical research and the concept stages. See [draft reviews](../docs/engine.md#draft-reviews). |
@@ -96,6 +96,14 @@ signatures, spend acceptance and transaction-policy changes. Sensitive tier,
 filenames, generic missing context and routing fallback do not select it.
 Full and shadow modes include it. Its candidates use the same verification
 path as other findings.
+
+The [crypto specialist](crypto/prompt.md) handles cryptographic primitives,
+secret-material zeroization, constant-time/declassification boundaries,
+multi-precision arithmetic, and protocol/RNG hygiene. Production crypto paths
+add it automatically (including on oversized or fallback plans), and the router
+selects it semantically when secret handling or encryption changes elsewhere.
+If the primary provider refuses the stage, it retries once on `refusal_model`,
+and a double refusal stays nonfatal with an explicit coverage caveat.
 
 The [symbol-usage audit](symbol_usage/prompt.md) checks new unused code and
 references orphaned by removals or renames, including in unchanged files.

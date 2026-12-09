@@ -41,6 +41,10 @@ CONCURRENCY = re.compile(
     r"^src/(?:sync|threadsafety|scheduler|checkqueue|validationinterface|"
     r"util/thread|util/threadinterrupt)(?:[./_]|$)"
 )
+CRYPTO = re.compile(
+    r"^src/(?:(?:crypto|secp256k1)/|"
+    r"(?:key|pubkey|random|bip324|support/cleanse|wallet/crypter)(?:[./_]|$))"
+)
 PUBLIC_CONTRACT = re.compile(
     r"^src/(?:(?:rpc|wallet/rpc)/|qt/rpcconsole(?:[./_]|$)|"
     r"(?:bitcoin-cli|httprpc|httpserver|rest|init|common/args|util/system)"
@@ -90,6 +94,8 @@ def domain_audits(paths, strategy=None):
             continue
         if CONCURRENCY.search(path):
             audits.add("concurrency")
+        if CRYPTO.search(path):
+            audits.add("crypto")
         if STATE.search(path):
             audits.add("state")
         if PUBLIC_CONTRACT.search(path):
@@ -97,12 +103,18 @@ def domain_audits(paths, strategy=None):
     return audits & set(strategy.audits)
 
 
-def full_plan(reason, strategy=None):
+def full_plan(reason, strategy=None, paths=()):
     strategy = strategy or ReviewStrategy.load()
-    # Expensive script review needs a semantic trigger, not generic uncertainty.
+    # Expensive script and crypto reviews need a semantic or path trigger, not
+    # generic uncertainty.
+    path_audits = domain_audits(paths, strategy) if paths else set()
     return {
         "tier": "sensitive",
-        "audits": [name for name in strategy.audits if name != "script"],
+        "audits": [
+            name
+            for name in strategy.audits
+            if name not in {"script", "crypto"} or name in path_audits
+        ],
         "profiles": list(strategy.adversarial_profiles),
         "evidence": [reason],
         "missing_context": [],
@@ -170,14 +182,15 @@ def validate_plan(text, paths, strategy=None):
     ):
         raise InvalidReview("Invalid historical research plan")
     if result["missing_context"]:
-        return full_plan("Router reported missing context", strategy)
+        return full_plan("Router reported missing context", strategy, paths)
     selected_profiles = set(result["profiles"])
     if selected_profiles:
         result["tier"] = "sensitive"
     selected = set(result["audits"]) | domain_audits(paths, strategy)
     if all(_doc_path(path) or is_test_path(path) for path in paths):
         selected.discard("script")
-    if "script" in selected:
+        selected.discard("crypto")
+    if selected & {"script", "crypto"}:
         result["tier"] = "sensitive"
     result["audits"] = [name for name in strategy.audits if name in selected]
     result["profiles"] = [
@@ -219,7 +232,7 @@ def plan_review(runtime, review, snapshot, prompt_config, debug, mode="enabled")
         proposed = full_plan("Full review requested", strategy)
         proposed["audits"] = list(strategy.audits)
     elif f"Patch exceeds {MAX_REVIEW_BYTES} input bytes." in review:
-        proposed = full_plan("Initial patch is incomplete", strategy)
+        proposed = full_plan("Initial patch is incomplete", strategy, paths)
     else:
         # The complete manifest precedes the patch; a model cannot silently
         # classify only the excerpt it happened to receive.
@@ -252,7 +265,7 @@ def plan_review(runtime, review, snapshot, prompt_config, debug, mode="enabled")
         except Exception as exc:
             record.update(status="failed", error_type=type(exc).__name__)
             proposed = full_plan(
-                "Routing unavailable; conservative review required", strategy
+                "Routing unavailable; conservative review required", strategy, paths
             )
     actual = (
         full_plan("Shadow routing retains full review", strategy)

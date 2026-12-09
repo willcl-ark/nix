@@ -14,6 +14,7 @@ from .profiles import (
 
 AUDIT_NAMES = (
     "script",
+    "crypto",
     "concurrency",
     "gui",
     "state",
@@ -59,7 +60,8 @@ class ReviewStrategy:
         ):
             raise ValueError("Invalid review strategy stages")
         if self.name == "gui" and (
-            "script" in self.audits or set(self.adversarial_profiles) - {"wallet"}
+            {"script", "crypto"} & set(self.audits)
+            or set(self.adversarial_profiles) - {"wallet"}
         ):
             raise ValueError("GUI strategy cannot select Core protocol audits")
 
@@ -82,7 +84,7 @@ class ReviewStrategy:
         if value == "gui":
             return cls(
                 "gui",
-                tuple(name for name in AUDIT_NAMES if name != "script"),
+                tuple(name for name in AUDIT_NAMES if name not in {"script", "crypto"}),
                 ("wallet",),
             )
         return cls(value, AUDIT_NAMES, ADVERSARIAL_PROFILES)

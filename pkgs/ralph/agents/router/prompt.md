@@ -47,6 +47,11 @@ Select every matching audit; tier never replaces specialist coverage.
   the rule and validation path in `evidence`. Paths, `sensitive` tier, and generic
   uncertainty never qualify; skip docs, tests, mechanical refactors, formatting,
   logging, metrics, tx lookup or transport, and unrelated resource accounting.
+- `crypto`: production changes to cryptographic primitives, key/secret/seed
+  lifecycle or zeroization, constant-time/declassification annotations, AEAD or
+  transport encryption, signing/nonce generation, CSPRNG, or `secp256k1`. Skip
+  docs, test-only PRs, formatting, and public-only hashing with no secret
+  material.
 
 ## Adversarial profiles
 

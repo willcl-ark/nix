@@ -16,6 +16,7 @@ STAGE_NAMES = (
     "adversarial",
     "adversarial_claude",
     "script",
+    "crypto",
     "concurrency",
     "gui",
     "state",

@@ -56,6 +56,7 @@ class RoutingTests(unittest.TestCase):
                 )
             self.assertIn("gui", plan["audits"])
             self.assertNotIn("script", plan["audits"])
+            self.assertNotIn("crypto", plan["audits"])
             self.assertEqual(plan["profiles"], ["wallet"])
         plan = routing.validate_plan(
             route("standard"), {"qml/models/wallet.cpp", "bitcoin"}, prompts.strategy
@@ -282,6 +283,41 @@ class RoutingTests(unittest.TestCase):
         self.assertFalse(options["first_tool_required"])
         self.assertEqual(debug["routing"]["selected"], plan)
         self.assertEqual(debug["stages"]["router"]["status"], "completed")
+
+    def test_crypto_stage_routing_paths_fallback_and_doc_test_exclusions(self):
+        for path in (
+            "src/crypto/chacha20.cpp",
+            "src/secp256k1/src/ecdsa_impl.h",
+            "src/wallet/crypter.cpp",
+        ):
+            with self.subTest(path=path):
+                plan = routing.validate_plan(route(tier="standard"), {path})
+                self.assertIn("crypto", plan["audits"])
+                self.assertEqual(plan["tier"], "sensitive")
+
+        semantic = routing.validate_plan(
+            route(tier="standard", audits=("crypto",)), {"src/net.cpp"}
+        )
+        self.assertIn("crypto", semantic["audits"])
+        self.assertEqual(semantic["tier"], "sensitive")
+
+        for path in ("src/crypto/README.md", "src/test/crypto_tests.cpp"):
+            with self.subTest(excluded=path):
+                plan = routing.validate_plan(
+                    route(tier="routine", audits=("crypto",)), {path}
+                )
+                self.assertNotIn("crypto", plan["audits"])
+                self.assertEqual(plan["tier"], "routine")
+
+        oversized = routing.plan_review(
+            self.runtime(),
+            f"Patch exceeds {MAX_REVIEW_BYTES} input bytes. Use read_diff",
+            self.snapshot("src/secp256k1/src/ecdsa_impl.h"),
+            self.prompt_config(),
+            {},
+        )
+        self.assertIn("crypto", oversized["audits"])
+        self.assertNotIn("script", oversized["audits"])
 
 
 if __name__ == "__main__":
