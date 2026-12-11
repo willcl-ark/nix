@@ -225,7 +225,7 @@ def _new_stage_metrics(name, stage):
     record = {
         "model": stage.get("model"),
         "status": stage.get("status", "unknown"),
-        "concept_stage": name in {"archaeologist", "alternatives"},
+        "concept_stage": name in {"archaeologist", "alternatives", "alternatives_agy"},
         "conceptual_concerns": 0,
         "calls": len(stage.get("turns", [])),
         "tool_calls": len(stage.get("tools", [])),
@@ -370,7 +370,7 @@ def review_metrics(debug):
     stages = debug.get("stages", {})
     metrics = request_metrics(stages)
     metrics["audit_calls"] = sum(
-        (name in AUDIT_NAMES or name == "tests_followup")
+        (name in AUDIT_NAMES or name in {"tests_followup", "design_agy"})
         and stage.get("status") != "skipped"
         for name, stage in stages.items()
     )

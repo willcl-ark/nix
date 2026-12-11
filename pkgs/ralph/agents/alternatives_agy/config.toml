@@ -1,0 +1,12 @@
+prompt = "../alternatives/prompt.md"
+backend = "agy"
+tool_set = "base"
+model = "gemini-4-neon-high"
+reasoning_effort = "high"
+max_output_tokens = 12000
+max_tool_calls = { routine = 12, standard = 12, sensitive = 12 }
+max_context_calls = 8
+max_history_calls = 8
+max_web_search_calls_per_response = 2
+timeout = 1800
+final_timeout = 1800

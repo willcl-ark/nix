@@ -26,9 +26,11 @@ STAGE_NAMES = (
     "symbol_usage",
     "commit_flow",
     "design",
+    "design_agy",
     "build",
     "archaeologist",
     "alternatives",
+    "alternatives_agy",
     "challenger",
     "feedback",
     "verifier",
@@ -129,7 +131,9 @@ class ReviewProfile:
             name: replace(
                 settings,
                 model=models[
-                    "archaeologist" if name in {"alternatives", "feedback"} else name
+                    "archaeologist"
+                    if name in {"alternatives", "alternatives_agy", "feedback"}
+                    else name
                 ],
             )
             for name, settings in self.stages.items()

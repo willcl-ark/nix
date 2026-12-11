@@ -22,6 +22,7 @@ CONTEXT_STAGES = {
     "historical_context",
     "archaeologist",
     "alternatives",
+    "alternatives_agy",
     "feedback",
     "concept_verifier",
     "reconciliation",

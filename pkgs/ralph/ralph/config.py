@@ -151,6 +151,7 @@ class PromptConfig:
                 "archaeologist",
                 "historical_context",
                 "alternatives",
+                "alternatives_agy",
                 "feedback",
             }
             prompts = {

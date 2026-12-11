@@ -331,6 +331,197 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "structur
                 coverage.lost_stages(runtime.debug["coverage"]), ["adversarial_agy"]
             )
 
+    def test_design_agy_and_alternatives_agy_run_in_parallel_with_base_only_isolation(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base_sha, head_sha = _make_repo(tmp)
+            snapshot = snapshot_repository(repo, base_sha, head_sha)
+            log_path = Path(tmp) / "stages.jsonl"
+            fake = _write_fake_agy(
+                tmp,
+                f"""
+import json, os, sys
+from pathlib import Path
+stage = os.environ.get("RALPH_AGY_STAGE")
+cwd = Path.cwd()
+entry = {{
+    "stage": stage,
+    "has_add_dir": "--add-dir" in sys.argv,
+    "cwd_files": sorted(p.name for p in cwd.iterdir()),
+}}
+with open({str(log_path)!r}, "a", encoding="utf-8") as handle:
+    handle.write(json.dumps(entry) + "\\n")
+if stage == "alternatives_agy":
+    output = {{
+        "coverage": {{"status": "complete", "limitations": []}},
+        "alternatives": [{{
+            "name": "Neon blind option",
+            "concept": "Use a simpler table",
+            "benefit": "Less state",
+            "cost": "Extra lookup",
+            "unresolved": "None",
+            "provenance": "agent_inference",
+            "citations": [],
+        }}],
+    }}
+else:
+    output = {{
+        "coverage": {{"status": "complete", "limitations": []}},
+        "requires_sensitive_review": False,
+        "findings": [],
+    }}
+print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "structured_output": output}}}}))
+""",
+            )
+            case = engine.ReviewCase(
+                review="diff",
+                snapshot=snapshot,
+                source={"kind": "pull_request", "url": "https://example.invalid/pr/1"},
+            )
+            runtime = engine.Runtime(case=case, api_key="key")
+            runtime.agy_executable = str(fake)
+            prompts = config.PromptConfig.load(profile="default")
+            seen_blind = []
+
+            def fake_http_review(*args, **kwargs):
+                stage = kwargs["stage_name"]
+                if stage == "archaeologist":
+                    return json.dumps(
+                        {
+                            "coverage": {"status": "complete", "limitations": []},
+                            "assessment": {
+                                "goal": "Simplify app",
+                                "problem": "Complex state",
+                                "baseline": "x = 1",
+                                "delivered_benefit": "Smaller diff",
+                                "relevant_history": "None",
+                                "recommendation": "Proceed",
+                                "assessment": "worth_pursuing",
+                                "proposed_review": "continue",
+                                "review_reason": "Clear",
+                                "decisive_question": "None",
+                                "technical_assumptions": [],
+                                "citations": [],
+                                "alternatives": [],
+                            },
+                        }
+                    )
+                if stage == "alternatives":
+                    return json.dumps(
+                        {
+                            "coverage": {"status": "complete", "limitations": []},
+                            "alternatives": [
+                                {
+                                    "name": "GPT blind option",
+                                    "concept": "Keep inline",
+                                    "benefit": "Zero indirection",
+                                    "cost": "Duplication",
+                                    "unresolved": "None",
+                                    "provenance": "agent_inference",
+                                    "citations": [],
+                                }
+                            ],
+                        }
+                    )
+                if stage == "concept_verifier":
+                    payload = json.loads(
+                        args[1].split("Concept verification input:\n")[1]
+                    )
+                    seen_blind.extend(payload["blind_alternatives"])
+                    return json.dumps(
+                        {
+                            "coverage": {"status": "complete", "limitations": []},
+                            "disposition": "drop",
+                            "reason": "No objection",
+                            "summary": "",
+                            "citations": [],
+                            "alternatives": [
+                                {
+                                    "source": "blind_alternatives",
+                                    "index": idx,
+                                    "disposition": "drop",
+                                    "reason": "Not needed",
+                                }
+                                for idx in range(len(payload["blind_alternatives"]))
+                            ],
+                        }
+                    )
+                if stage == "verifier":
+                    return json.dumps(
+                        {
+                            "coverage": {"status": "complete", "limitations": []},
+                            "decisions": [],
+                        }
+                    )
+                if stage == "challenger":
+                    return json.dumps({"challenges": []})
+                if stage == "judge":
+                    return json.dumps(
+                        {
+                            "coverage": {"status": "complete", "limitations": []},
+                            "summary": "No issues.",
+                            "decisions": [],
+                        }
+                    )
+                return json.dumps(
+                    {
+                        "coverage": {"status": "complete", "limitations": []},
+                        "requires_sensitive_review": False,
+                        "findings": [],
+                    }
+                )
+
+            plan = {
+                "tier": "standard",
+                "audits": ["design"],
+                "profiles": [],
+                "evidence": [],
+                "historical_research": {
+                    "mode": "none",
+                    "queries": [],
+                    "reason": "none",
+                },
+            }
+            with (
+                patch.object(model, "openai_review", side_effect=fake_http_review),
+                patch.object(pipeline.routing, "plan_review", return_value=plan),
+            ):
+                pipeline.review_with_independent_passes(
+                    case,
+                    runtime,
+                    prompts,
+                    routing_mode="enabled",
+                    blind_alternatives=True,
+                    archaeology=True,
+                )
+
+            logged = {
+                entry["stage"]: entry
+                for entry in (
+                    json.loads(line)
+                    for line in log_path.read_text(encoding="utf-8").splitlines()
+                )
+            }
+            self.assertIn("design_agy", logged)
+            self.assertTrue(logged["design_agy"]["has_add_dir"])
+            self.assertIn("new_head_only.py", logged["design_agy"]["cwd_files"])
+            self.assertIn("alternatives_agy", logged)
+            self.assertFalse(logged["alternatives_agy"]["has_add_dir"])
+            self.assertNotIn(
+                "new_head_only.py", logged["alternatives_agy"]["cwd_files"]
+            )
+            self.assertEqual(
+                [item["name"] for item in seen_blind],
+                ["GPT blind option", "Neon blind option"],
+            )
+            self.assertEqual(
+                runtime.debug["stages"]["design_agy"]["status"], "completed"
+            )
+            self.assertEqual(
+                runtime.debug["stages"]["alternatives_agy"]["status"], "completed"
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -37,10 +37,12 @@ DISCOVERY_ORDER = (
     "symbol_usage",
     "commit_flow",
     "design",
+    "design_agy",
 )
 DISCOVERY_WORKERS = 6
 ADVERSARIAL_STAGES = ("adversarial", "adversarial_claude", "adversarial_agy")
-POOLED_STAGES = frozenset({*DISCOVERY_ORDER, "archaeologist", "alternatives"})
+ALTERNATIVES_STAGES = ("alternatives", "alternatives_agy")
+POOLED_STAGES = frozenset({*DISCOVERY_ORDER, "archaeologist", *ALTERNATIVES_STAGES})
 FULL_CONTEXT_STAGES = {
     "commit_flow",
     "script",
@@ -75,10 +77,14 @@ def _stage_tools(name, runtime, settings):
         tools = [
             tool for tool in tools if tool.get("name") != "read_current_pr_discussion"
         ]
-    if name == "alternatives":
+    if name in ALTERNATIVES_STAGES:
         # Blind alternatives can only inspect the comparison base.
         tools = [tool for tool in tools if tool in model.BASE_TOOLS]
-    if tools and runtime.case.backport_evidence is not None and name != "alternatives":
+    if (
+        tools
+        and runtime.case.backport_evidence is not None
+        and name not in ALTERNATIVES_STAGES
+    ):
         tools = [*tools, *model.BACKPORT_TOOLS]
     return model.available_tools(
         tools,
@@ -163,7 +169,8 @@ def _run_stage(
                 first_tool_required=bool(available_tools)
                 and (
                     name in FULL_CONTEXT_STAGES
-                    or name in {"historical_context", "archaeologist", "alternatives"}
+                    or name
+                    in {"historical_context", "archaeologist", *ALTERNATIVES_STAGES}
                 ),
                 response_schema=schema,
                 timeout=settings.timeout,
@@ -939,7 +946,7 @@ def review_with_independent_passes(
     ):
         if historical_context is not None and name not in {
             "historical_context",
-            "alternatives",
+            *ALTERNATIVES_STAGES,
         }:
             input_text = (
                 "Historical design context and captured sources:\n"
@@ -997,12 +1004,13 @@ def review_with_independent_passes(
                 prompt_config.audit_prompts[profile] for profile in plan["profiles"]
             )
         prompt += "\n\n" + prompt_config.audit_prompts["common"]
+        focus_name = "design" if name == "design_agy" else prompt_name
         input_text = (
             review
             if name in FULL_CONTEXT_STAGES
-            else focused_review_input(review, snapshot, prompt_name)
+            else focused_review_input(review, snapshot, focus_name)
         )
-        if name == "design":
+        if name in {"design", "design_agy"}:
             if notes is None:
                 notes = audit_developer_notes(snapshot)
             input_text += "\n\nComparison-base doc/developer-notes.md index:\n" + notes
@@ -1116,7 +1124,7 @@ def review_with_independent_passes(
         else:
             reason = "Archaeology was not requested."
             debug["concept_assessment"] = {"status": "skipped", "reason": reason}
-            for name in ("archaeologist", "alternatives"):
+            for name in ("archaeologist", *ALTERNATIVES_STAGES):
                 stages[name] = {
                     "model": prompt_config.models[name],
                     "status": "skipped",
@@ -1125,46 +1133,80 @@ def review_with_independent_passes(
                     "tools": [],
                 }
         if backport_evidence is not None:
-            stages["alternatives"] = {
-                "model": prompt_config.models["alternatives"],
-                "status": "skipped",
-                "reason": "Backport review focuses on fidelity and release suitability.",
-                "turns": [],
-                "tools": [],
-            }
+            for name in ALTERNATIVES_STAGES:
+                stages[name] = {
+                    "model": prompt_config.models[name],
+                    "status": "skipped",
+                    "reason": "Backport review focuses on fidelity and release suitability.",
+                    "turns": [],
+                    "tools": [],
+                }
         elif blind_alternatives and concept is not None:
             # Only the goal and baseline cross this boundary, never the PR solution
             # or discussion. The tools expose only the pinned comparison-base tree.
             alternative_input = json.dumps(
                 {key: concept[key] for key in ("problem", "goal", "baseline")}
             )
-            try:
-                answer = run_stage(
-                    "alternatives",
-                    alternative_input,
-                    prompt_config.audit_prompts["alternatives"],
-                    protocol.ALTERNATIVES_SCHEMA,
-                )
-                result = protocol.blind_alternatives(answer)
-                stages["alternatives"]["coverage"] = result["coverage"]
-                return concept, result["alternatives"]
-            except model.StaleReview:
-                raise
-            except Exception as exc:
-                record = stages["alternatives"]
-                if record["status"] == "completed":
-                    record.update(status="invalid", error_type=type(exc).__name__)
+
+            def run_alternative_stage(name):
+                stage_settings = prompt_config.profile.stages[name]
+                if stage_settings.backend == "agy" and not getattr(
+                    runtime, "agy_executable", None
+                ):
+                    stages[name] = {
+                        "model": stage_settings.model,
+                        "backend": "agy",
+                        "status": "skipped",
+                        "reason": "Antigravity CLI is not configured.",
+                        "turns": [],
+                        "tools": [],
+                    }
+                    return None
+                try:
+                    answer = run_stage(
+                        name,
+                        alternative_input,
+                        prompt_config.audit_prompts[name],
+                        protocol.ALTERNATIVES_SCHEMA,
+                    )
+                    result = protocol.blind_alternatives(answer)
+                    stages[name]["coverage"] = result["coverage"]
+                    return result["alternatives"]
+                except model.StaleReview:
+                    raise
+                except Exception as exc:
+                    record = stages[name]
+                    if record["status"] == "completed":
+                        record.update(status="invalid", error_type=type(exc).__name__)
+                    return None
+
+            with ThreadPoolExecutor(max_workers=len(ALTERNATIVES_STAGES)) as alt_pool:
+                futures = {
+                    name: alt_pool.submit(run_alternative_stage, name)
+                    for name in ALTERNATIVES_STAGES
+                }
+                merged = []
+                succeeded = False
+                for name in ALTERNATIVES_STAGES:
+                    options = futures[name].result()
+                    if options is not None:
+                        succeeded = True
+                        merged.extend(options)
+            return concept, (merged if succeeded else None)
         elif blind_alternatives and archaeology:
-            stages["alternatives"] = {
-                "model": prompt_config.models["alternatives"],
-                "status": "skipped",
-                "reason": "No valid problem and baseline from concept review.",
-                "turns": [],
-                "tools": [],
-            }
+            for name in ALTERNATIVES_STAGES:
+                stages[name] = {
+                    "model": prompt_config.models[name],
+                    "status": "skipped",
+                    "reason": "No valid problem and baseline from concept review.",
+                    "turns": [],
+                    "tools": [],
+                }
         return concept, None
 
     selected = set() if concept_only else {"independent", *plan["audits"]}
+    if "design" in selected:
+        selected.add("design_agy")
     if plan["tier"] == "sensitive":
         selected.update(ADVERSARIAL_STAGES)
 
@@ -1184,6 +1226,8 @@ def review_with_independent_passes(
             evidence = f"{name} requested sensitive review"
             debug["routing"]["escalated_by"] = name
         selected.update(ADVERSARIAL_STAGES)
+        if "design" in selected:
+            selected.add("design_agy")
         plan = {
             **plan,
             "tier": "sensitive",
