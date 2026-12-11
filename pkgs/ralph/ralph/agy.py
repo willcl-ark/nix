@@ -226,6 +226,13 @@ def agy_review(
         raise StaleReview()
 
     combined_prompt = f"{prompt}\n\n{_workspace_note(base_only)}\n\n{review}"
+    stdin_payload = (
+        json.dumps(
+            {"event": "user", "message": {"content": combined_prompt}},
+            ensure_ascii=False,
+        )
+        + "\n"
+    ).encode("utf-8")
     prompt_bytes = combined_prompt.encode("utf-8")
 
     if debug is not None:
@@ -268,13 +275,14 @@ def agy_review(
         )
         cmd = [
             str(executable),
-            "--print",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
             "--model",
             model,
             "--effort",
             reasoning_effort,
-            "--output-format",
-            "stream-json",
             "--disable-slash-commands",
             "--settings",
             str(settings_path),
@@ -308,7 +316,7 @@ def agy_review(
 
         def _write_stdin():
             try:
-                process.stdin.write(prompt_bytes)
+                process.stdin.write(stdin_payload)
             except BrokenPipeError:
                 pass
             finally:

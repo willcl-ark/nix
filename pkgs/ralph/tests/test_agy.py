@@ -72,8 +72,13 @@ args = sys.argv[1:]
 add_dir = Path(args[args.index("--add-dir") + 1])
 schema_path = Path(args[args.index("--json-schema") + 1])
 settings_path = Path(args[args.index("--settings") + 1])
-prompt = sys.stdin.read()
+raw_stdin = sys.stdin.read().strip()
+msg = json.loads(raw_stdin)
+prompt = msg["message"]["content"]
 Path({str(observed_path)!r}).write_text(json.dumps({{
+    "has_print_flag": "--print" in args,
+    "input_format": args[args.index("--input-format") + 1],
+    "stdin_event": msg["event"],
     "cwd_files": sorted(p.name for p in cwd.iterdir()),
     "add_dir_files": sorted(p.name for p in add_dir.iterdir()),
     "head_has_git": (cwd / ".git").exists(),
@@ -117,6 +122,9 @@ print(json.dumps({{"event": "result", "result": {{
 
             self.assertEqual(json.loads(answer), {"ok": True})
             observed = json.loads(observed_path.read_text())
+            self.assertFalse(observed["has_print_flag"])
+            self.assertEqual(observed["input_format"], "stream-json")
+            self.assertEqual(observed["stdin_event"], "user")
             self.assertEqual(observed["head_content"], "x = 2\n")
             self.assertEqual(observed["base_content"], "x = 1\n")
             self.assertFalse(observed["head_has_git"])
