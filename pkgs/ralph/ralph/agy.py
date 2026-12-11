@@ -16,6 +16,18 @@ from . import repository
 
 _NON_TOOL_STEPS = frozenset({"user_input", "agent_response", "finish", "thinking"})
 _POLL_SECONDS = 0.25
+_READONLY_SETTINGS = {
+    "agentMode": "",
+    "allowNonWorkspaceAccess": False,
+    "toolPermission": "request-review",
+    "permissions": {
+        "deny": [
+            "command(*)",
+            "write_file(*)",
+            "mcp(*)",
+        ]
+    },
+}
 
 
 class AgyError(RuntimeError):
@@ -132,9 +144,14 @@ def _parse_stream_lines(lines):
                 and isinstance(step_type, str)
                 and step_type not in _NON_TOOL_STEPS
             ):
+                tool_name = step.get("tool_name")
                 tools.append(
                     {
-                        "name": step_type,
+                        "name": (
+                            tool_name
+                            if isinstance(tool_name, str) and tool_name
+                            else step_type
+                        ),
                         "outcome": "ok",
                         "evidence": "source",
                     }
@@ -245,6 +262,10 @@ def agy_review(
             cwd = head_dir
             add_dirs = [base_dir]
 
+        settings_path = root / "settings.json"
+        settings_path.write_text(
+            json.dumps(_READONLY_SETTINGS, sort_keys=True), encoding="utf-8"
+        )
         cmd = [
             str(executable),
             "--print",
@@ -255,6 +276,8 @@ def agy_review(
             "--output-format",
             "stream-json",
             "--disable-slash-commands",
+            "--settings",
+            str(settings_path),
             "--print-timeout",
             f"{int(timeout)}s",
         ]

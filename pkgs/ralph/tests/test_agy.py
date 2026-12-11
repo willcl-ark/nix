@@ -71,6 +71,7 @@ cwd = Path.cwd()
 args = sys.argv[1:]
 add_dir = Path(args[args.index("--add-dir") + 1])
 schema_path = Path(args[args.index("--json-schema") + 1])
+settings_path = Path(args[args.index("--settings") + 1])
 prompt = sys.stdin.read()
 Path({str(observed_path)!r}).write_text(json.dumps({{
     "cwd_files": sorted(p.name for p in cwd.iterdir()),
@@ -80,11 +81,12 @@ Path({str(observed_path)!r}).write_text(json.dumps({{
     "head_content": (cwd / "app.py").read_text(),
     "base_content": (add_dir / "app.py").read_text(),
     "schema_loaded": "properties" in json.loads(schema_path.read_text()),
+    "settings": json.loads(settings_path.read_text()),
     "prompt_has_diff": "PR DIFF" in prompt,
     "cwd_str": str(cwd),
 }}))
 print(json.dumps({{"event": "init", "conversation_id": "conv-123"}}))
-print(json.dumps({{"event": "step_update", "step_update": {{"step_type": "view_file", "state": "DONE"}}}}))
+print(json.dumps({{"event": "step_update", "step_update": {{"step_type": "tool", "tool_name": "read_file", "state": "DONE"}}}}))
 print(json.dumps({{"event": "result", "result": {{
     "conversation_id": "conv-123",
     "status": "SUCCESS",
@@ -122,10 +124,16 @@ print(json.dumps({{"event": "result", "result": {{
             self.assertIn("new_head_only.py", observed["cwd_files"])
             self.assertNotIn("new_head_only.py", observed["add_dir_files"])
             self.assertTrue(observed["schema_loaded"])
+            self.assertEqual(observed["settings"]["allowNonWorkspaceAccess"], False)
+            self.assertEqual(
+                observed["settings"]["permissions"]["deny"],
+                ["command(*)", "write_file(*)", "mcp(*)"],
+            )
             self.assertTrue(observed["prompt_has_diff"])
             # Temp workspace must be cleaned up after agy_review returns.
             self.assertFalse(Path(observed["cwd_str"]).exists())
 
+            self.assertEqual(record["tools"][0]["name"], "read_file")
             metrics = trace.request_metrics([record])
             self.assertEqual(metrics["model_turns"], 1)
             self.assertEqual(metrics["tool_calls"], 1)
