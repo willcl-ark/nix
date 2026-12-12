@@ -23,11 +23,23 @@ _READONLY_SETTINGS = {
     "allowNonWorkspaceAccess": False,
     "toolPermission": "request-review",
     "permissions": {
+        "allow": [
+            "command(rg)",
+            "command(grep)",
+            "command(find)",
+            "command(ls)",
+            "command(head)",
+            "command(tail)",
+            "command(wc)",
+            "command(cat)",
+            "command(sort)",
+            "command(uniq)",
+            "command(diff)",
+        ],
         "deny": [
-            "command(*)",
             "write_file(*)",
             "mcp(*)",
-        ]
+        ],
     },
 }
 
@@ -86,18 +98,20 @@ def _workspace_note(base_only):
         return (
             "Workspace note: your current working directory contains only the "
             "pinned comparison-base tree (no .git directory and no PR changes). "
-            "Use your native file-reading and search tools to inspect it; do not "
-            "modify files or run shell commands."
+            "Use your file-reading tool and read-only search/listing commands "
+            "(rg, grep, find, ls) via run_command to inspect it; do not modify "
+            "files or run other shell commands."
         )
     return (
         "Workspace note: your current working directory is the pinned PR head "
         "tree, and the sibling directory ../base contains the pinned comparison-"
         "base tree (neither has a .git directory). The PR diff is included in "
-        "the review input below. Use your native file-reading and search tools "
-        "to inspect head and ../base; do not modify files or run shell commands. "
-        "For findings, report the repository-relative path (without head/ or "
-        "../base/), side ('head' or 'base'), and 1-based line number of a "
-        "changed file."
+        "the review input below. Use your file-reading tool and read-only "
+        "search/listing commands (rg, grep, find, ls, diff) via run_command to "
+        "inspect head and ../base; do not modify files or run other shell "
+        "commands. For findings, report the repository-relative path (without "
+        "head/ or ../base/), side ('head' or 'base'), and 1-based line number "
+        "of a changed file."
     )
 
 

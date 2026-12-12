@@ -133,9 +133,11 @@ print(json.dumps({{"event": "result", "result": {{
             self.assertNotIn("new_head_only.py", observed["add_dir_files"])
             self.assertTrue(observed["schema_loaded"])
             self.assertEqual(observed["settings"]["allowNonWorkspaceAccess"], False)
+            self.assertIn("command(rg)", observed["settings"]["permissions"]["allow"])
+            self.assertIn("command(find)", observed["settings"]["permissions"]["allow"])
             self.assertEqual(
                 observed["settings"]["permissions"]["deny"],
-                ["command(*)", "write_file(*)", "mcp(*)"],
+                ["write_file(*)", "mcp(*)"],
             )
             self.assertTrue(observed["prompt_has_diff"])
             # Temp workspace must be cleaned up after agy_review returns.

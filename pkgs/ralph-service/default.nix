@@ -9,6 +9,11 @@
   ralph,
   bubblewrap,
   bash,
+  coreutils,
+  diffutils,
+  findutils,
+  gnugrep,
+  ripgrep,
   util-linux,
   jetbrains-mono,
 }:
@@ -87,6 +92,11 @@ stdenvNoCC.mkDerivation {
         lib.makeBinPath [
           git
           bash
+          coreutils
+          diffutils
+          findutils
+          gnugrep
+          ripgrep
           util-linux
         ]
       } \

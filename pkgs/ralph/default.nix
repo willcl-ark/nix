@@ -6,6 +6,11 @@
   makeWrapper,
   bubblewrap,
   bash,
+  coreutils,
+  diffutils,
+  findutils,
+  gnugrep,
+  ripgrep,
   util-linux,
   writeVerifierEnvironment ? null,
 }:
@@ -50,6 +55,11 @@ stdenvNoCC.mkDerivation {
         lib.makeBinPath [
           git
           bash
+          coreutils
+          diffutils
+          findutils
+          gnugrep
+          ripgrep
           util-linux
         ]
       } \
