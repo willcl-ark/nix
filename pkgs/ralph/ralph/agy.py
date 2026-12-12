@@ -1,5 +1,6 @@
 """Antigravity CLI (`agy -p`) stage backend with isolated snapshot exports."""
 
+import copy
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 
 from . import repository
@@ -92,7 +94,10 @@ def _workspace_note(base_only):
         "tree, and the sibling directory ../base contains the pinned comparison-"
         "base tree (neither has a .git directory). The PR diff is included in "
         "the review input below. Use your native file-reading and search tools "
-        "to inspect head and ../base; do not modify files or run shell commands."
+        "to inspect head and ../base; do not modify files or run shell commands. "
+        "For findings, report the repository-relative path (without head/ or "
+        "../base/), side ('head' or 'base'), and 1-based line number of a "
+        "changed file."
     )
 
 
@@ -163,6 +168,101 @@ def _parse_stream_lines(lines):
             elif err:
                 error_detail = _truncate(err)
     return conversation_id, result_event, tools, error_detail
+
+
+def _agy_schema(response_schema):
+    """Rewrite discovery finding locations from anchor_id to path/side/line for agy."""
+    if not isinstance(response_schema, dict):
+        return response_schema, False
+    props = response_schema.get("properties")
+    findings = props.get("findings") if isinstance(props, dict) else None
+    items = findings.get("items") if isinstance(findings, dict) else None
+    item_props = items.get("properties") if isinstance(items, dict) else None
+    if not isinstance(item_props, dict) or "anchor_id" not in item_props:
+        return response_schema, False
+    rewritten = copy.deepcopy(response_schema)
+    target = rewritten["properties"]["findings"]["items"]
+    target_props = target["properties"]
+    del target_props["anchor_id"]
+    target_props["path"] = {
+        "type": "string",
+        "description": "Repository-relative path of a changed file (without head/ or ../base/).",
+    }
+    target_props["side"] = {
+        "type": "string",
+        "enum": ["head", "base"],
+        "description": "Whether line refers to the PR head file or the comparison base file.",
+    }
+    target_props["line"] = {
+        "type": "integer",
+        "description": "1-based line number in the specified side of the changed file.",
+    }
+    required = target.get("required")
+    if isinstance(required, list):
+        target["required"] = [
+            *(field for field in required if field != "anchor_id"),
+            "path",
+            "side",
+            "line",
+        ]
+    return rewritten, True
+
+
+def _normalize_finding_path(raw_path):
+    path = raw_path.strip() if isinstance(raw_path, str) else ""
+    inferred_side = None
+    for prefix, side in (("../base/", "base"), ("base/", "base"), ("head/", "head")):
+        if path.startswith(prefix):
+            path = path[len(prefix) :]
+            inferred_side = side
+            break
+    while path.startswith("./"):
+        path = path[2:]
+    return path, inferred_side
+
+
+def _resolve_agy_anchors(answer, snapshot, *, head_dir, base_dir):
+    """Validate agy path/side/line locations and mint real snapshot anchors."""
+    try:
+        payload = json.loads(answer)
+    except json.JSONDecodeError:
+        return answer
+    if not isinstance(payload, dict) or not isinstance(payload.get("findings"), list):
+        return answer
+    for finding in payload["findings"]:
+        if not isinstance(finding, dict) or "anchor_id" in finding:
+            continue
+        raw_path = finding.pop("path", None)
+        side = finding.pop("side", None)
+        line = finding.pop("line", None)
+        path, inferred_side = _normalize_finding_path(raw_path)
+        if side not in ("head", "base") and inferred_side is not None:
+            side = inferred_side
+        valid = False
+        if (
+            path in snapshot.changed_paths
+            and side in ("head", "base")
+            and type(line) is int
+            and line >= 1
+        ):
+            files = snapshot.head_files if side == "head" else snapshot.base_files
+            target_dir = head_dir if side == "head" else base_dir
+            if path in files and target_dir is not None:
+                file_path = target_dir / path
+                if file_path.is_file():
+                    line_count = len(file_path.read_bytes().splitlines())
+                    if line <= line_count:
+                        anchor_id = uuid.uuid4().hex
+                        snapshot.anchors[anchor_id] = {
+                            "path": path,
+                            "side": side,
+                            "line": line,
+                        }
+                        finding["anchor_id"] = anchor_id
+                        valid = True
+        if not valid:
+            finding["anchor_id"] = f"{path or raw_path}:{line}"
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def _extract_answer(result_event):
@@ -256,11 +356,13 @@ def agy_review(
         usage_token = usage.start(stage_name, {"model": model})
 
     started = time.monotonic()
+    agy_schema, rewrite_anchors = _agy_schema(response_schema)
     with tempfile.TemporaryDirectory(prefix="ralph-agy-") as tmpdir:
         root = Path(tmpdir)
         base_dir = root / "base"
         _export_tree(snapshot, snapshot.base_sha, base_dir)
         if base_only:
+            head_dir = None
             cwd = base_dir
             add_dirs = []
         else:
@@ -292,10 +394,10 @@ def agy_review(
         for extra_dir in add_dirs:
             cmd.extend(["--add-dir", str(extra_dir)])
 
-        if response_schema is not None:
+        if agy_schema is not None:
             schema_path = root / "schema.json"
             schema_path.write_text(
-                json.dumps(response_schema, sort_keys=True), encoding="utf-8"
+                json.dumps(agy_schema, sort_keys=True), encoding="utf-8"
             )
             cmd.extend(["--json-schema", str(schema_path)])
 
@@ -387,53 +489,57 @@ def agy_review(
                 if stream is not None and not stream.closed:
                     stream.close()
 
-    elapsed = round(time.monotonic() - started, 2)
-    stdout_text = b"".join(stdout_chunks).decode("utf-8", errors="replace")
-    stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
-    conversation_id, result_event, tools, stream_error = _parse_stream_lines(
-        stdout_text.splitlines()
-    )
-
-    if debug is not None:
-        debug["tools"] = tools
-        if conversation_id:
-            debug["conversation_id"] = conversation_id
-        if stderr_text.strip():
-            debug["stderr_tail"] = _truncate(stderr_text, 500)
-
-    if exit_code != 0:
-        detail = stream_error or _truncate(stderr_text) or f"exit code {exit_code}"
-        if debug is not None:
-            debug["error_detail"] = detail
-            debug["exit_code"] = exit_code
-        if usage is not None and usage_token is not None:
-            usage.fail(usage_token, usage_unknown=True)
-        raise AgyError(
-            f"agy exited with status {exit_code}: {detail}",
-            exit_code=exit_code,
-            detail=detail,
+        elapsed = round(time.monotonic() - started, 2)
+        stdout_text = b"".join(stdout_chunks).decode("utf-8", errors="replace")
+        stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
+        conversation_id, result_event, tools, stream_error = _parse_stream_lines(
+            stdout_text.splitlines()
         )
 
-    if result_event is None:
-        detail = stream_error or _truncate(stderr_text) or "missing result event"
         if debug is not None:
-            debug["error_detail"] = detail
-        if usage is not None and usage_token is not None:
-            usage.fail(usage_token, usage_unknown=True)
-        raise AgyError(f"agy stream ended without result: {detail}", detail=detail)
+            debug["tools"] = tools
+            if conversation_id:
+                debug["conversation_id"] = conversation_id
+            if stderr_text.strip():
+                debug["stderr_tail"] = _truncate(stderr_text, 500)
 
-    result_status = result_event.get("status")
-    if result_status not in (None, "SUCCESS"):
-        detail = _truncate(
-            result_event.get("error") or stream_error or f"status {result_status}"
-        )
-        if debug is not None:
-            debug["error_detail"] = detail
-        if usage is not None and usage_token is not None:
-            usage.fail(usage_token, usage_unknown=True)
-        raise AgyError(f"agy failed: {detail}", detail=detail)
+        if exit_code != 0:
+            detail = stream_error or _truncate(stderr_text) or f"exit code {exit_code}"
+            if debug is not None:
+                debug["error_detail"] = detail
+                debug["exit_code"] = exit_code
+            if usage is not None and usage_token is not None:
+                usage.fail(usage_token, usage_unknown=True)
+            raise AgyError(
+                f"agy exited with status {exit_code}: {detail}",
+                exit_code=exit_code,
+                detail=detail,
+            )
 
-    answer = _extract_answer(result_event)
+        if result_event is None:
+            detail = stream_error or _truncate(stderr_text) or "missing result event"
+            if debug is not None:
+                debug["error_detail"] = detail
+            if usage is not None and usage_token is not None:
+                usage.fail(usage_token, usage_unknown=True)
+            raise AgyError(f"agy stream ended without result: {detail}", detail=detail)
+
+        result_status = result_event.get("status")
+        if result_status not in (None, "SUCCESS"):
+            detail = _truncate(
+                result_event.get("error") or stream_error or f"status {result_status}"
+            )
+            if debug is not None:
+                debug["error_detail"] = detail
+            if usage is not None and usage_token is not None:
+                usage.fail(usage_token, usage_unknown=True)
+            raise AgyError(f"agy failed: {detail}", detail=detail)
+
+        answer = _extract_answer(result_event)
+        if rewrite_anchors:
+            answer = _resolve_agy_anchors(
+                answer, snapshot, head_dir=head_dir, base_dir=base_dir
+            )
     token_usage = _usage_from_result(result_event)
     duration = result_event.get("duration_seconds")
     turn_seconds = (

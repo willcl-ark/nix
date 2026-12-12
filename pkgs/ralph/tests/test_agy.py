@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from ralph import agy, config, coverage, engine, model, pipeline, trace, usage
+from ralph import agy, config, coverage, engine, model, pipeline, protocol, trace, usage
 from ralph.repository import snapshot_repository
 
 
@@ -529,6 +529,108 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "structur
             self.assertEqual(
                 runtime.debug["stages"]["alternatives_agy"]["status"], "completed"
             )
+
+    def test_discovery_schema_rewrites_and_resolves_anchors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base_sha, head_sha = _make_repo(tmp)
+            snapshot = snapshot_repository(repo, base_sha, head_sha)
+            schema_seen = Path(tmp) / "schema.json"
+            fake = _write_fake_agy(
+                tmp,
+                f"""
+import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+schema_path = Path(args[args.index("--json-schema") + 1])
+Path({str(schema_seen)!r}).write_text(schema_path.read_text(), encoding="utf-8")
+output = {{
+    "coverage": {{"status": "complete", "limitations": []}},
+    "requires_sensitive_review": False,
+    "findings": [
+        {{
+            "kind": "defect",
+            "path": "head/app.py",
+            "side": "head",
+            "line": 1,
+            "title": "Valid head finding",
+            "claim": "x changed to 2",
+            "consequence": "breaks callers",
+            "evidence": "app.py:1",
+            "correction": "keep 1",
+            "uncertainty": "",
+        }},
+        {{
+            "kind": "design",
+            "path": "../base/app.py",
+            "side": "base",
+            "line": 1,
+            "title": "Valid base finding",
+            "claim": "base value",
+            "consequence": "behavior shift",
+            "evidence": "base/app.py:1",
+            "correction": "",
+            "uncertainty": "",
+        }},
+        {{
+            "kind": "defect",
+            "path": "app.py",
+            "side": "head",
+            "line": 999,
+            "title": "Out of bounds line",
+            "claim": "bad line",
+            "consequence": "none",
+            "evidence": "app.py:999",
+            "correction": "",
+            "uncertainty": "",
+        }},
+        {{
+            "kind": "defect",
+            "path": "missing.py",
+            "side": "head",
+            "line": 1,
+            "title": "Missing file",
+            "claim": "bad path",
+            "consequence": "none",
+            "evidence": "missing.py:1",
+            "correction": "",
+            "uncertainty": "",
+        }},
+    ],
+}}
+print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "structured_output": output}}}}))
+""",
+            )
+            answer = agy.agy_review(
+                str(fake),
+                "PR DIFF",
+                snapshot,
+                {},
+                prompt="Review",
+                model="gemini-4-neon-high",
+                response_schema=protocol.DISCOVERY_SCHEMA,
+                timeout=30,
+            )
+            # Original schema must not be mutated.
+            self.assertIn(
+                "anchor_id",
+                protocol.DISCOVERY_SCHEMA["properties"]["findings"]["items"][
+                    "properties"
+                ],
+            )
+            sent = json.loads(schema_seen.read_text(encoding="utf-8"))
+            sent_props = sent["properties"]["findings"]["items"]["properties"]
+            self.assertNotIn("anchor_id", sent_props)
+            self.assertTrue({"path", "side", "line"} <= set(sent_props))
+
+            parsed = protocol.discovery(answer, "adversarial_agy", snapshot)
+            self.assertEqual(len(parsed["findings"]), 2)
+            self.assertEqual(len(parsed["rejected_findings"]), 2)
+            self.assertEqual(parsed["findings"][0]["path"], "app.py")
+            self.assertEqual(parsed["findings"][0]["side"], "head")
+            self.assertEqual(parsed["findings"][0]["line"], 1)
+            self.assertEqual(parsed["findings"][1]["path"], "app.py")
+            self.assertEqual(parsed["findings"][1]["side"], "base")
+            self.assertEqual(parsed["findings"][1]["line"], 1)
 
 
 if __name__ == "__main__":
