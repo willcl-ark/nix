@@ -1018,6 +1018,13 @@ in
         NoNewPrivileges = true;
         ProtectSystem = "strict";
         ProtectHome = true;
+        # Formal-methods shell scripts use #!/bin/bash shebangs; provide a private
+        # /bin view with sh and bash without modifying the host filesystem.
+        TemporaryFileSystem = "/bin:ro";
+        BindReadOnlyPaths = [
+          "${pkgs.bash}/bin/sh:/bin/sh"
+          "${pkgs.bash}/bin/bash:/bin/bash"
+        ];
         ReadWritePaths = [
           "${cfg.stateDir}/formal"
           "${cfg.stateDir}/.gemini"

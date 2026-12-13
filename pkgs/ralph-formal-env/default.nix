@@ -33,10 +33,12 @@ let
       ripgrep
       sqlite
       util-linux
+      which
     ];
     TLA2TOOLS = tla2tools;
     CXX = "clang++";
     CC = "clang";
+    NIX_ENFORCE_PURITY = "0";
   };
 
   # Freeze the devShell's setup-hook exports during package build so
