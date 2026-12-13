@@ -680,6 +680,47 @@ class FormalVerificationTests(unittest.TestCase):
                 html_page,
             )
 
+    def test_prepare_lean_package_caches_populates_once_and_cleans_stale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            formal_dir = root / "formal"
+            stale = formal_dir / "lean-cache" / "secp256k1-oldhash"
+            stale.mkdir(parents=True)
+            fm1 = root / "fm1"
+            lean1 = fm1 / "models" / "secp256k1" / "lean"
+            lean1.mkdir(parents=True)
+            manifest = json.dumps({"packages": [{"name": "mathlib", "rev": "abc"}]})
+            (lean1 / "lake-manifest.json").write_text(manifest, encoding="utf-8")
+            (lean1 / "lean-toolchain").write_text(
+                "leanprover/lean4:v4.36.0\n", encoding="utf-8"
+            )
+
+            calls = []
+
+            def fake_cmd(_shell, args, **kwargs):
+                calls.append(args)
+                return subprocess.CompletedProcess(args, 0, "", "")
+
+            with patch.object(formal, "_run_shell_cmd", side_effect=fake_cmd):
+                res1 = formal.prepare_lean_package_caches(formal_dir, fm1)
+                self.assertIn("secp256k1", res1)
+                self.assertEqual(calls, [["lake", "exe", "cache", "get"]])
+                self.assertTrue((lean1 / ".lake" / "packages").is_symlink())
+                self.assertFalse(stale.exists())
+
+                # Second worktree reuses warm cache without invoking lake again.
+                fm2 = root / "fm2"
+                lean2 = fm2 / "models" / "secp256k1" / "lean"
+                lean2.mkdir(parents=True)
+                (lean2 / "lake-manifest.json").write_text(manifest, encoding="utf-8")
+                (lean2 / "lean-toolchain").write_text(
+                    "leanprover/lean4:v4.36.0\n", encoding="utf-8"
+                )
+                res2 = formal.prepare_lean_package_caches(formal_dir, fm2)
+                self.assertEqual(res2, res1)
+                self.assertEqual(len(calls), 1)
+                self.assertTrue((lean2 / ".lake" / "packages").is_symlink())
+
 
 if __name__ == "__main__":
     unittest.main()

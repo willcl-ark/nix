@@ -1,6 +1,8 @@
 """Async TLA+ formal verification pipeline using bitcoin-core-formal-methods."""
 
 import base64
+import fcntl
+import hashlib
 import html
 import json
 import logging
@@ -540,6 +542,100 @@ def sync_formal_repo(mirror_dir, repo_url, *, token_file=None):
             LOGGER.warning("Could not refresh formal-methods mirror: %s", exc)
     rev = _git(mirror_dir, "rev-parse", "HEAD").stdout.strip()
     return rev
+
+
+def prepare_lean_package_caches(
+    formal_dir,
+    fm_worktree,
+    *,
+    formal_shell=None,
+    env=None,
+    fetch_models=None,
+):
+    """Symlink persistent .lake/packages caches for Lean models with external deps."""
+    models_dir = Path(fm_worktree) / "models"
+    if not models_dir.is_dir():
+        return {}
+    cache_root = Path(formal_dir) / "lean-cache"
+    cache_root.mkdir(parents=True, exist_ok=True)
+    prepared = {}
+    for model_dir in sorted(models_dir.iterdir()):
+        if not model_dir.is_dir():
+            continue
+        lean_dir = model_dir / "lean"
+        manifest_path = lean_dir / "lake-manifest.json"
+        if not manifest_path.is_file():
+            continue
+        try:
+            manifest_bytes = manifest_path.read_bytes()
+            manifest_data = json.loads(manifest_bytes.decode("utf-8"))
+        except (OSError, ValueError):
+            continue
+        packages = manifest_data.get("packages") or []
+        if not packages:
+            continue
+        toolchain_path = lean_dir / "lean-toolchain"
+        toolchain_bytes = (
+            toolchain_path.read_bytes() if toolchain_path.is_file() else b""
+        )
+        digest = hashlib.sha256(manifest_bytes + b"\n" + toolchain_bytes).hexdigest()[
+            :16
+        ]
+        model_name = model_dir.name
+        cache_dir = cache_root / f"{model_name}-{digest}"
+        packages_dir = cache_dir / "packages"
+        ready_marker = cache_dir / ".ready"
+        lock_path = cache_root / f"{model_name}-{digest}.lock"
+        allow_fetch = fetch_models is None or model_name in fetch_models
+        if not ready_marker.exists() and not allow_fetch:
+            continue
+        with lock_path.open("a", encoding="utf-8") as lock_file:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+            lake_dir = lean_dir / ".lake"
+            lake_dir.mkdir(parents=True, exist_ok=True)
+            link_path = lake_dir / "packages"
+            if link_path.is_symlink() or link_path.exists():
+                if link_path.is_symlink():
+                    link_path.unlink()
+                else:
+                    shutil.rmtree(link_path)
+            if not ready_marker.exists():
+                if packages_dir.exists():
+                    shutil.rmtree(packages_dir)
+                packages_dir.mkdir(parents=True, exist_ok=True)
+                link_path.symlink_to(packages_dir)
+                LOGGER.info(
+                    "Populating Lean package cache for %s (%s) via lake exe cache get",
+                    model_name,
+                    digest,
+                )
+                res = _run_shell_cmd(
+                    formal_shell,
+                    ["lake", "exe", "cache", "get"],
+                    cwd=lean_dir,
+                    env=env or os.environ,
+                    timeout=900,
+                )
+                if res.returncode == 0:
+                    ready_marker.write_text(f"{int(time.time())}\n", encoding="utf-8")
+                    for sibling in cache_root.iterdir():
+                        if (
+                            sibling.is_dir()
+                            and sibling.name.startswith(f"{model_name}-")
+                            and sibling != cache_dir
+                        ):
+                            shutil.rmtree(sibling, ignore_errors=True)
+                    prepared[model_name] = str(packages_dir)
+                else:
+                    LOGGER.warning(
+                        "lake exe cache get failed for %s: %s",
+                        model_name,
+                        _last_error_line(res.stderr, res.stdout),
+                    )
+            else:
+                link_path.symlink_to(packages_dir)
+                prepared[model_name] = str(packages_dir)
+    return prepared
 
 
 def prepare_bitcoin_slot(slot_dir, source_repo, head_sha, base_sha):
@@ -1443,6 +1539,13 @@ def run_manifest(manifest_path):
                 raise RuntimeError(
                     f"Core build failed before Pass 1: {_last_error_line(core_res.stderr, core_res.stdout)}"
                 )
+            prepare_lean_package_caches(
+                formal_dir,
+                fm_worktree,
+                formal_shell=manifest.get("formal_shell"),
+                env=build_env,
+                fetch_models=set(matched_models) if matched_models else None,
+            )
 
         ledger = usage.Ledger(state_dir / "usage.sqlite3")
         req_usage = usage.RequestUsage(ledger, f"formal:{repo_id}:{number}:{job_id}")
@@ -2008,6 +2111,12 @@ def run_baseline_check(
         if core_res.returncode != 0:
             core_build_error = _last_error_line(core_res.stderr, core_res.stdout)
         else:
+            prepare_lean_package_caches(
+                formal_dir,
+                fm_worktree,
+                formal_shell=formal_shell,
+                env=env,
+            )
             checked_models = discover_link_models(fm_worktree)
             for model_name in checked_models:
                 res = _run_shell_cmd(
@@ -2015,7 +2124,7 @@ def run_baseline_check(
                     ["bash", f"models/{model_name}/link/build.sh"],
                     cwd=fm_worktree,
                     env=env,
-                    timeout=180,
+                    timeout=300,
                 )
                 if res.returncode != 0:
                     failed_models[model_name] = _last_error_line(res.stderr, res.stdout)
