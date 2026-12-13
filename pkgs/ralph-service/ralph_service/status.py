@@ -412,6 +412,20 @@ def recorded_usage(state_dir, now, *, include_month=True):
         end=end,
         month=query_month,
     )
+    formal_rows, _, formal_missing_ts = _recent_ledger_rows(
+        "openai",
+        state_dir / "formal/usage.sqlite3",
+        start=start,
+        end=end,
+        month=query_month,
+    )
+    post_mortem_rows, _, post_mortem_missing_ts = _recent_ledger_rows(
+        "post-mortem",
+        state_dir / "post-mortem/usage.sqlite3",
+        start=start,
+        end=end,
+        month=query_month,
+    )
     missing = {"openai": openai_missing, "followup": followup_missing}
     unavailable = [
         label
@@ -422,10 +436,15 @@ def recorded_usage(state_dir, now, *, include_month=True):
         if missing.get(key)
     ]
     lines = ["Recorded model usage"]
-    if all(missing.values()):
+    if all(missing.values()) and not formal_rows and not post_mortem_rows:
         return lines + ["Usage unavailable: no readable request ledgers"]
-    rows += followups
-    has_missing_ts = openai_missing_ts or followup_missing_ts
+    rows = [*rows, *followups, *formal_rows, *post_mortem_rows]
+    has_missing_ts = (
+        openai_missing_ts
+        or followup_missing_ts
+        or formal_missing_ts
+        or post_mortem_missing_ts
+    )
     periods = [
         (
             "Last 24h",

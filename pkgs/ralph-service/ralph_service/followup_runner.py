@@ -3,17 +3,14 @@
 import argparse
 import json
 import logging
-import sqlite3
 import subprocess
-from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import quote
 
 from ralph import repository, stats_changes
 from ralph import usage as usage_tracking
 from ralph.config import load_prompt_file
 
-from . import config, followup
+from . import config, db as db_util, followup
 
 
 DEFAULT_PROMPT_FILE = (
@@ -27,41 +24,16 @@ USAGE_DB = "usage.sqlite3"
 CHECKOUT_DIR = "checkout"
 
 
-@contextmanager
 def _read_only_db(path):
-    uri = f"file:{quote(str(path), safe='/:')}?mode=ro"
-    db = sqlite3.connect(uri, uri=True)
-    db.row_factory = sqlite3.Row
-    try:
-        yield db
-    finally:
-        db.close()
+    return db_util.readonly(path)
 
 
-@contextmanager
 def _write_db(path):
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    db = sqlite3.connect(path, timeout=30, isolation_level=None)
-    db.row_factory = sqlite3.Row
-    try:
-        db.execute("BEGIN IMMEDIATE")
-        yield db
-        db.commit()
-    except BaseException:
-        db.rollback()
-        raise
-    finally:
-        db.close()
+    return db_util.connection(path, write=True, mkdir_mode=0o700)
 
 
-@contextmanager
 def _read_db(path):
-    db = sqlite3.connect(path, timeout=30)
-    db.row_factory = sqlite3.Row
-    try:
-        yield db
-    finally:
-        db.close()
+    return db_util.connection(path, write=False)
 
 
 def _decode_result(text):
@@ -231,9 +203,9 @@ def assess_job(
     submodules=None,
 ):
     history = history_before(jobs, job)
-    followup_dir = state_dir / FOLLOWUP_DIR
-    if job["repo_id"] != "core":
-        followup_dir = followup_dir / "repos" / job["repo_id"]
+    followup_dir = config.RepositoryPaths(state_dir, job["repo_id"]).followup_state_dir(
+        state_dir / FOLLOWUP_DIR
+    )
     checkout = followup_dir / CHECKOUT_DIR
     if history:
         old_head = followup._head(history[0])

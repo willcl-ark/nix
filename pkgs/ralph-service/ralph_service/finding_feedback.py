@@ -11,13 +11,12 @@ import sqlite3
 import threading
 import time
 from collections import deque
-from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
 from final_comment import report_findings
 
-from . import report
+from . import config, db as db_util, report
 
 TOKEN = re.compile(r"[0-9a-f]{64}")
 REPOSITORY = re.compile(r"[a-z][a-z0-9_-]*")
@@ -53,15 +52,8 @@ class FeedbackStore:
             """)
         self.path.chmod(0o600)
 
-    @contextmanager
     def _connection(self):
-        db = sqlite3.connect(self.path, timeout=10)
-        db.row_factory = sqlite3.Row
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
+        return db_util.connection(self.path, write=True)
 
     def allow_write(self, voter):
         now = time.monotonic()
@@ -178,9 +170,9 @@ def _reply(handler, status, value):
 
 
 def _load_report(bot, report_id):
-    prefix = "" if bot.repo_id == "core" else bot.repo_id
+    paths = config.RepositoryPaths(Path("."), bot.repo_id)
     record = json.loads(
-        (Path(bot.report_dir) / prefix / f"{report_id}.json").read_text()
+        (paths.report_subdir(bot.report_dir) / f"{report_id}.json").read_text()
     )
     if bot.repo_id == "core":
         # Reports saved before repository namespaces all belong to core.
@@ -302,8 +294,10 @@ def handle_request(handler, contexts, store):
                     handler, 429, {"error": "Too many changes; please wait a minute"}
                 )
                 return True
-            prefix = "" if repo_id == "core" else repo_id + "/"
-            report_url = bot.report_base_url + "/" + prefix + report_id + ".html"
+            report_rel = config.RepositoryPaths(Path("."), repo_id).report_relpath(
+                f"{report_id}.html"
+            )
+            report_url = f"{bot.report_base_url}/{report_rel}"
             store.save(record, finding, report_url, voter, vote, comment.strip())
         _reply(handler, 200, store.summary(repo_id, report_id, findings, voter))
     except sqlite3.Error:

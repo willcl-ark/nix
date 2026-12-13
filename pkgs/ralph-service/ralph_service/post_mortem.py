@@ -5,18 +5,16 @@ import hashlib
 import json
 import logging
 import re
-import sqlite3
 import subprocess
 import time
 from collections import Counter
-from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
 from ralph import model, stats_changes, usage as usage_tracking
 from ralph.config import load_prompt_file
 
-from . import config, followup_runner
+from . import config, db as db_util, followup_runner
 
 LOGGER = logging.getLogger(__name__)
 
@@ -109,7 +107,7 @@ class BudgetReached(Exception):
 
 
 def init(path):
-    with followup_runner._write_db(path) as db:
+    with db_util.connection(path, write=True, mkdir_mode=0o700) as db:
         db.execute("""CREATE TABLE IF NOT EXISTS merges (
             repo_id TEXT NOT NULL, number INTEGER NOT NULL,
             merge_commit TEXT NOT NULL, merged_at TEXT NOT NULL,
@@ -439,7 +437,7 @@ def _held_out(number):
 def save_merge(path, repo_id, metadata, item_count, rows, *, quiet=False):
     pull = metadata["pull"]
     number, commit, now = pull["number"], pull["merge_commit_sha"], int(time.time())
-    with followup_runner._write_db(path) as db:
+    with db_util.connection(path, write=True, mkdir_mode=0o700) as db:
         db.execute(
             "INSERT OR IGNORE INTO merges VALUES (?, ?, ?, ?, ?, ?)",
             (repo_id, number, commit, pull["merged_at"], item_count, now),
@@ -583,8 +581,7 @@ def _stage_status(jobs, head):
 
 def candidate_cases(path, repo_id):
     """Order candidates by likely value, limiting any one pull request's share."""
-    with closing(sqlite3.connect(path)) as db:
-        db.row_factory = sqlite3.Row
+    with db_util.connection(path, write=False) as db:
         rows = db.execute(
             "SELECT * FROM cases WHERE repo_id = ? AND status = 'candidate' "
             "ORDER BY CASE impact WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, "
@@ -623,7 +620,7 @@ def confirm(client, prompt, path, jobs_db, checkout, origin, case, final_head):
         raise ValueError("confirmation must return one verdict")
     [verdict] = rows
     detail["verdict"] = verdict
-    with followup_runner._write_db(path) as db:
+    with db_util.connection(path, write=True, mkdir_mode=0o700) as db:
         db.execute(
             "UPDATE cases SET status = ?, detail = ? "
             "WHERE id = ? AND status = 'candidate'",
@@ -634,8 +631,7 @@ def confirm(client, prompt, path, jobs_db, checkout, origin, case, final_head):
 
 def suggest_lessons(client, prompt, path, repo_id):
     """Offer at most three new lessons, and none while many await a decision."""
-    with closing(sqlite3.connect(path)) as db:
-        db.row_factory = sqlite3.Row
+    with db_util.connection(path, write=False) as db:
         cases = db.execute(
             "SELECT * FROM cases WHERE repo_id = ? AND status = 'confirmed' "
             "AND held_out = 0 AND created_at >= ?",
@@ -674,7 +670,7 @@ def suggest_lessons(client, prompt, path, repo_id):
     )
     saved = 0
     existing = {lesson["wording"].casefold() for lesson in lessons}
-    with followup_runner._write_db(path) as db:
+    with db_util.connection(path, write=True, mkdir_mode=0o700) as db:
         for row in rows:
             supported = set(row["case_ids"])
             wording = " ".join(row["wording"].split())
@@ -718,7 +714,7 @@ def run(
     }
     path = directory / DATABASE
     init(path)
-    with closing(sqlite3.connect(path)) as db:
+    with db_util.connection(path, write=False) as db:
         done = {
             row[0]
             for row in db.execute(
@@ -806,7 +802,7 @@ def run(
         f"{case['id']} (#{case['number']}): {_clip(case['point'], 120)}"
         for case in confirmed
     ]
-    with followup_runner._write_db(path) as db:
+    with db_util.connection(path, write=True, mkdir_mode=0o700) as db:
         db.execute(
             "INSERT INTO runs (finished_at, summary) VALUES (?, ?)",
             (int(time.time()), json.dumps(summary)),
@@ -816,7 +812,7 @@ def run(
 
 def decide(path, lesson_id, status, note=""):
     """Record one owner decision, leaving an earlier decision unchanged."""
-    with followup_runner._write_db(path) as db:
+    with db_util.connection(path, write=True, mkdir_mode=0o700) as db:
         return (
             db.execute(
                 "UPDATE lessons SET status = ?, note = ?, decided_at = ? "
@@ -828,7 +824,7 @@ def decide(path, lesson_id, status, note=""):
 
 
 def veto_case(path, case_id):
-    with followup_runner._write_db(path) as db:
+    with db_util.connection(path, write=True, mkdir_mode=0o700) as db:
         return (
             db.execute(
                 "UPDATE cases SET status = 'vetoed' WHERE id = ? AND status = 'confirmed'",

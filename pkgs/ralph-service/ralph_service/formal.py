@@ -24,7 +24,7 @@ from urllib.parse import quote
 
 from ralph import agy, model, protocol, repository, usage
 
-from . import config, forgejo, job_units
+from . import config, db as db_util, forgejo, job_units
 
 LOGGER = logging.getLogger(__name__)
 
@@ -121,7 +121,7 @@ PASS2_SCHEMA = protocol.object_schema(
 
 
 def _readonly(path):
-    return sqlite3.connect(f"file:{quote(str(path), safe='/:')}?mode=ro", uri=True)
+    return db_util.connect_ro(path, row_factory=None)
 
 
 def _parse_diff_touched(diff_text):
@@ -280,7 +280,7 @@ class FormalQueue:
             """)
 
     def _connect(self):
-        return sqlite3.connect(self.path, timeout=30)
+        return db_util.connect_rw(self.path, row_factory=None)
 
     def get_meta(self, key, default=None):
         with closing(self._connect()) as db:
@@ -1653,7 +1653,7 @@ def run_manifest(manifest_path):
                 fetch_models=set(matched_models) if matched_models else None,
             )
 
-        ledger = usage.Ledger(state_dir / "usage.sqlite3")
+        ledger = usage.Ledger(formal_dir / "usage.sqlite3")
         req_usage = usage.RequestUsage(ledger, f"formal:{repo_id}:{number}:{job_id}")
 
         pass1_timeout = int(manifest.get("pass1_timeout", PASS1_TIMEOUT_SECONDS))

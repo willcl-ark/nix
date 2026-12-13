@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 from final_comment import report_findings
 
-from . import report, theme
+from . import config, report, theme
 
 
 def _report_time(record, path):
@@ -150,7 +150,9 @@ def _save_history(
             key=lambda item: (item[0] is not None, item[0] or 0, item[1]),
             reverse=True,
         )
-        root = report_dir if repository_id == "core" else report_dir / repository_id
+        root = config.RepositoryPaths(Path("."), repository_id).report_subdir(
+            report_dir
+        )
         write(root / "theme.js", theme.SCRIPT)
         write(root / "history.js", _script())
         target = root / str(pr) / "index.html"
@@ -179,9 +181,9 @@ def _save_history(
                 "pr": pr,
                 "repository_id": repository_id,
                 "repository": record["repository"],
-                "history_path": f"{pr}/"
-                if repository_id == "core"
-                else f"{repository_id}/{pr}/",
+                "history_path": config.RepositoryPaths(
+                    Path("."), repository_id
+                ).report_relpath(f"{pr}/"),
                 "report_url": record["report_url"],
                 "archive_url": record["archive_url"],
                 "head": record["head"],

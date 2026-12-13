@@ -1040,8 +1040,10 @@ in
           "${pkgs.bash}/bin/sh:/bin/sh"
           "${pkgs.bash}/bin/bash:/bin/bash"
         ];
-        ReadWritePaths = [
+        ReadOnlyPaths = [
           cfg.stateDir
+        ];
+        ReadWritePaths = [
           "${cfg.stateDir}/formal"
           "${cfg.stateDir}/.gemini"
           "${cfg.reportDir}/formal"

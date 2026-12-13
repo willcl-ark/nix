@@ -12,14 +12,13 @@ from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
-from urllib.parse import quote
 
 from final_comment import report_findings
 from ralph import refusals
 from ralph import coverage as core_coverage
 from ralph import trace as core_trace
 
-from . import health, stats_cache, tokens
+from . import config, db as db_util, health, stats_cache, tokens
 from .report import _provisional_findings, _source_repository_url, public_limits
 from .stats_cache import TOKEN_FIELDS
 
@@ -122,6 +121,13 @@ def _read_sources(state_dir, report_dir, cache):
     requests, ledger_missing = _ledger_usage(
         "openai", state_dir / "usage.sqlite3", cache
     )
+    formal_requests, _ = _ledger_usage(
+        "openai", state_dir / "formal" / "usage.sqlite3", cache
+    )
+    post_mortem_requests, _ = _ledger_usage(
+        "post-mortem", state_dir / "post-mortem" / "usage.sqlite3", cache
+    )
+    requests = [*requests, *formal_requests, *post_mortem_requests]
     followup_requests, followup_ledger_missing = _ledger_usage(
         "followup", followup_dir / "usage.sqlite3", cache
     )
@@ -754,10 +760,7 @@ def _iso_z(value):
 
 
 def _connect_readonly(path):
-    uri = f"file:{quote(str(path), safe='/:')}?mode=ro"
-    db = sqlite3.connect(uri, uri=True)
-    db.row_factory = sqlite3.Row
-    return db
+    return db_util.connect_ro(path)
 
 
 def _job_summaries(path, cache):
@@ -1043,7 +1046,8 @@ def _review_days(trace_dir, records):
         directory = (
             trace_dir
             if repository_id == "core"
-            else trace_dir.parent / "repos" / repository_id / trace_dir.name
+            else config.RepositoryPaths(trace_dir.parent, repository_id).state_dir
+            / trace_dir.name
         )
         found, malformed = _trace_days(directory)
         traces.update({(repository_id, *key): value for key, value in found.items()})
@@ -1128,9 +1132,9 @@ def _addressed_day_counts(state_dir, findings):
     ]
     days = {}
     for repository_id in {item.get("repository_id", "core") for item in eligible}:
-        directory = state_dir / "followup"
-        if repository_id != "core":
-            directory = directory / "repos" / repository_id
+        directory = config.RepositoryPaths(state_dir, repository_id).followup_state_dir(
+            state_dir / "followup"
+        )
         found = _commit_days(
             directory / "checkout" / ".git",
             {
@@ -1577,9 +1581,9 @@ def _report_name(report_dir, row, result):
     head = result.get("head_sha")
     if not isinstance(head, str):
         return None
-    name = f"{row['number']}-{head}-{row['id']}-{row['generation']}.html"
-    if row.get("repo_id", "core") != "core":
-        name = row["repo_id"] + "/" + name
+    name = config.RepositoryPaths(Path("."), row.get("repo_id", "core")).report_relpath(
+        f"{row['number']}-{head}-{row['id']}-{row['generation']}.html"
+    )
     return (
         name
         if report_dir is None or (report_dir / "reports" / name).is_file()

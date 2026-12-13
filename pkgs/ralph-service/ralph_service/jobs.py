@@ -8,9 +8,9 @@ import re
 import sqlite3
 import time
 import uuid
-from contextlib import contextmanager
 
 from ralph import progress, stats_changes
+from . import db as db_util
 from . import delivery
 
 
@@ -201,22 +201,8 @@ class JobStore:
         if self._scoped and job["repo_id"] != self.repo_id:
             raise ValueError("job belongs to another repository")
 
-    @contextmanager
     def _connection(self, *, write=False):
-        db = sqlite3.connect(self.path, timeout=30, isolation_level=None)
-        db.row_factory = sqlite3.Row
-        try:
-            if write:
-                db.execute("BEGIN IMMEDIATE")
-            yield db
-            if write:
-                db.commit()
-        except BaseException:
-            if write:
-                db.rollback()
-            raise
-        finally:
-            db.close()
+        return db_util.connection(self.path, write=write)
 
     @staticmethod
     def _job(row):

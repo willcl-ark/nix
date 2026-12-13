@@ -2,11 +2,10 @@
 
 import logging
 import re
-import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from . import post_mortem, telegram
+from . import db as db_util, post_mortem, telegram
 
 
 LESSON_COMMANDS = {"/lessons", "/approve", "/reject", "/veto"}
@@ -79,7 +78,7 @@ def _lesson_reply(command, argument, state_dir):
     if not path.exists():
         return "No post-mortem has run yet."
     if command == "/lessons":
-        with closing(sqlite3.connect(path)) as db:
+        with db_util.connection(path, write=False, row_factory=None) as db:
             rows = db.execute(
                 "SELECT id, agent, wording FROM lessons "
                 "WHERE status = 'pending' ORDER BY id"

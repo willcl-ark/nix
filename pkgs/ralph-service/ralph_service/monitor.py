@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote, urljoin
 
-from . import commands, config, post_mortem, report, telegram
+from . import commands, config, db as db_util, post_mortem, report, telegram
 
 LOGGER = logging.getLogger(__name__)
 LOGIN_MESSAGES = {
@@ -28,7 +28,7 @@ QUOTA_MIN_ELAPSED = timedelta(days=1)
 
 
 def _readonly(path):
-    return sqlite3.connect(f"file:{quote(str(path), safe='/:')}?mode=ro", uri=True)
+    return db_util.connect_ro(path, row_factory=None)
 
 
 def migrate_notification_repositories(path, legacy_repo_id="core"):
@@ -97,7 +97,7 @@ class NotificationStore:
                 )
 
     def _connect(self):
-        return sqlite3.connect(self.path, timeout=30)
+        return db_util.connect_rw(self.path, row_factory=None)
 
     def observe(
         self,

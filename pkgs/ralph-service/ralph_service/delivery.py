@@ -1,9 +1,8 @@
 """Durable publication attempts; uncertain remote writes are never replayed blindly."""
 
-from contextlib import closing
 import logging
 from pathlib import Path
-import sqlite3
+from . import db as db_util
 import time
 import urllib.error
 
@@ -63,9 +62,7 @@ def held(jobs):
 
 def list_held(path):
     """Read every repository's holds without opening the store for writing."""
-    uri = Path(path).resolve().as_uri() + "?mode=ro"
-    with closing(sqlite3.connect(uri, uri=True, timeout=30)) as db:
-        db.row_factory = sqlite3.Row
+    with db_util.readonly(Path(path).resolve()) as db:
         return [
             dict(row)
             for row in db.execute(

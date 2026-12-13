@@ -113,8 +113,46 @@ def repository_config(
     )
 
 
+@dataclass(frozen=True)
+class RepositoryPaths:
+    """Single source of truth for per-repository state and public report layout."""
+
+    root: Path
+    repo_id: str = "core"
+
+    def __post_init__(self):
+        object.__setattr__(self, "root", Path(self.root))
+
+    @property
+    def is_core(self):
+        return self.repo_id == "core"
+
+    @property
+    def state_dir(self):
+        return self.root if self.is_core else self.root / "repos" / self.repo_id
+
+    @property
+    def checkout(self):
+        return self.state_dir / "checkout"
+
+    @property
+    def traces_dir(self):
+        return self.state_dir / "review-traces"
+
+    def followup_state_dir(self, followup_root):
+        followup_root = Path(followup_root)
+        return followup_root if self.is_core else followup_root / "repos" / self.repo_id
+
+    def report_relpath(self, name):
+        return name if self.is_core else f"{self.repo_id}/{name}"
+
+    def report_subdir(self, report_root):
+        report_root = Path(report_root)
+        return report_root if self.is_core else report_root / self.repo_id
+
+
 def repository_state_dir(state_dir, repo_id):
-    return Path(state_dir) if repo_id == "core" else Path(state_dir) / "repos" / repo_id
+    return RepositoryPaths(state_dir, repo_id).state_dir
 
 
 def load_repositories(path):

@@ -222,7 +222,9 @@ class FormalVerificationTests(unittest.TestCase):
             self.assertEqual(trace["verdict"], "BUGS FOUND")
             self.assertEqual(len(trace["surviving_findings"]), 1)
             self.assertEqual(queue.get(job_id)["matched_models"], ["mempool"])
-            with closing(sqlite3.connect(state_dir / "usage.sqlite3")) as udb:
+            with closing(
+                sqlite3.connect(state_dir / "formal" / "usage.sqlite3")
+            ) as udb:
                 stages = [
                     r[0]
                     for r in udb.execute(
@@ -231,6 +233,7 @@ class FormalVerificationTests(unittest.TestCase):
                     )
                 ]
             self.assertIn("formal_pass1", stages)
+            self.assertFalse((state_dir / "usage.sqlite3").exists())
             bundle = report_dir / "formal" / f"36572-{head_sha[:12]}-{job_id}"
             self.assertTrue((bundle / "report.html").is_file())
             self.assertTrue((bundle / "trace.json").is_file())

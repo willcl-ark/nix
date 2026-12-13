@@ -1668,10 +1668,10 @@ def save_report(
         r"[a-z][a-z0-9_-]*", repository_id
     ):
         raise ValueError("repository_id must be a safe repository key")
-    prefix = "" if repository_id == "core" else repository_id + "/"
+    paths = config.RepositoryPaths(Path("."), repository_id)
     root = Path(report_dir)
-    report_dir = root / prefix
-    review_dir = root / "reports" / prefix
+    report_dir = paths.report_subdir(root)
+    review_dir = paths.report_subdir(root / "reports")
     for directory in (report_dir, review_dir):
         directory.mkdir(mode=0o755, parents=True, exist_ok=True)
         theme.save_assets(directory)
@@ -1701,10 +1701,12 @@ def save_report(
     # A retry, including recovery after writing JSON alone, must render the
     # saved snapshot rather than a potentially changed result or projection.
     record = json.loads(json_path.read_text(encoding="utf-8"))
-    name = prefix + html_name
+    name = paths.report_relpath(html_name)
     report_url = report_base_url.rstrip("/") + "/" + name
     archive_url = archive_base_url.rstrip("/") + "/" + name
-    history_url = archive_base_url.rstrip("/") + "/" + prefix + str(number) + "/"
+    history_url = (
+        archive_base_url.rstrip("/") + "/" + paths.report_relpath(f"{number}/")
+    )
     # Write the archive first: the new human page marks completed backfill of
     # an older combined page, including recovery after an interrupted refresh.
     refresh_archive = refresh or not review_path.exists()
