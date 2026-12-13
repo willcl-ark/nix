@@ -57,6 +57,9 @@
             services.ralph.writeVerifierEnvironment =
               lib.mkDefault
                 self.packages.${pkgs.stdenv.hostPlatform.system}.ralph-write-verifier-env;
+            services.ralph.formal.environment =
+              lib.mkDefault
+                self.packages.${pkgs.stdenv.hostPlatform.system}.ralph-formal-env;
           };
         cli-proxy-api =
           { lib, pkgs, ... }:
