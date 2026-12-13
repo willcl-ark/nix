@@ -5,6 +5,7 @@ import html
 import json
 import logging
 import os
+import re
 import select
 import shutil
 import signal
@@ -19,7 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from ralph import agy, model, protocol, repository
+from ralph import agy, model, protocol, repository, usage
 
 from . import config, forgejo
 
@@ -119,6 +120,89 @@ PASS2_SCHEMA = protocol.object_schema(
 
 def _readonly(path):
     return sqlite3.connect(f"file:{quote(str(path), safe='/:')}?mode=ro", uri=True)
+
+
+def _parse_diff_touched(diff_text):
+    """Map changed repo paths to (has_code_change, touched_context_and_code)."""
+    per_file = {}
+    current = None
+    for line in (diff_text or "").splitlines():
+        if line.startswith("+++ b/"):
+            current = line[6:].strip().lstrip("./")
+            per_file.setdefault(current, [False, []])
+            continue
+        if line.startswith(("--- ", "diff --git ")):
+            if line.startswith("diff --git "):
+                current = None
+            continue
+        if current is None:
+            continue
+        if line.startswith("@@"):
+            parts = line.split("@@", 2)
+            if len(parts) == 3 and parts[2].strip():
+                per_file[current][1].append(parts[2].strip())
+            continue
+        if line.startswith(("+", "-")):
+            body = line[1:].strip()
+            if not body:
+                continue
+            if body.startswith(("//", "/*", "*", "*/")):
+                continue
+            per_file[current][0] = True
+            per_file[current][1].append(body)
+    return {
+        path: (flag, "\n".join(chunks)) for path, (flag, chunks) in per_file.items()
+    }
+
+
+def match_models_for_diff(formal_repo, diff_text):
+    """Return sorted TLA+ model names whose scoped symbols/headers are touched by diff_text."""
+    models_dir = Path(formal_repo) / "models"
+    if not models_dir.is_dir():
+        return []
+    touched = _parse_diff_touched(diff_text)
+    code_files = {path for path, (has_code, _) in touched.items() if has_code}
+    if not code_files:
+        return []
+    matched = []
+    for model_dir in sorted(models_dir.iterdir()):
+        if not model_dir.is_dir():
+            continue
+        scope_file = model_dir / "scope"
+        specs_dir = model_dir / "specs"
+        if not scope_file.is_file() or not specs_dir.is_dir():
+            continue
+        hit = False
+        for raw_line in scope_file.read_text(
+            encoding="utf-8", errors="replace"
+        ).splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            rel = parts[1].lstrip("./")
+            symbols = parts[2:]
+            candidates = {rel, f"src/{rel}"} if not rel.startswith("src/") else {rel}
+            overlap = candidates & code_files
+            if not overlap:
+                continue
+            if rel.endswith((".h", ".hpp")) or not symbols:
+                hit = True
+                break
+            short_names = [
+                sym.split("::")[-1] for sym in symbols if sym.split("::")[-1]
+            ]
+            pattern = re.compile(
+                r"\b(?:" + "|".join(re.escape(name) for name in short_names) + r")\b"
+            )
+            if any(pattern.search(touched[path][1]) for path in overlap):
+                hit = True
+                break
+        if hit:
+            matched.append(model_dir.name)
+    return matched
 
 
 def match_models(formal_repo, changed_paths):
@@ -269,7 +353,8 @@ class FormalQueue:
             row = db.execute(
                 "SELECT id, repo_id, number, head_sha, base_sha, pr_title, "
                 "matched_models_json, source "
-                "FROM formal_jobs WHERE status = 'pending' ORDER BY id ASC LIMIT 1"
+                "FROM formal_jobs WHERE status = 'pending' "
+                "ORDER BY (source != 'telegram'), id ASC LIMIT 1"
             ).fetchone()
             if row is None:
                 return None
@@ -379,6 +464,30 @@ class FormalQueue:
             }
             for r in rows
         ]
+
+    def has_running(self):
+        with closing(self._connect()) as db:
+            return (
+                db.execute(
+                    "SELECT 1 FROM formal_jobs WHERE status = 'running' LIMIT 1"
+                ).fetchone()
+                is not None
+            )
+
+
+def cleanup_orphaned_runs(formal_dir, queue):
+    """Remove leftover formal-<id>-* workdirs when no formal job is running."""
+    if queue.has_running():
+        return 0
+    runs_dir = Path(formal_dir) / "runs"
+    if not runs_dir.is_dir():
+        return 0
+    removed = 0
+    for entry in runs_dir.iterdir():
+        if entry.is_dir() and re.fullmatch(r"formal-[0-9]+-.+", entry.name):
+            shutil.rmtree(entry, ignore_errors=True)
+            removed += 1
+    return removed
 
 
 def _git_auth_env(token_file=None):
@@ -523,8 +632,8 @@ the checked-out PR branch in $BITCOIN_CORE (`{base_sha[:12]}..{head_sha[:12]}`).
 ## Workflow
 1. Inspect the PR diff below and read `models/<name>/scope` to pick the 1-2
    models directly affected by the PR's changed functions and invariants.
-2. Build Bitcoin Core with `just core` (and `just core-ipc` only if IPC/mining
-   is touched).
+2. `just core` has already been built in `$BITCOIN_BUILD` (only re-run `just core`
+   if you edit Core, or run `just core-ipc` only if IPC/mining is touched).
 3. Update the directly affected TLA+ spec(s) (`specs/*.tla`, `cfgs.py`, `.cfg`)
    and C++ `link/` harnesses in this worktree to faithfully reflect the PR's
    new behavior. Do NOT weaken existing invariants to hide a violation.
@@ -598,9 +707,15 @@ def run_pass1_agy(
     prompt,
     model_name=DEFAULT_PASS1_MODEL,
     timeout=PASS1_TIMEOUT_SECONDS,
+    request_usage=None,
 ):
     """Run Pass 1 formal verification agent via agy inside ralph-formal-shell."""
     started = time.monotonic()
+    usage_token = (
+        request_usage.start("formal_pass1", {"model": model_name})
+        if request_usage is not None
+        else None
+    )
     stdin_payload = (
         json.dumps(
             {"event": "user", "message": {"content": prompt}},
@@ -711,6 +826,8 @@ def run_pass1_agy(
         except BaseException:
             if process.poll() is None:
                 agy._kill_group(process)
+            if request_usage is not None and usage_token is not None:
+                request_usage.fail(usage_token, usage_unknown=True)
             raise
         finally:
             writer.join(timeout=2)
@@ -725,22 +842,42 @@ def run_pass1_agy(
         stdout_text.splitlines()
     )
     if exit_code != 0:
+        if request_usage is not None and usage_token is not None:
+            request_usage.fail(usage_token, usage_unknown=True)
         detail = stream_error or agy._truncate(stderr_text) or f"exit {exit_code}"
         raise RuntimeError(f"Formal Pass 1 agy exited {exit_code}: {detail}")
     if result_event is None or result_event.get("status") not in (None, "SUCCESS"):
+        if request_usage is not None and usage_token is not None:
+            request_usage.fail(usage_token, usage_unknown=True)
         detail = agy._truncate(
             (result_event or {}).get("error") or stream_error or stderr_text or "failed"
         )
         raise RuntimeError(f"Formal Pass 1 agy failed: {detail}")
 
-    answer = agy._extract_answer(result_event, stderr_text=stderr_text)
-    parsed = json.loads(answer)
+    try:
+        answer = agy._extract_answer(result_event, stderr_text=stderr_text)
+        parsed = json.loads(answer)
+    except Exception:
+        if request_usage is not None and usage_token is not None:
+            request_usage.fail(usage_token, usage_unknown=True)
+        raise
+
+    token_usage = agy._usage_from_result(result_event)
+    if request_usage is not None and usage_token is not None:
+        request_usage.complete(
+            usage_token,
+            {
+                "id": conversation_id,
+                "model": model_name,
+                "usage": token_usage,
+            },
+        )
     return {
         "output": parsed,
         "conversation_id": conversation_id,
         "elapsed_seconds": elapsed,
         "tool_calls": len(tools),
-        "usage": agy._usage_from_result(result_event),
+        "usage": token_usage,
     }
 
 
@@ -757,6 +894,7 @@ def run_pass2_audit(
     model_patch,
     model_name=DEFAULT_PASS2_MODEL,
     timeout=PASS2_TIMEOUT_SECONDS,
+    request_usage=None,
 ):
     """Run mandatory hostile adversarial reachability audit via Opus 5.5."""
     candidates = pass1_output.get("candidates") or []
@@ -789,6 +927,7 @@ def run_pass2_audit(
         reasoning_effort="high",
         first_tool_required=True,
         stage_name="formal_audit",
+        usage=request_usage,
         response_schema=PASS2_SCHEMA,
         api_base=api_base,
         timeout=timeout,
@@ -1259,14 +1398,49 @@ def run_manifest(manifest_path):
             )
 
         if not matched_models:
-            changed = [
-                line.strip()
-                for line in _git(
-                    slot_dir, "diff", "--name-only", f"{base_sha}..{head_sha}"
-                ).stdout.splitlines()
-                if line.strip()
-            ]
-            matched_models = match_models(fm_worktree, changed)
+            diff_u0 = _git(
+                slot_dir, "diff", "-U0", f"{base_sha}..{head_sha}", timeout=120
+            ).stdout
+            matched_models = match_models_for_diff(fm_worktree, diff_u0)
+            if not matched_models:
+                changed = [
+                    line.strip()
+                    for line in _git(
+                        slot_dir, "diff", "--name-only", f"{base_sha}..{head_sha}"
+                    ).stdout.splitlines()
+                    if line.strip()
+                ]
+                matched_models = match_models(fm_worktree, changed)
+
+        if (fm_worktree / "justfile").is_file() and manifest.get("prebuild_core", True):
+            work_tmp_dir = run_root / "tmp"
+            work_tmp_dir.mkdir(parents=True, exist_ok=True)
+            build_env = {
+                **os.environ,
+                "BITCOIN_CORE": str(slot_dir),
+                "BITCOIN_SRC": str(slot_dir / "src"),
+                "BITCOIN_BUILD": str(slot_dir / "build-links"),
+                "SCHED_BUILD": str(slot_dir / "build-ipc"),
+                "CCACHE_DIR": str(ccache_dir),
+                "CCACHE_MAXSIZE": "25G",
+                "NIX_ENFORCE_PURITY": "0",
+                "TMPDIR": str(work_tmp_dir),
+                "CMAKE_BUILD_PARALLEL_LEVEL": "6",
+            }
+            core_res = _run_shell_cmd(
+                manifest.get("formal_shell"),
+                ["just", "core"],
+                cwd=fm_worktree,
+                env=build_env,
+                timeout=1200,
+            )
+            if core_res.returncode != 0:
+                raise RuntimeError(
+                    f"Core build failed before Pass 1: {_last_error_line(core_res.stderr, core_res.stdout)}"
+                )
+
+        ledger = usage.Ledger(state_dir / "usage.sqlite3")
+        req_usage = usage.RequestUsage(ledger, f"formal:{repo_id}:{number}:{job_id}")
 
         pass1_timeout = int(manifest.get("pass1_timeout", PASS1_TIMEOUT_SECONDS))
         pass1_prompt = build_pass1_prompt(
@@ -1288,6 +1462,7 @@ def run_manifest(manifest_path):
             prompt=pass1_prompt,
             model_name=manifest.get("pass1_model", DEFAULT_PASS1_MODEL),
             timeout=pass1_timeout,
+            request_usage=req_usage,
         )
         model_patch = _capture_model_patch(fm_worktree)
 
@@ -1304,6 +1479,7 @@ def run_manifest(manifest_path):
             model_patch=model_patch,
             model_name=manifest.get("pass2_model", DEFAULT_PASS2_MODEL),
             timeout=int(manifest.get("pass2_timeout", PASS2_TIMEOUT_SECONDS)),
+            request_usage=req_usage,
         )
 
         decisions = pass2["output"].get("decisions") or []
@@ -1469,8 +1645,14 @@ def _poll_completed_reviews(state_dir, queue, target_repo_id, mirror_dir):
             if run.get("skipped") or run.get("status") == "failed":
                 continue
             data = (parsed.get("output") or {}).get("data") or {}
-            routing_mode = (data.get("routing") or {}).get("mode")
-            if routing_mode == "draft" or data.get("backport_assessment") is not None:
+            routing = data.get("routing") or {}
+            routing_mode = routing.get("mode")
+            routing_tier = (routing.get("selected") or {}).get("tier")
+            if (
+                routing_mode == "draft"
+                or routing_tier == "routine"
+                or data.get("backport_assessment") is not None
+            ):
                 continue
             base_sha = (
                 parsed.get("merge_base")
@@ -1479,25 +1661,22 @@ def _poll_completed_reviews(state_dir, queue, target_repo_id, mirror_dir):
             )
             if not base_sha:
                 continue
-            changed_paths = run.get("changed_paths") or []
-            if not changed_paths and checkout.exists():
-                diff_names = _git(
+            matched = []
+            if checkout.exists():
+                diff_u0 = _git(
                     checkout,
                     "diff",
-                    "--name-only",
+                    "-U0",
                     f"{base_sha}..{head_sha}",
                     check=False,
                     timeout=60,
                 )
-                if diff_names.returncode == 0:
-                    changed_paths = [
-                        line.strip()
-                        for line in diff_names.stdout.splitlines()
-                        if line.strip()
-                    ]
-            if not changed_paths:
-                continue
-            matched = match_models(fm_tmp, changed_paths)
+                if diff_u0.returncode == 0:
+                    matched = match_models_for_diff(fm_tmp, diff_u0.stdout)
+            if not matched and not checkout.exists():
+                changed_paths = run.get("changed_paths") or []
+                if changed_paths:
+                    matched = match_models(fm_tmp, changed_paths)
             if not matched:
                 continue
             pr_title = run.get("pr_title") or f"Pull request #{number}"
@@ -1546,6 +1725,9 @@ def run_coordinator(
     recovered = queue.recover_interrupted()
     if recovered:
         LOGGER.warning("Marked %d interrupted formal job(s) failed", recovered)
+    swept = cleanup_orphaned_runs(formal_dir, queue)
+    if swept:
+        LOGGER.info("Removed %d orphaned formal run directory(s)", swept)
 
     mirror_dir = formal_dir / "formal-methods.git"
     sync_formal_repo(mirror_dir, formal_repo_url, token_file=formal_repo_token_file)
@@ -1638,6 +1820,7 @@ def run_coordinator(
                             result.stderr.strip(),
                         )
                         queue.recover_interrupted()
+                        cleanup_orphaned_runs(formal_dir, queue)
                 else:
                     try:
                         run_manifest(manifest_path)

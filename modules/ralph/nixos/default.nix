@@ -1041,6 +1041,7 @@ in
           "${pkgs.bash}/bin/bash:/bin/bash"
         ];
         ReadWritePaths = [
+          cfg.stateDir
           "${cfg.stateDir}/formal"
           "${cfg.stateDir}/.gemini"
           "${cfg.reportDir}/formal"
