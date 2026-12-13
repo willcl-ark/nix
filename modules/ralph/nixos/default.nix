@@ -431,6 +431,11 @@ in
         default = "https://github.com/sedited/bitcoin-core-formal-methods.git";
         description = "Git URL of the bitcoin-core-formal-methods repository.";
       };
+      formalMethodsTokenFile = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Optional file containing a GitHub read token for private formal-methods repository access.";
+      };
       repository = lib.mkOption {
         type = lib.types.str;
         default = "core";
@@ -943,6 +948,10 @@ in
               cfg.formal.pass1Model
               "--pass2-model"
               cfg.formal.pass2Model
+            ]
+            ++ lib.optionals (cfg.formal.formalMethodsTokenFile != null) [
+              "--formal-repo-token-file"
+              cfg.formal.formalMethodsTokenFile
             ]
             ++ lib.optionals (cfg.formal.reportBaseUrl != null) [
               "--report-base-url"

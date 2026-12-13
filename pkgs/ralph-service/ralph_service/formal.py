@@ -1,5 +1,6 @@
 """Async TLA+ formal verification pipeline using bitcoin-core-formal-methods."""
 
+import base64
 import html
 import json
 import logging
@@ -397,19 +398,39 @@ class FormalQueue:
         ]
 
 
-def _git(repo, *args, timeout=300, check=True):
+def _git_auth_env(token_file=None):
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    if not token_file:
+        return env
+    token = Path(token_file).read_text(encoding="utf-8").strip()
+    if not token:
+        return env
+    encoded = base64.b64encode(f"x-access-token:{token}".encode()).decode("ascii")
+    env.update(
+        {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "http.https://github.com/.extraHeader",
+            "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {encoded}",
+        }
+    )
+    return env
+
+
+def _git(repo, *args, timeout=300, check=True, env=None):
     return subprocess.run(
         ["git", "-C", str(repo), *args],
         check=check,
         capture_output=True,
         text=True,
         timeout=timeout,
+        env=env,
     )
 
 
-def sync_formal_repo(mirror_dir, repo_url):
+def sync_formal_repo(mirror_dir, repo_url, *, token_file=None):
     """Clone or fast-forward the local mirror of bitcoin-core-formal-methods."""
     mirror_dir = Path(mirror_dir)
+    env = _git_auth_env(token_file)
     if not (mirror_dir / "HEAD").exists():
         mirror_dir.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(
@@ -418,10 +439,11 @@ def sync_formal_repo(mirror_dir, repo_url):
             capture_output=True,
             text=True,
             timeout=300,
+            env=env,
         )
     else:
         try:
-            _git(mirror_dir, "fetch", "--prune", "origin", timeout=180)
+            _git(mirror_dir, "fetch", "--prune", "origin", timeout=180, env=env)
         except (subprocess.SubprocessError, OSError) as exc:
             LOGGER.warning("Could not refresh formal-methods mirror: %s", exc)
     rev = _git(mirror_dir, "rev-parse", "HEAD").stdout.strip()
@@ -966,7 +988,9 @@ def run_manifest(manifest_path):
 
     try:
         fm_rev = sync_formal_repo(
-            mirror_dir, manifest.get("formal_repo_url", DEFAULT_FORMAL_REPO)
+            mirror_dir,
+            manifest.get("formal_repo_url", DEFAULT_FORMAL_REPO),
+            token_file=manifest.get("formal_repo_token_file"),
         )
         source_repo = manifest["bitcoin_source_repo"]
         prepare_bitcoin_slot(slot_dir, source_repo, head_sha, base_sha)
@@ -1238,6 +1262,7 @@ def run_coordinator(
     formal_shell,
     formal_executable,
     formal_repo_url=DEFAULT_FORMAL_REPO,
+    formal_repo_token_file=None,
     target_repo_id="core",
     pass1_model=DEFAULT_PASS1_MODEL,
     pass2_model=DEFAULT_PASS2_MODEL,
@@ -1258,7 +1283,7 @@ def run_coordinator(
         LOGGER.warning("Marked %d interrupted formal job(s) failed", recovered)
 
     mirror_dir = formal_dir / "formal-methods.git"
-    sync_formal_repo(mirror_dir, formal_repo_url)
+    sync_formal_repo(mirror_dir, formal_repo_url, token_file=formal_repo_token_file)
 
     stop = False
 
@@ -1304,6 +1329,11 @@ def run_coordinator(
                             "report_dir": str(report_dir),
                             "report_base_url": report_base_url,
                             "formal_repo_url": formal_repo_url,
+                            "formal_repo_token_file": (
+                                str(formal_repo_token_file)
+                                if formal_repo_token_file
+                                else None
+                            ),
                             "bitcoin_source_repo": source_repo,
                             "openai_key_file": str(openai_key_file),
                             "openai_api_base": openai_api_base,

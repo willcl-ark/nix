@@ -30,6 +30,7 @@ def main():
     daemon_p.add_argument("--formal-shell", default=None)
     daemon_p.add_argument("--formal-executable", required=True)
     daemon_p.add_argument("--formal-repo-url", default=formal.DEFAULT_FORMAL_REPO)
+    daemon_p.add_argument("--formal-repo-token-file", type=Path, default=None)
     daemon_p.add_argument("--repository", default="core")
     daemon_p.add_argument("--pass1-model", default=formal.DEFAULT_PASS1_MODEL)
     daemon_p.add_argument("--pass2-model", default=formal.DEFAULT_PASS2_MODEL)
@@ -51,6 +52,7 @@ def main():
             formal_shell=args.formal_shell,
             formal_executable=args.formal_executable,
             formal_repo_url=args.formal_repo_url,
+            formal_repo_token_file=args.formal_repo_token_file,
             target_repo_id=args.repository,
             pass1_model=args.pass1_model,
             pass2_model=args.pass2_model,

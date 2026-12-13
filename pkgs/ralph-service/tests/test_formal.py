@@ -253,6 +253,21 @@ class FormalVerificationTests(unittest.TestCase):
                 ).fetchall()
             self.assertEqual(rows, [("core", 36572, 0)])
 
+    def test_git_auth_env_encodes_token_via_git_config_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tok = Path(tmp) / "tok"
+            tok.write_text("ghp_secret123\n", encoding="utf-8")
+            env = formal._git_auth_env(tok)
+            self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+            self.assertEqual(env["GIT_CONFIG_COUNT"], "1")
+            self.assertEqual(
+                env["GIT_CONFIG_KEY_0"], "http.https://github.com/.extraHeader"
+            )
+            self.assertTrue(
+                env["GIT_CONFIG_VALUE_0"].startswith("AUTHORIZATION: basic ")
+            )
+            self.assertNotIn("ghp_secret123", env["GIT_CONFIG_VALUE_0"])
+
 
 if __name__ == "__main__":
     unittest.main()
