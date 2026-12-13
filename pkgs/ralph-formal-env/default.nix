@@ -104,15 +104,19 @@ let
     packages = with pkgs; [
       bash
       boost
+      cacert
       capnproto
       ccache
       cmake
       coreutils
+      curl
       diffutils
       findutils
       gawk
       git
       gnugrep
+      gnutar
+      gzip
       jdk21_headless
       just
       lean4
@@ -125,11 +129,14 @@ let
       sqlite
       util-linux
       which
+      zstd
     ];
     TLA2TOOLS = tla2tools;
     CXX = "clang++";
     CC = "clang";
     NIX_ENFORCE_PURITY = "0";
+    SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+    NIX_SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
   };
 
   # Freeze the devShell's setup-hook exports during package build so
