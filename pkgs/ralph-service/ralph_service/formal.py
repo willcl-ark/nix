@@ -24,7 +24,7 @@ from urllib.parse import quote
 
 from ralph import agy, model, protocol, repository, usage
 
-from . import config, forgejo
+from . import config, forgejo, job_units
 
 LOGGER = logging.getLogger(__name__)
 
@@ -407,6 +407,27 @@ class FormalQueue:
                 (str(error)[:1000], now, job_id),
             )
 
+    def fail_if_running(self, job_id, error):
+        now = int(time.time())
+        with closing(self._connect()) as db, db:
+            return (
+                db.execute(
+                    "UPDATE formal_jobs SET status = 'failed', error = ?, completed_at = ? "
+                    "WHERE id = ? AND status = 'running'",
+                    (str(error)[:1000], now, job_id),
+                ).rowcount
+                > 0
+            )
+
+    def running_job_ids(self):
+        with closing(self._connect()) as db:
+            return [
+                row[0]
+                for row in db.execute(
+                    "SELECT id FROM formal_jobs WHERE status = 'running' ORDER BY id ASC"
+                ).fetchall()
+            ]
+
     def recover_interrupted(self):
         now = int(time.time())
         with closing(self._connect()) as db, db:
@@ -475,6 +496,82 @@ class FormalQueue:
                 ).fetchone()
                 is not None
             )
+
+
+def _formal_attempt_dirs(formal_dir):
+    attempts_dir = Path(formal_dir) / "attempts"
+    if not attempts_dir.is_dir():
+        return []
+    return [
+        entry
+        for entry in sorted(attempts_dir.iterdir())
+        if entry.is_dir() and job_units.INSTANCE.fullmatch(entry.name)
+    ]
+
+
+def reconcile_running_jobs(formal_dir, queue, *, use_systemd=True):
+    """Recover dead running formal jobs while preserving live systemd units.
+
+    Returns (recovered_ids, live_ids). If systemd cannot be queried, pauses
+    recovery rather than treating live jobs as interrupted.
+    """
+    running_ids = queue.running_job_ids()
+    if not running_ids:
+        return [], []
+    if not use_systemd:
+        recovered = []
+        for job_id in running_ids:
+            if queue.fail_if_running(job_id, "Interrupted by service restart"):
+                recovered.append(job_id)
+        return recovered, []
+
+    attempts_by_job = {}
+    for entry in _formal_attempt_dirs(formal_dir):
+        job_id = int(entry.name.split("-", 1)[0])
+        attempts_by_job.setdefault(job_id, []).append(entry.name)
+
+    unit_states = {}
+    for job_id in running_ids:
+        for instance in attempts_by_job.get(job_id, ()):
+            unit = f"ralph-formal-job@{instance}.service"
+            try:
+                unit_states[instance] = job_units.unit_state(unit)
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                LOGGER.warning(
+                    "Cannot query %s; pausing formal recovery: %s", unit, exc
+                )
+                return [], list(running_ids)
+
+    recovered = []
+    live = []
+    for job_id in running_ids:
+        instances = attempts_by_job.get(job_id, ())
+        if any(unit_states.get(instance) == "live" for instance in instances):
+            live.append(job_id)
+            continue
+        if queue.fail_if_running(job_id, "Interrupted by service restart"):
+            recovered.append(job_id)
+    return recovered, live
+
+
+def cleanup_finished_attempts(formal_dir, queue, *, use_systemd=True):
+    """Remove formal/attempts/<instance> directories for non-running jobs."""
+    running_ids = set(queue.running_job_ids())
+    removed = 0
+    for entry in _formal_attempt_dirs(formal_dir):
+        job_id = int(entry.name.split("-", 1)[0])
+        if job_id in running_ids:
+            continue
+        if use_systemd:
+            unit = f"ralph-formal-job@{entry.name}.service"
+            try:
+                if job_units.unit_state(unit) == "live":
+                    continue
+            except (RuntimeError, OSError, subprocess.SubprocessError):
+                continue
+        shutil.rmtree(entry, ignore_errors=True)
+        removed += 1
+    return removed
 
 
 def cleanup_orphaned_runs(formal_dir, queue):
@@ -1407,15 +1504,24 @@ def _publish_formal_finished(repositories, job, report_dir, report_base_url):
     )
 
 
+def _insert_telegram_notice(db, key, text):
+    has_outbox = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='outbox'"
+    ).fetchone()
+    if not has_outbox:
+        return
+    db.execute(
+        "INSERT OR IGNORE INTO outbox (key, text) VALUES (?, ?)",
+        (key, text[:4000]),
+    )
+
+
 def enqueue_telegram_notice(state_dir, key, text):
     db_path = Path(state_dir) / "telegram.sqlite3"
     if not db_path.exists():
         return
     with closing(sqlite3.connect(db_path, timeout=30)) as db, db:
-        db.execute(
-            "INSERT OR IGNORE INTO outbox (key, text) VALUES (?, ?)",
-            (key, text[:4000]),
-        )
+        _insert_telegram_notice(db, key, text)
 
 
 def _notify_finished_job(state_dir, job, report_base_url):
@@ -1678,8 +1784,8 @@ def _poll_manual_requests(state_dir, queue, repositories, formal_repo_dir):
                 tg.execute(
                     "UPDATE formal_requests SET processed = 1 WHERE id = ?", (req_id,)
                 )
-                enqueue_telegram_notice(
-                    state_dir,
+                _insert_telegram_notice(
+                    tg,
                     f"formal-req-missing:{req_id}",
                     f"⚠️ Cannot run formal verification for {repo_id}#{number}: no completed Ralph review found yet.",
                 )
@@ -1830,12 +1936,28 @@ def run_coordinator(
     (formal_dir / "runs").mkdir(parents=True, exist_ok=True)
     repositories = json.loads(Path(repositories_file).read_text(encoding="utf-8"))
     queue = FormalQueue(formal_dir / "queue.sqlite3")
-    recovered = queue.recover_interrupted()
+    recovered, adopted = reconcile_running_jobs(
+        formal_dir, queue, use_systemd=use_systemd
+    )
+    adopted_jobs = set(adopted)
     if recovered:
-        LOGGER.warning("Marked %d interrupted formal job(s) failed", recovered)
+        LOGGER.warning("Marked %d interrupted formal job(s) failed", len(recovered))
+        for job_id in recovered:
+            finished = queue.get(job_id)
+            if finished is not None:
+                _publish_formal_finished(
+                    repositories, finished, report_dir, report_base_url
+                )
+                _notify_finished_job(state_dir, finished, report_base_url)
+    if adopted_jobs:
+        LOGGER.info(
+            "Adopting %d live formal job(s) across coordinator restart",
+            len(adopted_jobs),
+        )
     swept = cleanup_orphaned_runs(formal_dir, queue)
     if swept:
         LOGGER.info("Removed %d orphaned formal run directory(s)", swept)
+    cleanup_finished_attempts(formal_dir, queue, use_systemd=use_systemd)
 
     mirror_dir = formal_dir / "formal-methods.git"
     sync_formal_repo(mirror_dir, formal_repo_url, token_file=formal_repo_token_file)
@@ -1862,6 +1984,22 @@ def run_coordinator(
                 )
             for queued_job in newly_queued:
                 _publish_formal_pending(repositories, queued_job)
+            if adopted_jobs:
+                reconcile_running_jobs(formal_dir, queue, use_systemd=use_systemd)
+                for job_id in list(adopted_jobs):
+                    finished = queue.get(job_id)
+                    if finished is None or finished["status"] in {"complete", "failed"}:
+                        adopted_jobs.discard(job_id)
+                        if finished is not None:
+                            _publish_formal_finished(
+                                repositories, finished, report_dir, report_base_url
+                            )
+                            _notify_finished_job(state_dir, finished, report_base_url)
+                if not adopted_jobs:
+                    cleanup_orphaned_runs(formal_dir, queue)
+                    cleanup_finished_attempts(
+                        formal_dir, queue, use_systemd=use_systemd
+                    )
             job = queue.claim_next()
             if job is not None:
                 repo_cfg = repositories[job["repo_id"]]
@@ -1927,7 +2065,12 @@ def run_coordinator(
                             result.returncode,
                             result.stderr.strip(),
                         )
-                        queue.recover_interrupted()
+                        _, still_live = reconcile_running_jobs(
+                            formal_dir, queue, use_systemd=use_systemd
+                        )
+                        if job["id"] in still_live:
+                            adopted_jobs.add(job["id"])
+                            continue
                         cleanup_orphaned_runs(formal_dir, queue)
                 else:
                     try:
@@ -1947,6 +2090,7 @@ def run_coordinator(
                         repositories, finished, report_dir, report_base_url
                     )
                     _notify_finished_job(state_dir, finished, report_base_url)
+                cleanup_finished_attempts(formal_dir, queue, use_systemd=use_systemd)
                 continue
         except Exception:
             LOGGER.exception("Formal coordinator tick failed")

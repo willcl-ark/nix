@@ -721,6 +721,99 @@ class FormalVerificationTests(unittest.TestCase):
                 self.assertEqual(len(calls), 1)
                 self.assertTrue((lean2 / ".lake" / "packages").is_symlink())
 
+    def test_poll_manual_requests_missing_review_queues_notice_without_deadlock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            store = monitor.NotificationStore(state_dir / "telegram.sqlite3")
+            with closing(sqlite3.connect(store.path)) as db, db:
+                db.execute(
+                    "INSERT INTO formal_requests (id, repo_id, number) VALUES (?, ?, ?)",
+                    (1, "core", 99999),
+                )
+            # Empty jobs DB so PR #99999 has no completed review.
+            from ralph_service import jobs
+
+            jobs.JobStore(state_dir / "jobs.sqlite3")
+            queue = formal.FormalQueue(state_dir / "formal" / "queue.sqlite3")
+            enqueued = formal._poll_manual_requests(state_dir, queue, {}, state_dir)
+            self.assertEqual(enqueued, [])
+            with closing(sqlite3.connect(store.path)) as db:
+                processed = db.execute(
+                    "SELECT processed FROM formal_requests"
+                ).fetchall()
+                notices = [r[0] for r in db.execute("SELECT text FROM outbox")]
+            self.assertEqual(processed, [(1,)])
+            self.assertEqual(len(notices), 1)
+            self.assertIn("core#99999", notices[0])
+
+    def test_reconcile_running_jobs_preserves_live_units_and_cleans_finished_attempts(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            formal_dir = Path(tmp) / "formal"
+            queue = formal.FormalQueue(formal_dir / "queue.sqlite3")
+            job_id = queue.enqueue(
+                repo_id="core",
+                number=36149,
+                head_sha="a" * 40,
+                base_sha="b" * 40,
+                pr_title="Live formal job",
+                matched_models=["chainselect"],
+            )
+            queue.claim_next()
+            instance = f"{job_id}-{'c' * 32}"
+            attempt_dir = formal_dir / "attempts" / instance
+            attempt_dir.mkdir(parents=True)
+            live_run = formal_dir / "runs" / f"formal-{job_id}-live"
+            live_run.mkdir(parents=True)
+
+            # Live systemd unit must not be failed or swept.
+            with patch.object(formal.job_units, "unit_state", return_value="live"):
+                recovered, live = formal.reconcile_running_jobs(
+                    formal_dir, queue, use_systemd=True
+                )
+                self.assertEqual(recovered, [])
+                self.assertEqual(live, [job_id])
+                self.assertEqual(queue.get(job_id)["status"], "running")
+                self.assertEqual(formal.cleanup_orphaned_runs(formal_dir, queue), 0)
+                self.assertEqual(
+                    formal.cleanup_finished_attempts(
+                        formal_dir, queue, use_systemd=True
+                    ),
+                    0,
+                )
+                self.assertTrue(live_run.exists())
+                self.assertTrue(attempt_dir.exists())
+
+            # Systemd query failure pauses recovery instead of marking live job dead.
+            with patch.object(
+                formal.job_units, "unit_state", side_effect=RuntimeError("bus down")
+            ):
+                recovered, live = formal.reconcile_running_jobs(
+                    formal_dir, queue, use_systemd=True
+                )
+                self.assertEqual(recovered, [])
+                self.assertEqual(live, [job_id])
+                self.assertEqual(queue.get(job_id)["status"], "running")
+
+            # Stopped unit is recovered and its attempt/run directories are cleaned up.
+            with patch.object(formal.job_units, "unit_state", return_value="stopped"):
+                recovered, live = formal.reconcile_running_jobs(
+                    formal_dir, queue, use_systemd=True
+                )
+                self.assertEqual(recovered, [job_id])
+                self.assertEqual(live, [])
+                self.assertEqual(queue.get(job_id)["status"], "failed")
+                self.assertEqual(formal.cleanup_orphaned_runs(formal_dir, queue), 1)
+                self.assertEqual(
+                    formal.cleanup_finished_attempts(
+                        formal_dir, queue, use_systemd=True
+                    ),
+                    1,
+                )
+                self.assertFalse(live_run.exists())
+                self.assertFalse(attempt_dir.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
