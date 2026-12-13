@@ -1862,7 +1862,10 @@ def discover_link_models(formal_repo):
         if not specs_dir.is_dir() or not build_sh.is_file():
             continue
         script = build_sh.read_text(encoding="utf-8", errors="replace")
-        if "SCHED_BUILD" in script or "build-ipc" in script:
+        if any(
+            marker in script
+            for marker in ("SCHED_BUILD", "build-ipc", "lean_build", "lake")
+        ):
             continue
         found.append(model_dir.name)
     return found
