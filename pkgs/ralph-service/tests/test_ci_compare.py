@@ -48,6 +48,7 @@ class ComparisonTests(unittest.TestCase):
         self.repository.mkdir()
         self.git("init", "-q")
         self.git("config", "gc.auto", "0")
+        self.git("config", "maintenance.auto", "false")
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.invalid")
         source = self.repository / "pkgs" / "ralph"
@@ -129,7 +130,16 @@ class ComparisonTests(unittest.TestCase):
 
     def git(self, *args, repo=None):
         return subprocess.run(
-            ["git", "-C", str(repo or self.repository), *args],
+            [
+                "git",
+                "-c",
+                "gc.auto=0",
+                "-c",
+                "maintenance.auto=false",
+                "-C",
+                str(repo or self.repository),
+                *args,
+            ],
             check=True,
             capture_output=True,
             text=True,
@@ -149,6 +159,8 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(bot.repository, "bitcoin/bitcoin")
         checkout.mkdir(parents=True, exist_ok=True)
         self.git("init", "-q", repo=checkout)
+        self.git("config", "gc.auto", "0", repo=checkout)
+        self.git("config", "maintenance.auto", "false", repo=checkout)
         self.git("config", "user.name", "Test", repo=checkout)
         self.git("config", "user.email", "test@example.invalid", repo=checkout)
         (checkout / "file.txt").write_text("base\n")
