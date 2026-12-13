@@ -458,10 +458,10 @@ class BotTests(unittest.TestCase):
             "pull_request": {},
         }
         for reader in (
-            lambda sources, notices: forgejo.read_discussion(
+            lambda sources, notices: discussions.read_discussion(
                 self.bot_config, 7, 42, sources=sources, notices=notices
             ),
-            lambda sources, notices: forgejo.read_current_pr_discussion(
+            lambda sources, notices: discussions.read_current_pr_discussion(
                 self.bot_config, 7, sources=sources, notices=notices
             ),
         ):
@@ -485,7 +485,7 @@ class BotTests(unittest.TestCase):
             urllib.error.URLError("unreachable"),
         ]
         with patch.object(urllib.request, "urlopen", side_effect=responses):
-            discussion = forgejo.read_github_discussion(
+            discussion = discussions.read_github_discussion(
                 self.bot_config, "https://github.com/bitcoin/bitcoin/pull/7"
             )
         self.assertIn("Comments are unavailable.", discussion)
@@ -509,7 +509,7 @@ class BotTests(unittest.TestCase):
             urllib.request, "urlopen", return_value=Response(b'{"number": 42}')
         ) as send:
             self.assertEqual(
-                forgejo.public_discussion_request(self.bot_config, "/issues/42"),
+                discussions.public_discussion_request(self.bot_config, "/issues/42"),
                 {"number": 42},
             )
         request = send.call_args.args[0]
@@ -525,8 +525,8 @@ class BotTests(unittest.TestCase):
             ) as send,
         ):
             path = "/issues/42/comments?limit=10&page=2"
-            forgejo.public_discussion_request(self.bot_config, path)
-            forgejo.public_discussion_request(
+            discussions.public_discussion_request(self.bot_config, path)
+            discussions.public_discussion_request(
                 replace(
                     self.bot_config,
                     forgejo_api="https://api.github.com/repos/bitcoin/bitcoin",
@@ -549,12 +549,12 @@ class BotTests(unittest.TestCase):
                 urllib.request,
                 "urlopen",
                 return_value=Response(
-                    b"x" * (forgejo.MAX_DISCUSSION_RESPONSE_BYTES + 1)
+                    b"x" * (discussions.MAX_DISCUSSION_RESPONSE_BYTES + 1)
                 ),
             ),
             self.assertRaisesRegex(ValueError, "context limit"),
         ):
-            forgejo.public_discussion_request(self.bot_config, "/issues/42")
+            discussions.public_discussion_request(self.bot_config, "/issues/42")
 
     def test_duplicate_owned_markers_block_publication(self):
         comments = [

@@ -371,7 +371,7 @@ def process_job(
                             **metadata,
                             "kind": "pull_request",
                             "number": number,
-                            "url": forgejo.pull_request_url(bot_config, number),
+                            "url": discussions.pull_request_url(bot_config, number),
                         },
                     )
                     runtime = engine.Runtime(

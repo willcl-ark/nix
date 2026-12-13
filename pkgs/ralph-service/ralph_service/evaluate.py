@@ -529,7 +529,7 @@ def run_case(
                     "kind": "pull_request",
                     "repository": bot_config.github_repository or bot_config.repository,
                     "number": manifest["pr"],
-                    "url": forgejo.pull_request_url(bot_config, manifest["pr"]),
+                    "url": discussions.pull_request_url(bot_config, manifest["pr"]),
                 },
                 research_evidence=research_evidence,
                 backport_evidence=backport_evidence,

@@ -12,7 +12,7 @@ from unittest.mock import patch
 from ralph import config as core_config
 from ralph import engine, pipeline, usage
 from ralph import research as frozen_research
-from ralph_service import config, evaluate, forgejo
+from ralph_service import config, evaluate, forgejo, github
 
 
 class StatsCliTests(unittest.TestCase):
@@ -294,7 +294,7 @@ class EvaluateTests(unittest.TestCase):
 
         with (
             patch.object(
-                forgejo, "_github_api", side_effect=AssertionError("GitHub used")
+                github, "github_get_bounded", side_effect=AssertionError("GitHub used")
             ),
             patch.object(
                 forgejo, "forgejo_request", side_effect=AssertionError("Forgejo used")

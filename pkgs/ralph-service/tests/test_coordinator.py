@@ -301,7 +301,7 @@ class CoordinatorTests(unittest.TestCase):
             body = json.dumps(payload).encode()
             sig = "sha256=" + hmac.new(b"fork-secret", body, hashlib.sha256).hexdigest()
             req = urllib.request.Request(
-                f"http://127.0.0.1:{server.server_port}/webhooks/forgejo/fork",
+                f"http://127.0.0.1:{server.server_port}/webhooks/github/fork",
                 data=body,
                 headers={
                     "Content-Type": "application/json",

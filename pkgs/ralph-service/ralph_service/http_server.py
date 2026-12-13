@@ -21,8 +21,8 @@ def _webhook_headers(headers, provider):
     """Select the event and signature headers for the configured forge provider."""
     if provider == "github":
         return (
-            headers.get("X-GitHub-Event") or headers.get("X-Forgejo-Event"),
-            headers.get("X-Hub-Signature-256") or headers.get("X-Forgejo-Signature"),
+            headers.get("X-GitHub-Event"),
+            headers.get("X-Hub-Signature-256"),
         )
     return (
         headers.get("X-Forgejo-Event"),
@@ -141,8 +141,11 @@ def make_handler(contexts, jobs):
             if finding_feedback.handle_request(self, contexts, feedback):
                 return
             request_path = urllib.parse.urlsplit(self.path).path
-            if request_path != "/webhooks/forgejo" and not request_path.startswith(
-                "/webhooks/forgejo/"
+            if request_path not in {
+                "/webhooks/forgejo",
+                "/webhooks/github",
+            } and not request_path.startswith(
+                ("/webhooks/forgejo/", "/webhooks/github/")
             ):
                 self.send_error(404)
                 return
@@ -164,13 +167,17 @@ def make_handler(contexts, jobs):
             except (ValueError, KeyError, TypeError, AttributeError):
                 self.send_error(400)
                 return
-            if len(matches) != 1 or (
-                request_path != "/webhooks/forgejo"
-                and request_path != f"/webhooks/forgejo/{matches[0]}"
-            ):
+            if len(matches) != 1:
                 self.send_error(404)
                 return
             repo_id = matches[0]
+            provider = getattr(contexts[repo_id]["bot"], "provider", "forgejo")
+            if request_path not in {
+                f"/webhooks/{provider}",
+                f"/webhooks/{provider}/{repo_id}",
+            }:
+                self.send_error(404)
+                return
             _handle_webhook(
                 self,
                 repo_id,
