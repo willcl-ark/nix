@@ -44,8 +44,18 @@ MAX_REQUEST_ATTEMPTS = 3
 MAX_RETRY_DELAY_SECONDS = 600
 
 
-def _request_payload(data):
-    if data.get("model", "").startswith("claude-"):
+def provider_for_model(model_name):
+    """Select the wire-format provider for an HTTP model."""
+    return (
+        "claude_messages"
+        if isinstance(model_name, str) and model_name.startswith("claude-")
+        else "openai_responses"
+    )
+
+
+def _request_payload(data, provider=None):
+    selected = provider or provider_for_model(data.get("model", ""))
+    if selected == "claude_messages":
         return json.dumps(claude.request(data)).encode()
     # Codex rejects this field; keep it out of provider requests.
     payload = {k: v for k, v in data.items() if k != "max_tool_calls"}
@@ -116,10 +126,9 @@ def request_response(
     deadline=None,
     is_cancelled=None,
 ):
-    payload = _request_payload(data)
-    endpoint = (
-        "messages" if data.get("model", "").startswith("claude-") else "responses"
-    )
+    provider = provider_for_model(data.get("model", ""))
+    payload = _request_payload(data, provider=provider)
+    endpoint = "messages" if provider == "claude_messages" else "responses"
     url = f"{api_base.rstrip('/')}/{endpoint}"
     for attempt in range(MAX_REQUEST_ATTEMPTS):
         if is_cancelled is not None and is_cancelled():
@@ -676,7 +685,9 @@ def openai_review(
             "none"
             if dispatcher.calls_used >= max_tool_calls or turn == max_tool_calls
             else "required"
-            if turn == 0 and first_tool_required and not model.startswith("claude-")
+            if turn == 0
+            and first_tool_required
+            and provider_for_model(model) != "claude_messages"
             else "auto"
         )
         data = {

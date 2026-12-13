@@ -81,9 +81,13 @@ async def _started(events, start_deadline):
         yield event
 
 
-async def _request(url, payload, api_key, timeout):
+async def _request(url, payload, api_key, timeout, *, provider=None):
     # Disable deadline rounding so the configured allowance is a real limit.
-    native_claude = url.rstrip("/").endswith("/messages")
+    native_claude = (
+        provider == "claude_messages"
+        if provider is not None
+        else url.rstrip("/").endswith("/messages")
+    )
     deadline = aiohttp.ClientTimeout(total=timeout, ceil_threshold=float("inf"))
     async with (
         asyncio.timeout(FIRST_EVENT_TIMEOUT_SECONDS) as start_deadline,
@@ -142,10 +146,14 @@ async def _request(url, payload, api_key, timeout):
             raise ConnectionError("Model stream ended before a terminal response")
 
 
-async def _cancellable_request(url, payload, api_key, timeout, is_cancelled):
+async def _cancellable_request(
+    url, payload, api_key, timeout, is_cancelled, *, provider=None
+):
     if is_cancelled is None:
-        return await _request(url, payload, api_key, timeout)
-    task = asyncio.create_task(_request(url, payload, api_key, timeout))
+        return await _request(url, payload, api_key, timeout, provider=provider)
+    task = asyncio.create_task(
+        _request(url, payload, api_key, timeout, provider=provider)
+    )
     try:
         while not task.done():
             if is_cancelled():
@@ -158,10 +166,12 @@ async def _cancellable_request(url, payload, api_key, timeout, is_cancelled):
         await asyncio.gather(task, return_exceptions=True)
 
 
-def request(url, payload, api_key, timeout, *, is_cancelled=None):
+def request(url, payload, api_key, timeout, *, is_cancelled=None, provider=None):
     try:
         return asyncio.run(
-            _cancellable_request(url, payload, api_key, timeout, is_cancelled)
+            _cancellable_request(
+                url, payload, api_key, timeout, is_cancelled, provider=provider
+            )
         )
     except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError) as error:
         detail = " ".join(str(error).split())

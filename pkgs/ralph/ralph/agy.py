@@ -1,6 +1,7 @@
 """Antigravity CLI (`agy -p`) stage backend with isolated snapshot exports."""
 
 import copy
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -296,25 +297,40 @@ def _usage_from_result(result_event):
     }
 
 
-def agy_review(
+@dataclass(frozen=True)
+class AgyRunResult:
+    """Structured result of a single non-interactive `agy` CLI execution."""
+
+    answer: str
+    conversation_id: str | None
+    tools: list[dict]
+    usage: dict
+    elapsed_seconds: float
+    duration_seconds: float
+    num_turns: int | None
+    stderr_tail: str | None
+
+
+def run_cli(
     executable,
-    review,
-    snapshot,
-    debug=None,
-    *,
     prompt,
+    *,
+    cwd,
     model,
-    stage_name="adversarial_agy",
-    usage=None,
-    response_schema=None,
     reasoning_effort="high",
-    max_output_tokens=32000,
-    base_only=False,
+    timeout=1800,
+    settings=None,
+    add_dirs=(),
+    response_schema=None,
+    wrapper_command=(),
+    env_extra=None,
+    stage_name=None,
+    usage=None,
     is_current=None,
     is_cancelled=None,
-    timeout=1800,
+    debug=None,
 ):
-    """Run a single non-interactive `agy -p` pass against an exported snapshot."""
+    """Run a single non-interactive `agy` CLI command and return structured output."""
     if not executable:
         raise AgyError("agy executable is not configured")
     if is_cancelled is not None and is_cancelled():
@@ -322,57 +338,30 @@ def agy_review(
     if is_current is not None and not is_current():
         raise StaleReview()
 
-    combined_prompt = f"{prompt}\n\n{_workspace_note(base_only)}\n\n{review}"
     stdin_payload = (
         json.dumps(
-            {"event": "user", "message": {"content": combined_prompt}},
+            {"event": "user", "message": {"content": prompt}},
             ensure_ascii=False,
         )
         + "\n"
     ).encode("utf-8")
-    prompt_bytes = combined_prompt.encode("utf-8")
-
-    if debug is not None:
-        debug.update(
-            {
-                "backend": "agy",
-                "instructions": prompt,
-                "review_input_bytes": len(review.encode("utf-8")),
-                "review_input_sha256": hashlib.sha256(
-                    review.encode("utf-8")
-                ).hexdigest(),
-                "turns": [],
-                "tools": [],
-                "reasoning_effort": reasoning_effort,
-                "max_output_tokens": max_output_tokens,
-            }
-        )
 
     usage_token = None
     if usage is not None:
-        usage_token = usage.start(stage_name, {"model": model})
+        usage_token = usage.start(stage_name or "agy", {"model": model})
 
     started = time.monotonic()
-    agy_schema, rewrite_anchors = _agy_schema(response_schema)
-    with tempfile.TemporaryDirectory(prefix="ralph-agy-") as tmpdir:
-        root = Path(tmpdir)
-        base_dir = root / "base"
-        _export_tree(snapshot, snapshot.base_sha, base_dir)
-        if base_only:
-            head_dir = None
-            cwd = base_dir
-            add_dirs = []
-        else:
-            head_dir = root / "head"
-            _export_tree(snapshot, snapshot.head_sha, head_dir)
-            cwd = head_dir
-            add_dirs = [base_dir]
-
-        settings_path = root / "settings.json"
+    with tempfile.TemporaryDirectory(prefix="ralph-agy-cfg-") as cfg_dir:
+        cfg_root = Path(cfg_dir)
+        settings_path = cfg_root / "settings.json"
         settings_path.write_text(
-            json.dumps(_READONLY_SETTINGS, sort_keys=True), encoding="utf-8"
+            json.dumps(
+                _READONLY_SETTINGS if settings is None else settings, sort_keys=True
+            ),
+            encoding="utf-8",
         )
         cmd = [
+            *(str(part) for part in wrapper_command),
             str(executable),
             "--input-format",
             "stream-json",
@@ -390,19 +379,14 @@ def agy_review(
         ]
         for extra_dir in add_dirs:
             cmd.extend(["--add-dir", str(extra_dir)])
-
-        if agy_schema is not None:
-            schema_path = root / "schema.json"
+        if response_schema is not None:
+            schema_path = cfg_root / "schema.json"
             schema_path.write_text(
-                json.dumps(agy_schema, sort_keys=True), encoding="utf-8"
+                json.dumps(response_schema, sort_keys=True), encoding="utf-8"
             )
             cmd.extend(["--json-schema", str(schema_path)])
 
-        env = {
-            **os.environ,
-            "RALPH_AGY_STAGE": stage_name,
-        }
-
+        env = {**os.environ, **(env_extra or {})}
         process = subprocess.Popen(
             cmd,
             cwd=str(cwd),
@@ -486,83 +470,67 @@ def agy_review(
                 if stream is not None and not stream.closed:
                     stream.close()
 
-        elapsed = round(time.monotonic() - started, 2)
-        stdout_text = b"".join(stdout_chunks).decode("utf-8", errors="replace")
-        stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
-        conversation_id, result_event, tools, stream_error = _parse_stream_lines(
-            stdout_text.splitlines()
+    elapsed = round(time.monotonic() - started, 2)
+    stdout_text = b"".join(stdout_chunks).decode("utf-8", errors="replace")
+    stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
+    conversation_id, result_event, tools, stream_error = _parse_stream_lines(
+        stdout_text.splitlines()
+    )
+    stderr_tail = _truncate(stderr_text, 500) if stderr_text.strip() else None
+
+    if debug is not None:
+        debug["tools"] = tools
+        if conversation_id:
+            debug["conversation_id"] = conversation_id
+        if stderr_tail:
+            debug["stderr_tail"] = stderr_tail
+
+    if exit_code != 0:
+        detail = stream_error or _truncate(stderr_text) or f"exit code {exit_code}"
+        if debug is not None:
+            debug["error_detail"] = detail
+            debug["exit_code"] = exit_code
+        if usage is not None and usage_token is not None:
+            usage.fail(usage_token, usage_unknown=True)
+        raise AgyError(
+            f"agy exited with status {exit_code}: {detail}",
+            exit_code=exit_code,
+            detail=detail,
         )
 
+    if result_event is None:
+        detail = stream_error or _truncate(stderr_text) or "missing result event"
         if debug is not None:
-            debug["tools"] = tools
-            if conversation_id:
-                debug["conversation_id"] = conversation_id
-            if stderr_text.strip():
-                debug["stderr_tail"] = _truncate(stderr_text, 500)
+            debug["error_detail"] = detail
+        if usage is not None and usage_token is not None:
+            usage.fail(usage_token, usage_unknown=True)
+        raise AgyError(f"agy stream ended without result: {detail}", detail=detail)
 
-        if exit_code != 0:
-            detail = stream_error or _truncate(stderr_text) or f"exit code {exit_code}"
-            if debug is not None:
-                debug["error_detail"] = detail
-                debug["exit_code"] = exit_code
-            if usage is not None and usage_token is not None:
-                usage.fail(usage_token, usage_unknown=True)
-            raise AgyError(
-                f"agy exited with status {exit_code}: {detail}",
-                exit_code=exit_code,
-                detail=detail,
-            )
+    result_status = result_event.get("status")
+    if result_status not in (None, "SUCCESS"):
+        detail = _truncate(
+            result_event.get("error") or stream_error or f"status {result_status}"
+        )
+        if debug is not None:
+            debug["error_detail"] = detail
+        if usage is not None and usage_token is not None:
+            usage.fail(usage_token, usage_unknown=True)
+        raise AgyError(f"agy failed: {detail}", detail=detail)
 
-        if result_event is None:
-            detail = stream_error or _truncate(stderr_text) or "missing result event"
-            if debug is not None:
-                debug["error_detail"] = detail
-            if usage is not None and usage_token is not None:
-                usage.fail(usage_token, usage_unknown=True)
-            raise AgyError(f"agy stream ended without result: {detail}", detail=detail)
+    try:
+        answer = _extract_answer(result_event, stderr_text=stderr_text)
+    except AgyError as exc:
+        if debug is not None:
+            debug["error_detail"] = exc.detail
+        if usage is not None and usage_token is not None:
+            usage.fail(usage_token, usage_unknown=True)
+        raise
 
-        result_status = result_event.get("status")
-        if result_status not in (None, "SUCCESS"):
-            detail = _truncate(
-                result_event.get("error") or stream_error or f"status {result_status}"
-            )
-            if debug is not None:
-                debug["error_detail"] = detail
-            if usage is not None and usage_token is not None:
-                usage.fail(usage_token, usage_unknown=True)
-            raise AgyError(f"agy failed: {detail}", detail=detail)
-
-        try:
-            answer = _extract_answer(result_event, stderr_text=stderr_text)
-            if rewrite_anchors:
-                answer = _resolve_agy_anchors(
-                    answer, snapshot, head_dir=head_dir, base_dir=base_dir
-                )
-        except AgyError as exc:
-            if debug is not None:
-                debug["error_detail"] = exc.detail
-            if usage is not None and usage_token is not None:
-                usage.fail(usage_token, usage_unknown=True)
-            raise
     token_usage = _usage_from_result(result_event)
     duration = result_event.get("duration_seconds")
     turn_seconds = (
         round(float(duration), 2) if isinstance(duration, (int, float)) else elapsed
     )
-
-    if debug is not None:
-        debug["turns"] = [
-            {
-                "turn": 1,
-                "response_id": conversation_id,
-                "model": model,
-                "status": "completed",
-                **token_usage,
-                "elapsed_seconds": turn_seconds,
-                "request_bytes": len(prompt_bytes),
-                "num_turns": result_event.get("num_turns"),
-            }
-        ]
 
     if usage is not None and usage_token is not None:
         usage.complete(
@@ -584,5 +552,114 @@ def agy_review(
                 },
             },
         )
+
+    return AgyRunResult(
+        answer=answer,
+        conversation_id=conversation_id,
+        tools=tools,
+        usage=token_usage,
+        elapsed_seconds=elapsed,
+        duration_seconds=turn_seconds,
+        num_turns=result_event.get("num_turns"),
+        stderr_tail=stderr_tail,
+    )
+
+
+def agy_review(
+    executable,
+    review,
+    snapshot,
+    debug=None,
+    *,
+    prompt,
+    model,
+    stage_name="adversarial_agy",
+    usage=None,
+    response_schema=None,
+    reasoning_effort="high",
+    max_output_tokens=32000,
+    base_only=False,
+    is_current=None,
+    is_cancelled=None,
+    timeout=1800,
+):
+    """Run a single non-interactive `agy -p` pass against an exported snapshot."""
+    if not executable:
+        raise AgyError("agy executable is not configured")
+    if is_cancelled is not None and is_cancelled():
+        raise StaleReview()
+    if is_current is not None and not is_current():
+        raise StaleReview()
+
+    combined_prompt = f"{prompt}\n\n{_workspace_note(base_only)}\n\n{review}"
+    prompt_bytes = combined_prompt.encode("utf-8")
+
+    if debug is not None:
+        debug.update(
+            {
+                "backend": "agy",
+                "instructions": prompt,
+                "review_input_bytes": len(review.encode("utf-8")),
+                "review_input_sha256": hashlib.sha256(
+                    review.encode("utf-8")
+                ).hexdigest(),
+                "turns": [],
+                "tools": [],
+                "reasoning_effort": reasoning_effort,
+                "max_output_tokens": max_output_tokens,
+            }
+        )
+
+    agy_schema, rewrite_anchors = _agy_schema(response_schema)
+    with tempfile.TemporaryDirectory(prefix="ralph-agy-") as tmpdir:
+        root = Path(tmpdir)
+        base_dir = root / "base"
+        _export_tree(snapshot, snapshot.base_sha, base_dir)
+        if base_only:
+            head_dir = None
+            cwd = base_dir
+            add_dirs = ()
+        else:
+            head_dir = root / "head"
+            _export_tree(snapshot, snapshot.head_sha, head_dir)
+            cwd = head_dir
+            add_dirs = (base_dir,)
+
+        result = run_cli(
+            executable,
+            combined_prompt,
+            cwd=cwd,
+            model=model,
+            reasoning_effort=reasoning_effort,
+            timeout=timeout,
+            settings=_READONLY_SETTINGS,
+            add_dirs=add_dirs,
+            response_schema=agy_schema,
+            env_extra={"RALPH_AGY_STAGE": stage_name},
+            stage_name=stage_name,
+            usage=usage,
+            is_current=is_current,
+            is_cancelled=is_cancelled,
+            debug=debug,
+        )
+        answer = result.answer
+        if rewrite_anchors:
+            answer = _resolve_agy_anchors(
+                answer, snapshot, head_dir=head_dir, base_dir=base_dir
+            )
+
+    if debug is not None:
+        debug["turns"] = [
+            {
+                "turn": 1,
+                "response_id": result.conversation_id,
+                "model": model,
+                "status": "completed",
+                **result.usage,
+                "elapsed_seconds": result.duration_seconds,
+                "request_bytes": len(prompt_bytes),
+                "num_turns": result.num_turns,
+            }
+        ]
 
     return answer

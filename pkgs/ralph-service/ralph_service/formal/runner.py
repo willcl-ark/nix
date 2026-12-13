@@ -6,11 +6,9 @@ import hashlib
 import json
 import logging
 import os
-import select
 import shutil
 import subprocess
 import tempfile
-import threading
 import time
 from pathlib import Path
 
@@ -25,7 +23,6 @@ from .queue import (
     PASS1_TIMEOUT_SECONDS,
     PASS2_TIMEOUT_SECONDS,
     FormalQueue,
-    _POLL_SECONDS,
     match_models,
     match_models_for_diff,
 )
@@ -455,57 +452,20 @@ def run_pass1_agy(
     request_usage=None,
 ):
     """Run Pass 1 formal verification agent via agy inside ralph-formal-shell."""
-    started = time.monotonic()
-    usage_token = (
-        request_usage.start("formal_pass1", {"model": model_name})
-        if request_usage is not None
-        else None
-    )
-    stdin_payload = (
-        json.dumps(
-            {"event": "user", "message": {"content": prompt}},
-            ensure_ascii=False,
-        )
-        + "\n"
-    ).encode("utf-8")
-
-    with tempfile.TemporaryDirectory(prefix="ralph-formal-cfg-") as cfg_dir:
-        cfg_root = Path(cfg_dir)
-        settings_path = cfg_root / "settings.json"
-        settings_path.write_text(
-            json.dumps(_FORMAL_AGY_SETTINGS, sort_keys=True), encoding="utf-8"
-        )
-        schema_path = cfg_root / "schema.json"
-        schema_path.write_text(
-            json.dumps(PASS1_SCHEMA, sort_keys=True), encoding="utf-8"
-        )
-
-        cmd = [
-            *([str(formal_shell)] if formal_shell else []),
-            str(agy_executable),
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--model",
-            model_name,
-            "--effort",
-            "high",
-            "--disable-slash-commands",
-            "--settings",
-            str(settings_path),
-            "--add-dir",
-            str(bitcoin_slot),
-            "--json-schema",
-            str(schema_path),
-            "--print-timeout",
-            f"{int(timeout)}s",
-        ]
-
-        work_tmp_dir = Path(tlac_disk_dir).parent / "tmp"
-        work_tmp_dir.mkdir(parents=True, exist_ok=True)
-        env = {
-            **os.environ,
+    work_tmp_dir = Path(tlac_disk_dir).parent / "tmp"
+    work_tmp_dir.mkdir(parents=True, exist_ok=True)
+    result = agy.run_cli(
+        agy_executable,
+        prompt,
+        cwd=fm_worktree,
+        model=model_name,
+        reasoning_effort="high",
+        timeout=timeout,
+        settings=_FORMAL_AGY_SETTINGS,
+        add_dirs=(bitcoin_slot,),
+        response_schema=PASS1_SCHEMA,
+        wrapper_command=(formal_shell,) if formal_shell else (),
+        env_extra={
             "BITCOIN_CORE": str(bitcoin_slot),
             "BITCOIN_BUILD": str(Path(bitcoin_slot) / "build-links"),
             "SCHED_BUILD": str(Path(bitcoin_slot) / "build-ipc"),
@@ -520,109 +480,17 @@ def run_pass1_agy(
             "TLAC_DISK_MEM": "4",
             "TLAC_DISK": str(tlac_disk_dir),
             "CMAKE_BUILD_PARALLEL_LEVEL": "6",
-        }
-
-        process = subprocess.Popen(
-            cmd,
-            cwd=str(fm_worktree),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=env,
-            start_new_session=True,
-        )
-
-        def _write():
-            try:
-                process.stdin.write(stdin_payload)
-            except BrokenPipeError:
-                pass
-            finally:
-                try:
-                    process.stdin.close()
-                except OSError:
-                    pass
-
-        writer = threading.Thread(target=_write, daemon=True)
-        writer.start()
-        stdout_chunks = []
-        stderr_chunks = []
-        open_streams = [process.stdout, process.stderr]
-        deadline = started + timeout
-        try:
-            while open_streams:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    agy._kill_group(process)
-                    raise RuntimeError(f"Formal Pass 1 timed out after {int(timeout)}s")
-                ready, _, _ = select.select(
-                    open_streams, [], [], min(_POLL_SECONDS, remaining)
-                )
-                for stream in ready:
-                    chunk = os.read(stream.fileno(), 65536)
-                    if not chunk:
-                        open_streams.remove(stream)
-                        stream.close()
-                    elif stream is process.stdout:
-                        stdout_chunks.append(chunk)
-                    else:
-                        stderr_chunks.append(chunk)
-            exit_code = process.wait(timeout=max(1.0, deadline - time.monotonic()))
-        except BaseException:
-            if process.poll() is None:
-                agy._kill_group(process)
-            if request_usage is not None and usage_token is not None:
-                request_usage.fail(usage_token, usage_unknown=True)
-            raise
-        finally:
-            writer.join(timeout=2)
-            for stream in (process.stdin, process.stdout, process.stderr):
-                if stream is not None and not stream.closed:
-                    stream.close()
-
-    elapsed = round(time.monotonic() - started, 2)
-    stdout_text = b"".join(stdout_chunks).decode("utf-8", errors="replace")
-    stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
-    conversation_id, result_event, tools, stream_error = agy._parse_stream_lines(
-        stdout_text.splitlines()
+        },
+        stage_name="formal_pass1",
+        usage=request_usage,
     )
-    if exit_code != 0:
-        if request_usage is not None and usage_token is not None:
-            request_usage.fail(usage_token, usage_unknown=True)
-        detail = stream_error or agy._truncate(stderr_text) or f"exit {exit_code}"
-        raise RuntimeError(f"Formal Pass 1 agy exited {exit_code}: {detail}")
-    if result_event is None or result_event.get("status") not in (None, "SUCCESS"):
-        if request_usage is not None and usage_token is not None:
-            request_usage.fail(usage_token, usage_unknown=True)
-        detail = agy._truncate(
-            (result_event or {}).get("error") or stream_error or stderr_text or "failed"
-        )
-        raise RuntimeError(f"Formal Pass 1 agy failed: {detail}")
-
-    try:
-        answer = agy._extract_answer(result_event, stderr_text=stderr_text)
-        parsed = json.loads(answer)
-    except Exception:
-        if request_usage is not None and usage_token is not None:
-            request_usage.fail(usage_token, usage_unknown=True)
-        raise
-
-    token_usage = agy._usage_from_result(result_event)
-    if request_usage is not None and usage_token is not None:
-        request_usage.complete(
-            usage_token,
-            {
-                "id": conversation_id,
-                "model": model_name,
-                "usage": token_usage,
-            },
-        )
+    parsed = json.loads(result.answer)
     return {
         "output": parsed,
-        "conversation_id": conversation_id,
-        "elapsed_seconds": elapsed,
-        "tool_calls": len(tools),
-        "usage": token_usage,
+        "conversation_id": result.conversation_id,
+        "elapsed_seconds": result.elapsed_seconds,
+        "tool_calls": len(result.tools),
+        "usage": result.usage,
     }
 
 
