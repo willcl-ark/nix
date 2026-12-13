@@ -440,6 +440,95 @@ class FormalVerificationTests(unittest.TestCase):
                 )
             self.assertEqual(patched, [])
 
+    def test_baseline_check_alerts_on_drift_dedups_and_notifies_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            btc, _, _ = _make_bitcoin_repo(root)
+            fm_src = _make_formal_repo(root)
+            # Add two link build scripts: one normal TLA+ model, one IPC-only model.
+            (fm_src / "models" / "mempool" / "link").mkdir(parents=True)
+            (fm_src / "models" / "mempool" / "link" / "build.sh").write_text(
+                "#!/bin/sh\nexit 0\n"
+            )
+            (fm_src / "models" / "libmultiprocess" / "specs").mkdir(parents=True)
+            (fm_src / "models" / "libmultiprocess" / "link").mkdir(parents=True)
+            (fm_src / "models" / "libmultiprocess" / "link" / "build.sh").write_text(
+                "#!/bin/sh\necho $SCHED_BUILD\n"
+            )
+            (fm_src / "tools" / "dos").mkdir(parents=True)
+            (fm_src / "tools" / "dos" / "check_manifest.py").write_text("# stub\n")
+            _git(fm_src, "add", ".")
+            _git(fm_src, "commit", "-q", "-m", "add link build scripts")
+
+            self.assertEqual(formal.discover_link_models(fm_src), ["mempool"])
+
+            state_dir = root / "state"
+            state_dir.mkdir()
+            store = monitor.NotificationStore(state_dir / "telegram.sqlite3")
+            repos_file = root / "repos.json"
+            repos_file.write_text(
+                json.dumps(
+                    {
+                        "core": {
+                            "origin": str(btc),
+                            "repository": "bitcoin/bitcoin",
+                            "forgejo_api": "http://127.0.0.1:3000/api/v1/repos/bitcoin/bitcoin",
+                        }
+                    }
+                )
+            )
+
+            def fail_link(_shell, args, **_kwargs):
+                if args == ["just", "core"] or args == ["just", "dos-manifest"]:
+                    return subprocess.CompletedProcess(args, 0, "", "")
+                return subprocess.CompletedProcess(
+                    args, 1, "", "link.cpp:42: error: no member named Apply\n"
+                )
+
+            def pass_all(_shell, args, **_kwargs):
+                return subprocess.CompletedProcess(args, 0, "", "")
+
+            with patch.object(formal, "_run_shell_cmd", side_effect=fail_link):
+                res1 = formal.run_baseline_check(
+                    state_dir=state_dir,
+                    repositories_file=repos_file,
+                    formal_repo_url=str(fm_src),
+                )
+                self.assertFalse(res1["ok"])
+                self.assertIn("mempool", res1["failed_models"])
+
+                # Same breakage immediately repeated should not spam Telegram.
+                res2 = formal.run_baseline_check(
+                    state_dir=state_dir,
+                    repositories_file=repos_file,
+                    formal_repo_url=str(fm_src),
+                )
+                self.assertFalse(res2["ok"])
+
+            with closing(sqlite3.connect(store.path)) as db:
+                notices = [
+                    r[0] for r in db.execute("SELECT text FROM outbox ORDER BY rowid")
+                ]
+            self.assertEqual(len(notices), 1)
+            self.assertIn("Formal baseline drift detected", notices[0])
+            self.assertIn("mempool", notices[0])
+
+            # Recovery sends one healthy notice.
+            with patch.object(formal, "_run_shell_cmd", side_effect=pass_all):
+                res3 = formal.run_baseline_check(
+                    state_dir=state_dir,
+                    repositories_file=repos_file,
+                    formal_repo_url=str(fm_src),
+                )
+                self.assertTrue(res3["ok"])
+
+            with closing(sqlite3.connect(store.path)) as db:
+                notices = [
+                    r[0] for r in db.execute("SELECT text FROM outbox ORDER BY rowid")
+                ]
+            self.assertEqual(len(notices), 2)
+            self.assertIn("Formal baseline healthy", notices[1])
+
 
 if __name__ == "__main__":
     unittest.main()

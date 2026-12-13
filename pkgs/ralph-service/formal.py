@@ -38,9 +38,31 @@ def main():
     daemon_p.add_argument("--no-auto-enqueue", action="store_true")
     daemon_p.add_argument("--inline", action="store_true")
 
+    base_p = sub.add_parser(
+        "baseline-check",
+        help="Check formal-methods link harnesses and DoS manifest against Core master",
+    )
+    base_p.add_argument("--state-dir", type=Path, required=True)
+    base_p.add_argument("--repositories", type=Path, required=True)
+    base_p.add_argument("--repository", default="core")
+    base_p.add_argument("--formal-shell", default=None)
+    base_p.add_argument("--formal-repo-url", default=formal.DEFAULT_FORMAL_REPO)
+    base_p.add_argument("--formal-repo-token-file", type=Path, default=None)
+    base_p.add_argument("--always-notify", action="store_true")
+
     args = parser.parse_args()
     if args.command == "run":
         formal.run_manifest(args.manifest)
+    elif args.command == "baseline-check":
+        formal.run_baseline_check(
+            state_dir=args.state_dir,
+            repositories_file=args.repositories,
+            target_repo_id=args.repository,
+            formal_shell=args.formal_shell,
+            formal_repo_url=args.formal_repo_url,
+            formal_repo_token_file=args.formal_repo_token_file,
+            always_notify=args.always_notify,
+        )
     else:
         formal.run_coordinator(
             state_dir=args.state_dir,
