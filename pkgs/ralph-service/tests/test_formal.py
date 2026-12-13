@@ -11,7 +11,16 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ralph import model
-from ralph_service import commands, config, forgejo, formal, monitor
+from ralph_service import (
+    commands,
+    config,
+    forgejo,
+    formal,
+    monitor,
+    stats,
+    stats_page,
+    status,
+)
 
 
 def _git(repo, *args):
@@ -213,6 +222,15 @@ class FormalVerificationTests(unittest.TestCase):
             self.assertEqual(trace["verdict"], "BUGS FOUND")
             self.assertEqual(len(trace["surviving_findings"]), 1)
             self.assertEqual(queue.get(job_id)["matched_models"], ["mempool"])
+            with closing(sqlite3.connect(state_dir / "usage.sqlite3")) as udb:
+                stages = [
+                    r[0]
+                    for r in udb.execute(
+                        "SELECT stage FROM requests WHERE review_id = ?",
+                        (f"formal:core:36572:{job_id}",),
+                    )
+                ]
+            self.assertIn("formal_pass1", stages)
             bundle = report_dir / "formal" / f"36572-{head_sha[:12]}-{job_id}"
             self.assertTrue((bundle / "report.html").is_file())
             self.assertTrue((bundle / "trace.json").is_file())
@@ -528,6 +546,139 @@ class FormalVerificationTests(unittest.TestCase):
                 ]
             self.assertEqual(len(notices), 2)
             self.assertIn("Formal baseline healthy", notices[1])
+
+    def test_match_models_for_diff_filters_comments_and_unrelated_symbols(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fm = _make_formal_repo(tmp)
+            comment_only = (
+                "diff --git a/src/txmempool.cpp b/src/txmempool.cpp\n"
+                "--- a/src/txmempool.cpp\n"
+                "+++ b/src/txmempool.cpp\n"
+                "@@ -1 +1 @@ void CTxMemPool::Apply()\n"
+                "+// harmless comment\n"
+            )
+            self.assertEqual(formal.match_models_for_diff(fm, comment_only), [])
+
+            unrelated_fn = (
+                "diff --git a/src/txmempool.cpp b/src/txmempool.cpp\n"
+                "--- a/src/txmempool.cpp\n"
+                "+++ b/src/txmempool.cpp\n"
+                "@@ -10 +10 @@ void CTxMemPool::Unrelated()\n"
+                "+int x = 1;\n"
+            )
+            self.assertEqual(formal.match_models_for_diff(fm, unrelated_fn), [])
+
+            scoped_fn = (
+                "diff --git a/src/txmempool.cpp b/src/txmempool.cpp\n"
+                "--- a/src/txmempool.cpp\n"
+                "+++ b/src/txmempool.cpp\n"
+                "@@ -1 +1 @@ void CTxMemPool::Apply()\n"
+                "+return 2;\n"
+            )
+            self.assertEqual(formal.match_models_for_diff(fm, scoped_fn), ["mempool"])
+
+    def test_queue_prioritizes_telegram_and_cleanup_sweeps_orphaned_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            formal_dir = Path(tmp) / "formal"
+            q = formal.FormalQueue(formal_dir / "queue.sqlite3")
+            j_auto = q.enqueue(
+                repo_id="core",
+                number=101,
+                head_sha="a" * 40,
+                base_sha="0" * 40,
+                pr_title="Auto PR",
+                matched_models=["mempool"],
+                source="auto",
+            )
+            j_tg = q.enqueue(
+                repo_id="core",
+                number=102,
+                head_sha="b" * 40,
+                base_sha="0" * 40,
+                pr_title="Manual PR",
+                matched_models=[],
+                source="telegram",
+                force=True,
+            )
+            orphan = formal_dir / "runs" / "formal-99-stale"
+            baseline_run = formal_dir / "runs" / "formal-baseline-keep"
+            orphan.mkdir(parents=True)
+            baseline_run.mkdir(parents=True)
+
+            self.assertEqual(formal.cleanup_orphaned_runs(formal_dir, q), 1)
+            self.assertFalse(orphan.exists())
+            self.assertTrue(baseline_run.exists())
+
+            claimed = q.claim_next()
+            self.assertEqual(claimed["id"], j_tg)
+            # Must not sweep while a job is running.
+            active_run = formal_dir / "runs" / f"formal-{j_tg}-live"
+            active_run.mkdir(parents=True)
+            self.assertEqual(formal.cleanup_orphaned_runs(formal_dir, q), 0)
+            self.assertTrue(active_run.exists())
+            q.complete(j_tg, verdict="CLEAN", report_relpath="102/report.html")
+            self.assertEqual(q.claim_next()["id"], j_auto)
+
+    def test_run_manifest_records_usage_and_stats_status_integration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            formal_dir = state_dir / "formal"
+            q = formal.FormalQueue(formal_dir / "queue.sqlite3")
+            j1 = q.enqueue(
+                repo_id="core",
+                number=36149,
+                head_sha="532ffaa26d05" + "0" * 28,
+                base_sha="1" * 40,
+                pr_title="Fix nSequenceId",
+                matched_models=["chainselect"],
+                source="telegram",
+            )
+            q.claim_next()
+            q.complete(
+                j1,
+                verdict="BUGS FOUND",
+                report_relpath="36149-532ffaa26d05-1/report.html",
+                matched_models=["chainselect"],
+            )
+            q.enqueue(
+                repo_id="core",
+                number=36200,
+                head_sha="2" * 40,
+                base_sha="1" * 40,
+                pr_title="Queued PR",
+                matched_models=["mempool"],
+            )
+            (formal_dir / "baseline-status.json").write_text(
+                json.dumps({"ok": True, "models_checked": 45}), encoding="utf-8"
+            )
+
+            lines = status._formal(state_dir)
+            text = "\n".join(lines)
+            self.assertIn("Formal verification", text)
+            self.assertIn("Queued (1): core#36200", text)
+            self.assertIn("1 bugs found", text)
+            self.assertIn("Baseline: healthy (45 harnesses)", text)
+
+            self.assertEqual(stats._review_repository("formal:core:36149:1"), "core")
+            runs = stats._formal_runs(formal_dir / "queue.sqlite3")
+            self.assertEqual(len(runs), 1)
+            self.assertEqual(runs[0]["models"], ["chainselect"])
+
+            html_page = stats_page._reviews_html(
+                {
+                    "generated_at": "2026-12-13T17:00:00Z",
+                    "reviews": [],
+                    "formal_runs": runs,
+                },
+                "https://git.fish.foo/bitcoin/bitcoin",
+                "https://review.fish.foo/report",
+                number=36149,
+            )
+            self.assertIn("Formal verification (TLA+)", html_page)
+            self.assertIn(
+                "https://review.fish.foo/formal/36149-532ffaa26d05-1/report.html",
+                html_page,
+            )
 
 
 if __name__ == "__main__":

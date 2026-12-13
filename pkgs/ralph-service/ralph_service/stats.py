@@ -78,8 +78,43 @@ def collect_stats(
     return summary
 
 
+def _formal_runs(path):
+    if not path.is_file():
+        return []
+    try:
+        with closing(_connect_readonly(path)) as db:
+            rows = db.execute(
+                "SELECT id, repo_id, number, head_sha, matched_models_json, "
+                "verdict, report_relpath, completed_at "
+                "FROM formal_jobs WHERE status = 'complete' "
+                "AND report_relpath IS NOT NULL ORDER BY id DESC"
+            ).fetchall()
+    except sqlite3.Error:
+        return []
+    runs = []
+    for row in rows:
+        try:
+            models = json.loads(row["matched_models_json"] or "[]")
+        except ValueError:
+            models = []
+        runs.append(
+            {
+                "id": row["id"],
+                "repository_id": row["repo_id"],
+                "number": row["number"],
+                "head": row["head_sha"],
+                "models": models if isinstance(models, list) else [],
+                "verdict": row["verdict"] or "CLEAN",
+                "report_relpath": row["report_relpath"],
+                "completed_at": row["completed_at"],
+            }
+        )
+    return runs
+
+
 def _read_sources(state_dir, report_dir, cache):
     jobs, jobs_missing = _job_summaries(state_dir / "jobs.sqlite3", cache)
+    formal_runs = _formal_runs(state_dir / "formal" / "queue.sqlite3")
     followup_dir = state_dir / "followup"
     followups, followups_missing, malformed_followups = _followup_rows(
         followup_dir / "assessments.sqlite3", cache
@@ -99,6 +134,7 @@ def _read_sources(state_dir, report_dir, cache):
         _refresh_report_links(contribution, report_dir)
     return {
         "jobs": jobs,
+        "formal_runs": formal_runs,
         "followups": followups,
         "requests": requests,
         "followup_requests": followup_requests,
@@ -120,6 +156,11 @@ def _repository_sources(sources, repository_id):
         **sources,
         "jobs": [
             item for item in sources["jobs"] if item["row"]["repo_id"] == repository_id
+        ],
+        "formal_runs": [
+            item
+            for item in sources.get("formal_runs", [])
+            if item["repository_id"] == repository_id
         ],
         "followups": [
             item
@@ -308,6 +349,7 @@ def _summarize(state_dir, report_dir, sources, repositories, *, repository_id=No
         "reviews": sorted(
             review_records, key=lambda item: item["job_id"], reverse=True
         ),
+        "formal_runs": sources.get("formal_runs", []),
     }
 
     def identify(value):
@@ -902,10 +944,15 @@ def _legacy_review_id(row):
 
 
 def _review_repository(review_id):
-    if not isinstance(review_id, str) or not review_id.startswith("pr:"):
+    if not isinstance(review_id, str):
         return None
-    parts = review_id.split(":")
-    return parts[1] if len(parts) == 5 else "core" if len(parts) == 4 else None
+    if review_id.startswith("pr:"):
+        parts = review_id.split(":")
+        return parts[1] if len(parts) == 5 else "core" if len(parts) == 4 else None
+    if review_id.startswith("formal:"):
+        parts = review_id.split(":")
+        return parts[1] if len(parts) == 4 else None
+    return None
 
 
 def _verifier_completed(debug):

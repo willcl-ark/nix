@@ -20,6 +20,43 @@ UNITS = (
     "ralph-followup.timer",
 )
 
+OPTIONAL_UNITS = (
+    "ralph-formal.service",
+    "ralph-formal-baseline.timer",
+)
+
+
+def _format_unit_state(unit, record):
+    active = record.get("ActiveState", "unknown")
+    sub = record.get("SubState", "unknown")
+    outcome = record.get("Result")
+    if record.get("LoadState") != "loaded":
+        state = "unavailable"
+    elif active == "active" and sub == "running":
+        state = "running"
+    elif unit.endswith(".timer") and active == "active" and sub == "waiting":
+        state = "active"
+    elif active == "inactive" and sub == "dead":
+        state = "stopped"
+        if (
+            unit in ("ralph-stats.service", "ralph-followup.service")
+            and outcome == "success"
+        ):
+            state = (
+                "successful"
+                if record.get("ExecMainStartTimestampMonotonic", "0") not in ("", "0")
+                else "not run yet"
+            )
+    else:
+        state = active if active == sub else f"{active}/{sub}"
+    if record.get("LoadState") == "loaded" and outcome not in (None, "", "success"):
+        state = (
+            f"failed: {outcome}"
+            if state in {"failed", "stopped"}
+            else f"{state}, last run failed: {outcome}"
+        )
+    return state
+
 
 def _services():
     try:
@@ -28,6 +65,7 @@ def _services():
                 "systemctl",
                 "show",
                 *UNITS,
+                *OPTIONAL_UNITS,
                 "--property=Id,LoadState,ActiveState,SubState,Result,ExecMainStartTimestampMonotonic",
             ],
             capture_output=True,
@@ -41,39 +79,7 @@ def _services():
     for block in result.stdout.strip().split("\n\n"):
         record = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
         records[record.get("Id")] = record
-    states = []
-    for unit in UNITS:
-        record = records.get(unit, {})
-        active = record.get("ActiveState", "unknown")
-        sub = record.get("SubState", "unknown")
-        outcome = record.get("Result")
-        if record.get("LoadState") != "loaded":
-            state = "unavailable"
-        elif active == "active" and sub == "running":
-            state = "running"
-        elif unit.endswith(".timer") and active == "active" and sub == "waiting":
-            state = "active"
-        elif active == "inactive" and sub == "dead":
-            state = "stopped"
-            if (
-                unit in ("ralph-stats.service", "ralph-followup.service")
-                and outcome == "success"
-            ):
-                state = (
-                    "successful"
-                    if record.get("ExecMainStartTimestampMonotonic", "0")
-                    not in ("", "0")
-                    else "not run yet"
-                )
-        else:
-            state = active if active == sub else f"{active}/{sub}"
-        if record.get("LoadState") == "loaded" and outcome not in (None, "", "success"):
-            state = (
-                f"failed: {outcome}"
-                if state in {"failed", "stopped"}
-                else f"{state}, last run failed: {outcome}"
-            )
-        states.append(state)
+    states = [_format_unit_state(unit, records.get(unit, {})) for unit in UNITS]
     telegram_state, reviewer, stats_run, stats_timer, followup_run, followup_timer = (
         states
     )
@@ -92,6 +98,89 @@ def _services():
         lines.append("Last stats and follow-up runs: successful")
     else:
         lines.extend([f"Stats: {stats_run}", f"Follow-up: {followup_run}"])
+    formal_rec = records.get("ralph-formal.service", {})
+    baseline_rec = records.get("ralph-formal-baseline.timer", {})
+    if formal_rec.get("LoadState") == "loaded":
+        formal_state = _format_unit_state("ralph-formal.service", formal_rec)
+        if baseline_rec.get("LoadState") == "loaded":
+            baseline_state = _format_unit_state(
+                "ralph-formal-baseline.timer", baseline_rec
+            )
+            lines.append(
+                f"Formal verifier: {formal_state} · baseline timer: {baseline_state}"
+            )
+        else:
+            lines.append(f"Formal verifier: {formal_state}")
+    return lines
+
+
+def _formal(state_dir):
+    formal_dir = state_dir / "formal"
+    queue_path = formal_dir / "queue.sqlite3"
+    baseline_path = formal_dir / "baseline-status.json"
+    if not queue_path.is_file() and not baseline_path.is_file():
+        return []
+    lines = ["Formal verification"]
+    if queue_path.is_file():
+        try:
+            with closing(stats._connect_readonly(queue_path)) as db:
+                rows = list(
+                    db.execute(
+                        "SELECT repo_id, number, status, verdict FROM formal_jobs ORDER BY id"
+                    )
+                )
+            running = [
+                f"{row['repo_id']}#{row['number']}"
+                for row in rows
+                if row["status"] == "running"
+            ]
+            pending = [
+                f"{row['repo_id']}#{row['number']}"
+                for row in rows
+                if row["status"] == "pending"
+            ]
+            bugs = sum(
+                1
+                for row in rows
+                if row["status"] == "complete" and row["verdict"] == "BUGS FOUND"
+            )
+            clean = sum(
+                1
+                for row in rows
+                if row["status"] == "complete" and row["verdict"] != "BUGS FOUND"
+            )
+            failed = sum(1 for row in rows if row["status"] == "failed")
+            lines.append(
+                f"Running: {', '.join(running)}" if running else "Running: idle"
+            )
+            if pending:
+                preview = ", ".join(pending[:5])
+                suffix = f" (+{len(pending) - 5} more)" if len(pending) > 5 else ""
+                lines.append(f"Queued ({len(pending)}): {preview}{suffix}")
+            lines.append(f"Runs: {bugs} bugs found · {clean} clean · {failed} failed")
+        except sqlite3.Error:
+            lines.append("Formal queue unavailable")
+    if baseline_path.is_file():
+        try:
+            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            if baseline.get("ok"):
+                lines.append(
+                    f"Baseline: healthy ({baseline.get('models_checked', 0)} harnesses)"
+                )
+            else:
+                broken = sorted((baseline.get("failed_models") or {}).keys())
+                if broken:
+                    lines.append(
+                        f"Baseline: drift ({len(broken)} broken: {', '.join(broken[:5])})"
+                    )
+                elif baseline.get("core_build_error"):
+                    lines.append("Baseline: drift (Core build failed)")
+                elif baseline.get("dos_manifest_error"):
+                    lines.append("Baseline: drift (DoS manifest failed)")
+                else:
+                    lines.append("Baseline: drift")
+        except (OSError, ValueError):
+            pass
     return lines
 
 
@@ -324,6 +413,10 @@ def status_message(state_dir, report_dir, report_base_url, *, now=None):
     lines.extend(_services())
     lines.append("")
     lines.extend(_jobs(state_dir))
+    formal_lines = _formal(state_dir)
+    if formal_lines:
+        lines.append("")
+        lines.extend(formal_lines)
     lines.append("")
     lines.extend(recorded_usage(state_dir, now))
     lines.append("")

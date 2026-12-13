@@ -2036,16 +2036,66 @@ def _stage_html(summary, stage, repository_url, archive_base_url):
     return _page(str(stage.get("stage", "Agent")), summary, body, "../", "Agents")
 
 
+def _formal_base_url(report_base_url):
+    parsed = urlsplit(str(report_base_url or ""))
+    if parsed.scheme and parsed.netloc:
+        return f"{parsed.scheme}://{parsed.netloc}/formal"
+    return "/formal"
+
+
+def _formal_runs_section(runs, report_base_url):
+    if not runs:
+        return ""
+    base = _formal_base_url(report_base_url).rstrip("/")
+    rows = []
+    for run in runs:
+        head = _escape(str(run.get("head") or "")[:12])
+        models = _escape(", ".join(run.get("models") or []))
+        verdict = _escape(str(run.get("verdict") or "CLEAN"))
+        relpath = str(run.get("report_relpath") or "").lstrip("/")
+        link = (
+            f'<a href="{_escape(f"{base}/{relpath}")}">Formal report</a>'
+            if relpath
+            else ""
+        )
+        completed = run.get("completed_at")
+        when = (
+            datetime.fromtimestamp(completed, UTC).strftime("%Y-%m-%d %H:%M UTC")
+            if isinstance(completed, (int, float))
+            else ""
+        )
+        rows.append(
+            f"<tr><td><code>{head}</code></td><td><code>{models}</code></td>"
+            f"<td><strong>{verdict}</strong></td><td>{_escape(when)}</td>"
+            f"<td>{link}</td></tr>"
+        )
+    return (
+        '<section class="formal-runs"><h2>Formal verification (TLA+)</h2>'
+        "<table><thead><tr><th>Commit</th><th>Models</th><th>Verdict</th>"
+        "<th>Completed</th><th>Report</th></tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table></section>"
+    )
+
+
 def _reviews_html(summary, repository_url, report_base_url, *, number=None):
     title = "Reviews" if number is None else f"Reviews for PR #{number}"
     description = (
         "Search saved reviews by PR, commit or outcome. " if number is None else ""
     )
+    formal_section = ""
+    if number is not None:
+        pr_formal = [
+            item
+            for item in _list(summary.get("formal_runs"))
+            if isinstance(item, dict) and item.get("number") == number
+        ]
+        formal_section = _formal_runs_section(pr_formal, report_base_url)
     body = (
         f'<h1>{title}</h1><p class="subtitle">{description}Severity is estimated by Ralph.</p>'
         + '<section class="reviews-list">'
         + _reviews_table(_sorted_reviews(summary), repository_url, report_base_url)
         + "</section>"
+        + formal_section
     )
     return _page(title, summary, body, "../", "Reviews")
 
@@ -2871,6 +2921,7 @@ def _export(summary):
             "repositories",
             "reviews",
             "recent_reviews",
+            "formal_runs",
             "token_months",
             "token_changes",
         }
