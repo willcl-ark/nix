@@ -451,38 +451,71 @@ def prepare_bitcoin_slot(slot_dir, source_repo, head_sha, base_sha):
     )
 
 
-def build_pass1_prompt(number, pr_title, base_sha, head_sha, matched_models, diff_text):
+def build_pass1_prompt(
+    number,
+    pr_title,
+    base_sha,
+    head_sha,
+    matched_models,
+    diff_text,
+    *,
+    timeout_seconds=PASS1_TIMEOUT_SECONDS,
+):
     models_note = (
         ", ".join(matched_models)
         if matched_models
         else "(none matched automatically; inspect models/*/scope to select relevant models)"
     )
+    timeout_minutes = max(1, int(timeout_seconds) // 60)
     return f"""You are formally verifying Bitcoin Core PR #{number} ({pr_title}) using the
 bitcoin-core-formal-methods repository (your current working directory) against
 the checked-out PR branch in $BITCOIN_CORE (`{base_sha[:12]}..{head_sha[:12]}`).
 
 ## Environment & Scope
-- `BITCOIN_CORE`, `BITCOIN_BUILD`, and `SCHED_BUILD` are already set and the
-  Nix toolchain (`clang`, `cmake`, `ninja`, `ccache`, `jdk21_headless`, `just`,
-  `TLA2TOOLS`) is on PATH. Do NOT run `nix develop`.
-- Lean 4 is out of scope for this run; focus strictly on TLA+ (`tlac`), C++
-  differential links (`link`), `bfs-link`, `fuzz-tlac`, and `dos-*`.
+- `BITCOIN_CORE`, `BITCOIN_BUILD`, `SCHED_BUILD`, `NIX_ENFORCE_PURITY=0`, and a
+  non-`/tmp` `TMPDIR` are already set, `/bin/bash` is available, and the Nix
+  toolchain (`clang`, `cmake`, `ninja`, `ccache`, `jdk21_headless`, `just`,
+  `which`, `TLA2TOOLS`) is on PATH. Do NOT run `nix develop`.
+- Lean 4 is out of scope for this run; focus strictly on TLA+ (`tlac`) and C++
+  differential links (`link`).
 - Resource caps are active (`TLAC_THREADS=4`, `TLAC_BFS_JOBS=4`,
-  `TLAC_DISK_MEM=4`, `CMAKE_BUILD_PARALLEL_LEVEL=6`). Respect them.
+  `TLAC_DISK_MEM=4`, `TLAC_BFS_MAX_STATES=50000`, `CMAKE_BUILD_PARALLEL_LEVEL=6`).
+  Respect them and do not raise `TLAC_BFS_MAX_STATES`.
 - Scope-matched models from changed files: {models_note}.
 
+## Time Budget & Targeted Verification (IMPORTANT)
+- Aim to finish Pass 1 and emit your final JSON response within **10-15
+  minutes** (hard timeout is {timeout_minutes} minutes; never let the timeout
+  cut off your report).
+- Do **NOT** exhaustively run every scope-matched model or every heavy round.
+  Narrow the list down to the **1-2 models** whose invariants and modeled
+  functions are directly affected by the PR diff.
+- Prefer **targeted** `tlac` and `link` runs over `just check-all`:
+  - Inspect `models/<name>/cfgs.py` and `models/<name>/link/configs` and run
+    only the configs/rounds that exercise the PR's changed code paths first.
+  - Skip heavy unrelated rounds (e.g., large multi-node crash/variation rounds
+    unrelated to the changed mechanism) unless a targeted failure points there.
+  - Only run `bfs-link` or `fuzz-tlac` if a directly affected model has them,
+    and ALWAYS cap each invocation with `timeout 120` (keeping
+    `TLAC_BFS_MAX_STATES=50000`).
+  - Only run `just dos-manifest` / `just dos-calc` / `just dos-bounds` when the
+    PR modifies P2P/mempool/DoS bounds or resource limits.
+- Once you have updated the directly affected model(s), run the targeted checks,
+  and confirmed/reproduced any candidate bugs (keep repro iteration brief), stop
+  exploring and emit your structured JSON output.
+
 ## Workflow
-1. Inspect the PR diff below and read `models/<name>/scope` for candidate models
-   (confirm whether additional models are affected).
-2. Update the relevant TLA+ specs (`specs/*.tla`, `cfgs.py`, `.cfg`) and C++
-   `link/` harnesses in this worktree to faithfully reflect the PR's new behavior.
-   Do NOT weaken existing invariants to hide a violation.
-3. Run `just spec-lint --strict <model>` on every modified model.
-4. Build Bitcoin Core with `just core` (and `just core-ipc` if IPC/mining is
-   touched).
-5. Run `just check-all <model>`, `FRESH=1 just link <model>`, and where
-   applicable `just bfs-link <model>` / `just fuzz-tlac <model> 60` and
-   `just dos-manifest` / `just dos-calc` / `just dos-bounds`.
+1. Inspect the PR diff below and read `models/<name>/scope` to pick the 1-2
+   models directly affected by the PR's changed functions and invariants.
+2. Build Bitcoin Core with `just core` (and `just core-ipc` only if IPC/mining
+   is touched).
+3. Update the directly affected TLA+ spec(s) (`specs/*.tla`, `cfgs.py`, `.cfg`)
+   and C++ `link/` harnesses in this worktree to faithfully reflect the PR's
+   new behavior. Do NOT weaken existing invariants to hide a violation.
+4. Run `just spec-lint --strict <model>` on every modified model.
+5. Run targeted `just tlac` and `FRESH=1 just link` configs covering the
+   changed behavior (plus `timeout 120` bounded `bfs-link`/`fuzz-tlac` or
+   `dos-*` only when directly relevant to the PR).
 6. Report every real candidate bug with exact C++ `path` and 1-based `line`,
    provenance (`MODEL-FOUND` vs `CODE-READING`), concrete counterexample/trigger,
    impact, and minimal fix. A separate hostile audit pass will challenge every
@@ -593,6 +626,8 @@ def run_pass1_agy(
             f"{int(timeout)}s",
         ]
 
+        work_tmp_dir = Path(tlac_disk_dir).parent / "tmp"
+        work_tmp_dir.mkdir(parents=True, exist_ok=True)
         env = {
             **os.environ,
             "BITCOIN_CORE": str(bitcoin_slot),
@@ -600,8 +635,12 @@ def run_pass1_agy(
             "SCHED_BUILD": str(Path(bitcoin_slot) / "build-ipc"),
             "CCACHE_DIR": str(ccache_dir),
             "CCACHE_MAXSIZE": "25G",
+            "NIX_ENFORCE_PURITY": "0",
+            "TMPDIR": str(work_tmp_dir),
             "TLAC_THREADS": "4",
             "TLAC_BFS_JOBS": "4",
+            "TLAC_BFS_MAX_STATES": "50000",
+            "TLAC_BFS_MAX_MISMATCHES": "1",
             "TLAC_DISK_MEM": "4",
             "TLAC_DISK": str(tlac_disk_dir),
             "CMAKE_BUILD_PARALLEL_LEVEL": "6",
@@ -989,8 +1028,15 @@ def run_manifest(manifest_path):
             ]
             matched_models = match_models(fm_worktree, changed)
 
+        pass1_timeout = int(manifest.get("pass1_timeout", PASS1_TIMEOUT_SECONDS))
         pass1_prompt = build_pass1_prompt(
-            number, pr_title, base_sha, head_sha, matched_models, diff_text
+            number,
+            pr_title,
+            base_sha,
+            head_sha,
+            matched_models,
+            diff_text,
+            timeout_seconds=pass1_timeout,
         )
         pass1 = run_pass1_agy(
             agy_executable=manifest["agy_executable"],
@@ -1001,7 +1047,7 @@ def run_manifest(manifest_path):
             tlac_disk_dir=tlac_disk_dir,
             prompt=pass1_prompt,
             model_name=manifest.get("pass1_model", DEFAULT_PASS1_MODEL),
-            timeout=int(manifest.get("pass1_timeout", PASS1_TIMEOUT_SECONDS)),
+            timeout=pass1_timeout,
         )
         model_patch = _capture_model_patch(fm_worktree)
 
