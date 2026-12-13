@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote, urljoin
 
-from . import commands, config, db as db_util, post_mortem, report, telegram
+from . import commands, config, db as db_util, post_mortem, telegram
 
 LOGGER = logging.getLogger(__name__)
 LOGIN_MESSAGES = {
@@ -29,32 +29,6 @@ QUOTA_MIN_ELAPSED = timedelta(days=1)
 
 def _readonly(path):
     return db_util.connect_ro(path, row_factory=None)
-
-
-def migrate_notification_repositories(path, legacy_repo_id="core"):
-    """Preserve existing commands as high reviews during the stopped migration."""
-    path = Path(path)
-    if not path.exists():
-        return False
-    with closing(sqlite3.connect(path)) as db, db:
-        columns = {row[1] for row in db.execute("PRAGMA table_info(review_requests)")}
-        if {"repo_id", "profile"} <= columns:
-            return False
-        db.execute("BEGIN IMMEDIATE")
-        db.execute("ALTER TABLE review_requests RENAME TO legacy_review_requests")
-        db.execute(
-            "CREATE TABLE review_requests (id INTEGER PRIMARY KEY, repo_id TEXT NOT NULL, "
-            "number INTEGER NOT NULL, profile TEXT NOT NULL CHECK(profile IN ('default', 'high')), "
-            "processed INTEGER NOT NULL DEFAULT 0)"
-        )
-        repository = "repo_id" if "repo_id" in columns else "?"
-        profile = "profile" if "profile" in columns else "'high'"
-        db.execute(
-            f"INSERT INTO review_requests SELECT id, {repository}, number, {profile}, processed FROM legacy_review_requests",
-            () if "repo_id" in columns else (legacy_repo_id,),
-        )
-        db.execute("DROP TABLE legacy_review_requests")
-    return True
 
 
 class NotificationStore:
@@ -161,30 +135,6 @@ class NotificationStore:
                         )
                     else:
                         result = json.loads(row[0])
-                        if not result.get("run", {}).get("report_url"):
-                            try:
-                                filename = report.save_report(
-                                    report_dir,
-                                    number,
-                                    result,
-                                    f"{number}-{head}-{job_id}-{generation}",
-                                    repository_id=repo_id,
-                                    repository=repository["repository"],
-                                    repository_url=repository_url,
-                                    github_repository=repository.get(
-                                        "github_repository"
-                                    ),
-                                    report_base_url=report_base_url,
-                                    archive_base_url=archive_base_url,
-                                )
-                            except (OSError, ValueError, TypeError):
-                                LOGGER.warning(
-                                    "Telegram review report unavailable; will retry"
-                                )
-                                continue
-                            result.setdefault("run", {})["report_url"] = (
-                                report_base_url.rstrip("/") + "/" + filename
-                            )
                         db.execute(
                             "INSERT OR IGNORE INTO outbox (key, text) VALUES (?, ?)",
                             (

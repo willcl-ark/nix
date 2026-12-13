@@ -139,23 +139,6 @@ On GitHub, Ralph deletes a byte-identical copy of
 its own comment, keeping the oldest. Other duplicate bot markers require operator
 investigation.
 
-Stop the coordinator, independent jobs, Telegram monitor, stats and follow-up
-timers, and any other state writers before repository schema migration. Back up
-the full state and public report directories and verify the backup. Explicitly
-assign existing state to `core`:
-
-```sh
-ralph-service --state-dir /path/to/state --repositories /path/to/repositories.json \
-  --migrate-state --legacy-repository core
-```
-
-Migration preserves job IDs, saved reviews, exact publication intent and existing
-uncertain delivery holds. Startup refuses unmigrated state. Do not run an older
-binary against the upgraded database. Restoring a backup also loses work accepted
-since that snapshot and cannot undo remote writes; reconcile intervening work
-before restarting. Check record counts and historical report access before
-resuming services. Never clear an uncertain delivery hold as part of migration.
-
 Listing holds is read-only, covers all repositories and works while the
 coordinator runs. Stop the coordinator before releasing a hold: release acquires
 its state-directory lock and requires an explicit repository ID. Neither command

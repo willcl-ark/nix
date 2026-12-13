@@ -126,20 +126,6 @@ class ReviewProfile:
             },
         )
 
-    def with_models(self, models):
-        stages = {
-            name: replace(
-                settings,
-                model=models[
-                    "archaeologist"
-                    if name in {"alternatives", "alternatives_agy", "feedback"}
-                    else name
-                ],
-            )
-            for name, settings in self.stages.items()
-        }
-        return replace(self, stages=stages)
-
     def with_stages(self, overrides):
         if not isinstance(overrides, dict):
             raise ValueError("stages must be an object of stage settings")

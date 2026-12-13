@@ -5,7 +5,6 @@ import json
 import logging
 import os
 import re
-import sqlite3
 import time
 import uuid
 
@@ -149,10 +148,7 @@ class JobStore:
             delivery.initialize(db)
             columns = {row[1] for row in db.execute("PRAGMA table_info(jobs)")}
             if "engine_identity" not in columns:
-                raise RuntimeError(
-                    "job database needs explicit engine migration; "
-                    "run ralph-service --state-dir DIR --migrate-state"
-                )
+                raise RuntimeError("unsupported legacy job database schema")
             for column, definition in (
                 ("created_at", "INTEGER"),
                 ("completed_at", "INTEGER"),
@@ -166,37 +162,6 @@ class JobStore:
                     ON jobs(repo_id, number) WHERE status = 'pending'
             """)
             stats_changes.install(db, "jobs", "id")
-            # Migrate unfinished reviews before loading their saved configuration.
-            for row in db.execute(
-                "SELECT id, engine_identity FROM jobs WHERE review_result IS NULL AND status IN ('pending', 'retry') AND NOT EXISTS (SELECT 1 FROM execution_attempts WHERE job_id = jobs.id)"
-            ).fetchall():
-                if row["engine_identity"] is None:
-                    continue
-                identity = json.loads(row["engine_identity"])
-                if identity is None:
-                    continue
-                if identity["name"] != "current" or identity["config"] is None:
-                    continue
-                from ralph import engine, profiles
-
-                configured = identity["config"]
-                profile = configured.get("profile")
-                if profile is None and "models" in configured.get("prompts", {}):
-                    models = configured["prompts"].pop("models")
-                    profile = profiles.get_profile("default").with_models(models)
-                    configured["profile"] = profile.to_dict()
-                elif (
-                    isinstance(profile, dict)
-                    and "adversarial_deepseek" in profile["stages"]
-                ):
-                    del profile["stages"]["adversarial_deepseek"]
-                else:
-                    continue
-                migrated = engine.load("current", configured).identity
-                db.execute(
-                    "UPDATE jobs SET engine_identity = ? WHERE id = ?",
-                    (json.dumps(migrated, sort_keys=True), row["id"]),
-                )
             db.execute(
                 "CREATE TABLE IF NOT EXISTS review_requests (repo_id TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(repo_id, id))"
             )
@@ -849,160 +814,3 @@ class JobStore:
             error_type=type(error).__name__,
         )
         return status
-
-
-def _pre_engine_exports(debug):
-    """Recover exports from saved results written before the engine interface."""
-    from ralph.trace import published_concept_concern
-
-    decisions = debug.get("decisions", [])
-    attribution = {
-        item.get("finding_id"): item for item in debug.get("finding_attribution", [])
-    }
-    findings = []
-    index = 0
-    for decision in decisions:
-        if decision.get("disposition") != "publish":
-            continue
-        finding = decision.get("finding")
-        if not isinstance(finding, dict):
-            continue
-        index += 1
-        finding_id = f"finding:{index}"
-        item = attribution.get(finding_id, {})
-        findings.append(
-            {
-                "id": finding_id,
-                **{
-                    key: finding.get(key)
-                    for key in (
-                        "kind",
-                        "severity",
-                        "security",
-                        "path",
-                        "line",
-                        "side",
-                        "source_evidence",
-                    )
-                },
-                "title": finding.get("title"),
-                "body": finding.get("body"),
-                "presented_title": item.get("title"),
-                "presented_body": item.get("presented_body"),
-                **{
-                    key: item.get(key)
-                    for key in (
-                        "raised_by",
-                        "raised_by_models",
-                        "verified_by",
-                        "verified_by_model",
-                        "judged_by",
-                        "judged_by_model",
-                        "edited_by",
-                        "edited_by_model",
-                    )
-                },
-            }
-        )
-    verified_objection = published_concept_concern(debug)
-    return {
-        "findings": findings,
-        "actionable": [
-            *[item["id"] for item in findings],
-            *(["concept_objection"] if verified_objection else []),
-        ],
-    }
-
-
-def migrate_state(path):
-    """Back up and convert pre-engine saved results once, before service startup."""
-    path = str(path)
-    backup_path = f"{path}.pre-engine.bak"
-    with sqlite3.connect(path, timeout=30) as source:
-        columns = {row[1] for row in source.execute("PRAGMA table_info(jobs)")}
-        if "engine_identity" in columns:
-            return False
-        if not columns:
-            raise ValueError("job database does not contain a jobs table")
-        if os.path.exists(backup_path):
-            raise FileExistsError(f"Migration backup already exists: {backup_path}")
-        fd = os.open(backup_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        os.close(fd)
-        try:
-            with sqlite3.connect(backup_path) as backup:
-                source.backup(backup)
-        except BaseException:
-            os.unlink(backup_path)
-            raise
-
-    from ralph.trace import review_metrics
-
-    db = sqlite3.connect(path, timeout=30, isolation_level=None)
-    try:
-        db.execute("BEGIN IMMEDIATE")
-        db.execute("ALTER TABLE jobs ADD COLUMN engine_identity TEXT")
-        rows = db.execute(
-            "SELECT id, number, generation, status, attempts, review_result FROM jobs"
-        ).fetchall()
-        for job_id, number, generation, status, attempts, raw_result in rows:
-            identity = (
-                {
-                    "name": "current",
-                    "code_sha256": None,
-                    "config_sha256": None,
-                    "config": None,
-                }
-                if raw_result is not None
-                else {
-                    "name": "unknown",
-                    "code_sha256": None,
-                    "config_sha256": None,
-                    "config": None,
-                }
-                if status in {"running", "retry"} or attempts
-                else None
-            )
-            result = None
-            if raw_result is not None:
-                old = json.loads(raw_result)
-                debug = old.get("debug", {})
-                result = {
-                    "schema_version": 1,
-                    "engine": identity,
-                    "base_sha": old["base_sha"],
-                    "head_sha": old["head_sha"],
-                    "merge_base": None,
-                    "content": old["content"],
-                    "output": {
-                        "schema_version": 1,
-                        "data": {"schema_version": 1, **debug},
-                        "exports": _pre_engine_exports(debug),
-                    },
-                    "run": {
-                        "review_id": f"pr:{number}:{job_id}:{generation}",
-                        "status": "completed",
-                        "skipped": bool(debug.get("skip")),
-                        "metrics": review_metrics(debug),
-                        "usage": debug.get("usage"),
-                        "attempt": debug,
-                    },
-                }
-            db.execute(
-                """
-                UPDATE jobs SET engine_identity = ?, review_result = ? WHERE id = ?
-                """,
-                (
-                    json.dumps(identity, sort_keys=True)
-                    if identity is not None
-                    else None,
-                    json.dumps(result) if result is not None else None,
-                    job_id,
-                ),
-            )
-        db.commit()
-    except BaseException:
-        db.rollback()
-        raise
-    finally:
-        db.close()
-    return True

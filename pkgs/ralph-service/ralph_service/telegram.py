@@ -76,10 +76,9 @@ def review_message(repository_url, number, result, *, repository_id):
         marker = ""
     title = " ".join(run.get("pr_title", f"Pull request #{number}").split())
     heading = f"{marker}{repository_id}#{number}: {title}"
-    links = (
-        f"\n{pull_request_url(repository_url, number)}"
-        f"\nReview report: {run['report_url']}"
-    )
+    links = f"\n{pull_request_url(repository_url, number)}"
+    if run.get("report_url"):
+        links += f"\nReview report: {run['report_url']}"
     counts = Counter(
         finding.get("severity")
         for finding in report_findings(

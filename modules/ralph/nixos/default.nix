@@ -215,7 +215,7 @@ in
             commentMarker = lib.mkOption {
               type = lib.types.nullOr lib.types.str;
               default = null;
-              defaultText = lib.literalExpression "\"<!-- ralph:\${config.services.ralph.repository} -->\"";
+              defaultText = lib.literalExpression "\"<!-- ralph:\${repo.repository} -->\"";
               description = "Hidden marker used to find and update ralph's existing comment.";
             };
 
@@ -795,9 +795,9 @@ in
         ProtectHome = true;
         ReadWritePaths = [
           cfg.stateDir
-          cfg.reportDir
         ];
         ReadOnlyPaths = [
+          cfg.reportDir
           "-${cfg.stateDir}/jobs.sqlite3"
           "-${cfg.stateDir}/usage.sqlite3"
           "-${cfg.stateDir}/followup"

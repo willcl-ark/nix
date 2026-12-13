@@ -136,11 +136,6 @@ class CoordinatorTests(unittest.TestCase):
         path.write_text(json.dumps({"gui": {**entry, "github_publication": True}}))
         with self.assertRaisesRegex(ValueError, "github_publication must be"):
             config.load_repositories(path)
-        path.write_text(
-            json.dumps({"gui": {**entry, "github_post_major_findings": True}})
-        )
-        with self.assertRaisesRegex(ValueError, "replace github_post_major_findings"):
-            config.load_repositories(path)
 
     def test_webhooks_authenticate_selected_repository_and_isolate_equal_numbers(self):
         server = ThreadingHTTPServer(

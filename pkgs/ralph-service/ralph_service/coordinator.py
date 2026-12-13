@@ -109,39 +109,6 @@ def _secret(entry, key, *, optional=False):
     return value
 
 
-def _write_manifest(path, legacy_repo_id, status):
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(
-        json.dumps({"legacy_repository": legacy_repo_id, "status": status}) + "\n"
-    )
-    temporary.replace(path)
-
-
-def migrate(state_dir, legacy_repo_id, entries):
-    from .repository_migration import migrate_repositories
-
-    if legacy_repo_id not in entries:
-        raise ValueError("legacy repository must be present in the registry")
-    manifest = state_dir / "repository-migration.json"
-    if manifest.exists():
-        previous = json.loads(manifest.read_text())
-        if previous["legacy_repository"] != legacy_repo_id:
-            raise ValueError("migration repository does not match the saved manifest")
-    else:
-        _write_manifest(manifest, legacy_repo_id, "started")
-    jobs_path = state_dir / "jobs.sqlite3"
-    if jobs_path.exists():
-        migrate_repositories(jobs_path, legacy_repo_id=legacy_repo_id)
-    notification_path = state_dir / "telegram.sqlite3"
-    if notification_path.exists():
-        monitor.migrate_notification_repositories(
-            notification_path, legacy_repo_id=legacy_repo_id
-        )
-    jobs = JobStore(jobs_path)
-    bind_repositories(jobs, entries)
-    _write_manifest(manifest, legacy_repo_id, "complete")
-
-
 def load_contexts(
     entries, root, report_dir=None, report_base_url=None, archive_base_url=None
 ):
@@ -196,8 +163,6 @@ def main(resources):
     parser.add_argument("--report-base-url")
     parser.add_argument("--archive-base-url")
     parser.add_argument("--openai-key-file", type=Path)
-    parser.add_argument("--migrate-state", action="store_true")
-    parser.add_argument("--legacy-repository")
     parser.add_argument("--list-held-deliveries", action="store_true")
     parser.add_argument("--list-job-units", action="store_true")
     parser.add_argument("--cancel-job", type=int)
@@ -260,12 +225,6 @@ def main(resources):
             return 0
         resources.enter_context(service.coordinator_lock(args.state_dir))
         args.state_dir.chmod(0o700)
-        if args.migrate_state:
-            if not args.legacy_repository:
-                raise ValueError("--migrate-state requires --legacy-repository")
-            migrate(args.state_dir, args.legacy_repository, entries)
-            print("repository migration complete")
-            return 0
         if args.workers < 1:
             raise ValueError("workers must be positive")
         jobs = JobStore(

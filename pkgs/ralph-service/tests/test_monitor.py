@@ -159,7 +159,7 @@ class MonitorTests(unittest.TestCase):
         )
         self.assertEqual(self.messages(), {"review:1:1": "Review post"})
 
-    def test_missing_report_uses_configured_public_views(self):
+    def test_missing_report_url_notifies_without_writing_reports(self):
         self.observe()
         self.job(
             1,
@@ -172,15 +172,10 @@ class MonitorTests(unittest.TestCase):
         )
         self.observe()
         self.observe()
-        name = "gui/101-abc-1-1.html"
         public = self.root / "reports"
-        archive = (public / name).read_text()
-        review = (public / "reports" / name).read_text()
-        self.assertIn("https://reports.example/reviews/" + name, archive)
-        self.assertIn("https://archives.example/runs/" + name, review)
-        self.assertIn(
-            "https://reports.example/reviews/" + name, self.messages()["review:1:1"]
-        )
+        self.assertFalse((public / "gui/101-abc-1-1.html").exists())
+        self.assertIn("gui#101: Example PR", self.messages()["review:1:1"])
+        self.assertNotIn("Review report:", self.messages()["review:1:1"])
         self.assertEqual(len(self.messages()), 1)
 
     def test_same_number_notifications_use_their_repository(self):
@@ -198,56 +193,6 @@ class MonitorTests(unittest.TestCase):
         self.assertIn("https://forge.example/repo/pulls/42", messages["review:1:1"])
         self.assertIn("gui#42", messages["review:2:1"])
         self.assertIn("https://forge.example/gui/pulls/42", messages["review:2:1"])
-
-    def test_legacy_requests_require_explicit_migration_and_keep_offsets(self):
-        path = self.root / "legacy.sqlite3"
-        with closing(sqlite3.connect(path)) as db, db:
-            db.execute(
-                "CREATE TABLE review_requests (id INTEGER PRIMARY KEY, number INTEGER NOT NULL, processed INTEGER NOT NULL DEFAULT 0)"
-            )
-            db.execute("INSERT INTO review_requests VALUES (7, 42, 0)")
-            db.execute(
-                "CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
-            )
-            db.execute("INSERT INTO metadata VALUES ('update_offset', '8')")
-        with self.assertRaisesRegex(RuntimeError, "repository migration"):
-            monitor.NotificationStore(path)
-        self.assertTrue(monitor.migrate_notification_repositories(path))
-        self.assertFalse(monitor.migrate_notification_repositories(path))
-        store = monitor.NotificationStore(path)
-        with closing(store._connect()) as db:
-            self.assertEqual(
-                db.execute(
-                    "SELECT id, repo_id, number, profile, processed FROM review_requests"
-                ).fetchall(),
-                [(7, "core", 42, "high", 0)],
-            )
-            self.assertEqual(
-                db.execute(
-                    "SELECT value FROM metadata WHERE key = 'update_offset'"
-                ).fetchone(),
-                ("8",),
-            )
-
-    def test_repository_schema_commands_migrate_as_high_without_losing_state(self):
-        path = self.root / "repository-commands.sqlite3"
-        with closing(sqlite3.connect(path)) as db, db:
-            db.execute(
-                "CREATE TABLE review_requests (id INTEGER PRIMARY KEY, repo_id TEXT NOT NULL, number INTEGER NOT NULL, processed INTEGER NOT NULL DEFAULT 0)"
-            )
-            db.executemany(
-                "INSERT INTO review_requests VALUES (?, ?, 42, ?)",
-                [(1, "core", 1), (2, "gui", 0)],
-            )
-        self.assertTrue(monitor.migrate_notification_repositories(path))
-        self.assertFalse(monitor.migrate_notification_repositories(path))
-        with closing(sqlite3.connect(path)) as db:
-            self.assertEqual(
-                db.execute(
-                    "SELECT id, repo_id, profile, processed FROM review_requests ORDER BY id"
-                ).fetchall(),
-                [(1, "core", "high", 1), (2, "gui", "high", 0)],
-            )
 
     def test_outbox_is_idempotent_and_retries_with_rate_limit(self):
         with closing(sqlite3.connect(self.store.path)) as db, db:

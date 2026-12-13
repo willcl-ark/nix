@@ -174,10 +174,6 @@ def load_repositories(path):
             raise ValueError(f"invalid repository ID: {repo_id}")
         if not isinstance(raw, dict):
             raise ValueError(f"invalid repository configuration: {repo_id}")
-        if "github_post_major_findings" in raw:
-            raise ValueError(
-                "replace github_post_major_findings with github_publication"
-            )
         if raw.get("github_publication", "off") not in ("off", "major-only", "full"):
             raise ValueError("github_publication must be off, major-only or full")
         if raw.get("provider", "forgejo") not in ("forgejo", "github"):

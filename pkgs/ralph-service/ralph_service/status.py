@@ -23,6 +23,7 @@ UNITS = (
 OPTIONAL_UNITS = (
     "ralph-formal.service",
     "ralph-formal-baseline.timer",
+    "ralph-post-mortem.timer",
 )
 
 
@@ -111,6 +112,12 @@ def _services():
             )
         else:
             lines.append(f"Formal verifier: {formal_state}")
+    post_mortem_rec = records.get("ralph-post-mortem.timer", {})
+    if post_mortem_rec.get("LoadState") == "loaded":
+        post_mortem_state = _format_unit_state(
+            "ralph-post-mortem.timer", post_mortem_rec
+        )
+        lines.append(f"Post-mortem timer: {post_mortem_state}")
     return lines
 
 
