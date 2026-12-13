@@ -29,7 +29,7 @@ def _command(post, configured_chat_id, bot):
     command, separator, username = parts[0].partition("@")
     if separator and username.casefold() != bot.get("username", "").casefold():
         return None
-    if command in {"/high", "/review"}:
+    if command in {"/high", "/review", "/formal"}:
         return (command, parts[1] if len(parts) > 1 else "")
     if command in LESSON_COMMANDS:
         return (command, parts[1] if len(parts) > 1 else "")
@@ -143,6 +143,19 @@ def poll_commands(
             if command:
                 if isinstance(command, tuple) and command[0] in LESSON_COMMANDS:
                     text = _lesson_reply(*command, state_dir)
+                elif isinstance(command, tuple) and command[0] == "/formal":
+                    target = _review_target(command[1], repositories)
+                    if target is not None:
+                        repo_id, number = target
+                        db.execute(
+                            "INSERT OR IGNORE INTO formal_requests (id, repo_id, number) VALUES (?, ?, ?)",
+                            (update["update_id"], repo_id, number),
+                        )
+                        text = (
+                            f"Queued TLA+ formal verification for {repo_id}#{number}."
+                        )
+                    else:
+                        text = "Usage: /formal <repository> <PR number> (for example core 36572 or bitcoin36572)"
                 elif isinstance(command, tuple):
                     target = _review_target(command[1], repositories)
                     if target is not None:
@@ -168,6 +181,7 @@ def poll_commands(
                         "/status - Service health, review results and usage\n"
                         "/review <repository> <PR number> - Request a fresh normal review\n"
                         "/high <repository> <PR number> - Request a fresh high review\n"
+                        "/formal <repository> <PR number> - Queue TLA+ formal verification\n"
                         "Compact forms also work: /review gui1049 or bitcoin36688\n"
                         "/lessons - Show lessons awaiting a decision\n"
                         "/approve <lesson> - Queue a lesson for a tested prompt change\n"

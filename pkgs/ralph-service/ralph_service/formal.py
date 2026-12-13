@@ -1,0 +1,1359 @@
+"""Async TLA+ formal verification pipeline using bitcoin-core-formal-methods."""
+
+import html
+import json
+import logging
+import os
+import select
+import shutil
+import signal
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+from urllib.parse import quote
+
+from ralph import agy, model, protocol, repository
+
+from . import config
+
+LOGGER = logging.getLogger(__name__)
+
+DEFAULT_FORMAL_REPO = "https://github.com/sedited/bitcoin-core-formal-methods.git"
+DEFAULT_PASS1_MODEL = "gemini-4-neon-high"
+DEFAULT_PASS2_MODEL = "claude-opus-5-5"
+PASS1_TIMEOUT_SECONDS = 2400
+PASS2_TIMEOUT_SECONDS = 900
+MAX_PATCH_BYTES = 1024 * 1024
+_POLL_SECONDS = 0.25
+
+_FORMAL_AGY_SETTINGS = {
+    "agentMode": "",
+    "allowNonWorkspaceAccess": False,
+    "toolPermission": "request-review",
+    "permissions": {
+        "allow": [
+            "write_file(*)",
+            "command(just)",
+            "command(cmake)",
+            "command(ninja)",
+            "command(clang)",
+            "command(clang++)",
+            "command(ccache)",
+            "command(bash)",
+            "command(sh)",
+            "command(python3)",
+            "command(java)",
+            "command(rg)",
+            "command(grep)",
+            "command(find)",
+            "command(ls)",
+            "command(head)",
+            "command(tail)",
+            "command(wc)",
+            "command(cat)",
+            "command(sort)",
+            "command(uniq)",
+            "command(diff)",
+            "command(git)",
+            "command(awk)",
+            "command(sed)",
+            "command(mkdir)",
+            "command(rm)",
+            "command(cp)",
+            "command(mv)",
+            "command(env)",
+            "command(timeout)",
+            "command(chmod)",
+            "command(touch)",
+            "command(tee)",
+            "command(xargs)",
+        ],
+        "deny": [
+            "mcp(*)",
+        ],
+    },
+}
+
+PASS1_CANDIDATE_SCHEMA = protocol.object_schema(
+    {
+        "id": protocol.STRING,
+        "title": protocol.STRING,
+        "severity": {"type": "string", "enum": ["must_fix", "should_fix", "minor"]},
+        "provenance": {"type": "string", "enum": ["MODEL-FOUND", "CODE-READING"]},
+        "path": protocol.STRING,
+        "line": {"type": "integer"},
+        "model": protocol.STRING,
+        "trigger": protocol.STRING,
+        "impact": protocol.STRING,
+        "fix": protocol.STRING,
+    }
+)
+
+PASS1_VERIFICATION_SCHEMA = protocol.object_schema(
+    {
+        "model": protocol.STRING,
+        "check_all": protocol.STRING,
+        "link": protocol.STRING,
+        "bfs_link": protocol.STRING,
+        "fuzz_tlac": protocol.STRING,
+        "dos": protocol.STRING,
+        "notes": protocol.STRING,
+    }
+)
+
+PASS1_SCHEMA = protocol.object_schema(
+    {
+        "models_updated": protocol.STRINGS,
+        "verification_summary": {
+            "type": "array",
+            "items": PASS1_VERIFICATION_SCHEMA,
+        },
+        "candidates": {
+            "type": "array",
+            "items": PASS1_CANDIDATE_SCHEMA,
+        },
+        "notes": protocol.STRING,
+    }
+)
+
+PASS2_DECISION_SCHEMA = protocol.object_schema(
+    {
+        "candidate_id": protocol.STRING,
+        "disposition": {"type": "string", "enum": ["must_fix", "should_fix", "drop"]},
+        "provenance": {"type": "string", "enum": ["MODEL-FOUND", "CODE-READING"]},
+        "reason": protocol.STRING,
+        "path": protocol.STRING,
+        "line": {"type": "integer"},
+        "trigger": protocol.STRING,
+        "impact": protocol.STRING,
+        "fix": protocol.STRING,
+    }
+)
+
+PASS2_SCHEMA = protocol.object_schema(
+    {
+        "decisions": {
+            "type": "array",
+            "items": PASS2_DECISION_SCHEMA,
+        },
+        "summary": protocol.STRING,
+    }
+)
+
+
+def _readonly(path):
+    return sqlite3.connect(f"file:{quote(str(path), safe='/:')}?mode=ro", uri=True)
+
+
+def match_models(formal_repo, changed_paths):
+    """Return sorted TLA+ model names whose scope covers any changed path."""
+    models_dir = Path(formal_repo) / "models"
+    if not models_dir.is_dir():
+        return []
+    normalized = {
+        path.strip().lstrip("./")
+        for path in changed_paths
+        if isinstance(path, str) and path.strip()
+    }
+    if not normalized:
+        return []
+    matched = []
+    for model_dir in sorted(models_dir.iterdir()):
+        if not model_dir.is_dir():
+            continue
+        scope_file = model_dir / "scope"
+        specs_dir = model_dir / "specs"
+        if not scope_file.is_file() or not specs_dir.is_dir():
+            continue
+        for raw_line in scope_file.read_text(
+            encoding="utf-8", errors="replace"
+        ).splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            rel = parts[1].lstrip("./")
+            candidates = {rel, f"src/{rel}"} if not rel.startswith("src/") else {rel}
+            if candidates & normalized:
+                matched.append(model_dir.name)
+                break
+    return matched
+
+
+class FormalQueue:
+    """Durable SQLite queue enforcing at most one running formal job."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(self._connect()) as db, db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS formal_jobs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    repo_id TEXT NOT NULL,
+                    number INTEGER NOT NULL,
+                    head_sha TEXT NOT NULL,
+                    base_sha TEXT NOT NULL,
+                    pr_title TEXT NOT NULL,
+                    matched_models_json TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    verdict TEXT,
+                    report_relpath TEXT,
+                    error TEXT,
+                    created_at INTEGER NOT NULL,
+                    started_at INTEGER,
+                    completed_at INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS formal_jobs_status
+                    ON formal_jobs(status, id);
+                CREATE INDEX IF NOT EXISTS formal_jobs_pr
+                    ON formal_jobs(repo_id, number, head_sha);
+                CREATE TABLE IF NOT EXISTS metadata (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+            """)
+
+    def _connect(self):
+        return sqlite3.connect(self.path, timeout=30)
+
+    def get_meta(self, key, default=None):
+        with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT value FROM metadata WHERE key = ?", (key,)
+            ).fetchone()
+            return row[0] if row else default
+
+    def set_meta(self, key, value):
+        with closing(self._connect()) as db, db:
+            db.execute(
+                "INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)",
+                (key, str(value)),
+            )
+
+    def enqueue(
+        self,
+        *,
+        repo_id,
+        number,
+        head_sha,
+        base_sha,
+        pr_title,
+        matched_models,
+        source="auto",
+        force=False,
+    ):
+        now = int(time.time())
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if not force:
+                existing = db.execute(
+                    "SELECT id FROM formal_jobs "
+                    "WHERE repo_id = ? AND number = ? AND head_sha = ? "
+                    "AND status IN ('pending', 'running', 'complete')",
+                    (repo_id, number, head_sha),
+                ).fetchone()
+                if existing is not None:
+                    return None
+            db.execute(
+                "UPDATE formal_jobs SET status = 'superseded', completed_at = ? "
+                "WHERE repo_id = ? AND number = ? AND status = 'pending'",
+                (now, repo_id, number),
+            )
+            cursor = db.execute(
+                "INSERT INTO formal_jobs "
+                "(repo_id, number, head_sha, base_sha, pr_title, matched_models_json, "
+                "source, status, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+                (
+                    repo_id,
+                    int(number),
+                    head_sha,
+                    base_sha,
+                    pr_title or f"Pull request #{number}",
+                    json.dumps(list(matched_models)),
+                    source,
+                    now,
+                ),
+            )
+            return cursor.lastrowid
+
+    def claim_next(self):
+        now = int(time.time())
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            active = db.execute(
+                "SELECT id FROM formal_jobs WHERE status = 'running' LIMIT 1"
+            ).fetchone()
+            if active is not None:
+                return None
+            row = db.execute(
+                "SELECT id, repo_id, number, head_sha, base_sha, pr_title, "
+                "matched_models_json, source "
+                "FROM formal_jobs WHERE status = 'pending' ORDER BY id ASC LIMIT 1"
+            ).fetchone()
+            if row is None:
+                return None
+            db.execute(
+                "UPDATE formal_jobs SET status = 'running', started_at = ? WHERE id = ?",
+                (now, row[0]),
+            )
+            return {
+                "id": row[0],
+                "repo_id": row[1],
+                "number": row[2],
+                "head_sha": row[3],
+                "base_sha": row[4],
+                "pr_title": row[5],
+                "matched_models": json.loads(row[6]),
+                "source": row[7],
+            }
+
+    def complete(self, job_id, *, verdict, report_relpath):
+        now = int(time.time())
+        with closing(self._connect()) as db, db:
+            db.execute(
+                "UPDATE formal_jobs SET status = 'complete', verdict = ?, "
+                "report_relpath = ?, error = NULL, completed_at = ? WHERE id = ?",
+                (verdict, report_relpath, now, job_id),
+            )
+
+    def fail(self, job_id, error):
+        now = int(time.time())
+        with closing(self._connect()) as db, db:
+            db.execute(
+                "UPDATE formal_jobs SET status = 'failed', error = ?, completed_at = ? "
+                "WHERE id = ?",
+                (str(error)[:1000], now, job_id),
+            )
+
+    def recover_interrupted(self):
+        now = int(time.time())
+        with closing(self._connect()) as db, db:
+            return db.execute(
+                "UPDATE formal_jobs SET status = 'failed', "
+                "error = 'Interrupted by service restart', completed_at = ? "
+                "WHERE status = 'running'",
+                (now,),
+            ).rowcount
+
+    def get(self, job_id):
+        with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT id, repo_id, number, head_sha, pr_title, matched_models_json, "
+                "status, verdict, report_relpath, error, completed_at "
+                "FROM formal_jobs WHERE id = ?",
+                (job_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "id": row[0],
+            "repo_id": row[1],
+            "number": row[2],
+            "head_sha": row[3],
+            "pr_title": row[4],
+            "matched_models": json.loads(row[5]),
+            "status": row[6],
+            "verdict": row[7],
+            "report_relpath": row[8],
+            "error": row[9],
+            "completed_at": row[10],
+        }
+
+    def recent_completed(self, limit=100):
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                "SELECT id, repo_id, number, head_sha, pr_title, matched_models_json, "
+                "status, verdict, report_relpath, error, completed_at "
+                "FROM formal_jobs WHERE status IN ('complete', 'failed') "
+                "ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [
+            {
+                "id": r[0],
+                "repo_id": r[1],
+                "number": r[2],
+                "head_sha": r[3],
+                "pr_title": r[4],
+                "matched_models": json.loads(r[5]),
+                "status": r[6],
+                "verdict": r[7],
+                "report_relpath": r[8],
+                "error": r[9],
+                "completed_at": r[10],
+            }
+            for r in rows
+        ]
+
+
+def _git(repo, *args, timeout=300, check=True):
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=check,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def sync_formal_repo(mirror_dir, repo_url):
+    """Clone or fast-forward the local mirror of bitcoin-core-formal-methods."""
+    mirror_dir = Path(mirror_dir)
+    if not (mirror_dir / "HEAD").exists():
+        mirror_dir.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["git", "clone", "--mirror", repo_url, str(mirror_dir)],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+    else:
+        try:
+            _git(mirror_dir, "fetch", "--prune", "origin", timeout=180)
+        except (subprocess.SubprocessError, OSError) as exc:
+            LOGGER.warning("Could not refresh formal-methods mirror: %s", exc)
+    rev = _git(mirror_dir, "rev-parse", "HEAD").stdout.strip()
+    return rev
+
+
+def prepare_bitcoin_slot(slot_dir, source_repo, head_sha, base_sha):
+    """Update the persistent Bitcoin Core build slot while preserving build dirs."""
+    slot_dir = Path(slot_dir)
+    if not (slot_dir / ".git").exists():
+        slot_dir.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            ["git", "clone", "--no-checkout", str(source_repo), str(slot_dir)],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+    _git(
+        slot_dir,
+        "fetch",
+        "--no-tags",
+        str(source_repo),
+        head_sha,
+        base_sha,
+        timeout=300,
+    )
+    _git(slot_dir, "checkout", "--force", "--detach", head_sha, timeout=180)
+    _git(
+        slot_dir,
+        "clean",
+        "-fdx",
+        "-e",
+        "build-links",
+        "-e",
+        "build-ipc",
+        timeout=180,
+    )
+
+
+def build_pass1_prompt(number, pr_title, base_sha, head_sha, matched_models, diff_text):
+    models_note = (
+        ", ".join(matched_models)
+        if matched_models
+        else "(none matched automatically; inspect models/*/scope to select relevant models)"
+    )
+    return f"""You are formally verifying Bitcoin Core PR #{number} ({pr_title}) using the
+bitcoin-core-formal-methods repository (your current working directory) against
+the checked-out PR branch in $BITCOIN_CORE (`{base_sha[:12]}..{head_sha[:12]}`).
+
+## Environment & Scope
+- `BITCOIN_CORE`, `BITCOIN_BUILD`, and `SCHED_BUILD` are already set and the
+  Nix toolchain (`clang`, `cmake`, `ninja`, `ccache`, `jdk21_headless`, `just`,
+  `TLA2TOOLS`) is on PATH. Do NOT run `nix develop`.
+- Lean 4 is out of scope for this run; focus strictly on TLA+ (`tlac`), C++
+  differential links (`link`), `bfs-link`, `fuzz-tlac`, and `dos-*`.
+- Resource caps are active (`TLAC_THREADS=4`, `TLAC_BFS_JOBS=4`,
+  `TLAC_DISK_MEM=4`, `CMAKE_BUILD_PARALLEL_LEVEL=6`). Respect them.
+- Scope-matched models from changed files: {models_note}.
+
+## Workflow
+1. Inspect the PR diff below and read `models/<name>/scope` for candidate models
+   (confirm whether additional models are affected).
+2. Update the relevant TLA+ specs (`specs/*.tla`, `cfgs.py`, `.cfg`) and C++
+   `link/` harnesses in this worktree to faithfully reflect the PR's new behavior.
+   Do NOT weaken existing invariants to hide a violation.
+3. Run `just spec-lint --strict <model>` on every modified model.
+4. Build Bitcoin Core with `just core` (and `just core-ipc` if IPC/mining is
+   touched).
+5. Run `just check-all <model>`, `FRESH=1 just link <model>`, and where
+   applicable `just bfs-link <model>` / `just fuzz-tlac <model> 60` and
+   `just dos-manifest` / `just dos-calc` / `just dos-bounds`.
+6. Report every real candidate bug with exact C++ `path` and 1-based `line`,
+   provenance (`MODEL-FOUND` vs `CODE-READING`), concrete counterexample/trigger,
+   impact, and minimal fix. A separate hostile audit pass will challenge every
+   candidate against the C++ code, so only report grounded leads.
+
+## PR diff ({base_sha[:12]}..{head_sha[:12]})
+{diff_text}
+"""
+
+
+def build_pass2_prompt(number, pr_title, pass1_result, model_patch):
+    payload = json.dumps(pass1_result, indent=2, ensure_ascii=False)
+    patch_excerpt = model_patch[:40_000]
+    if len(model_patch) > 40_000:
+        patch_excerpt += "\n... [model.patch truncated] ..."
+    return f"""You are a hostile Bitcoin Core maintainer performing a mandatory adversarial
+reachability audit of formal-verification candidates for PR #{number} ({pr_title}).
+
+Assume every candidate bug is a false positive until you prove otherwise from
+the pinned Bitcoin Core C++ source using your code-inspection tools (`read_file`,
+`read_base_file`, `read_diff`, `search_code`, `find_paths`).
+
+For EVERY candidate ID in the input JSON, verify ALL four criteria:
+1. Exact C++ reachability: trace actual callers and preconditions on the PR head.
+   Drop anything caused by model over-abstraction, missing guards, or impossible
+   call sequences.
+2. Concrete trigger: confirm a real step-by-step trigger or counterexample
+   mapped to C++ file:line on the PR branch.
+3. Design-tradeoff & baseline check: compare against base (`read_base_file`).
+   Drop intentional tradeoffs, unreachable defensive nits, test-only style issues,
+   and pre-existing unrelated behavior unless the PR worsens or relies on it.
+4. Provenance & disposition: assign `must_fix`, `should_fix`, or `drop`, and
+   tag provenance as `MODEL-FOUND` or `CODE-READING`.
+
+Account for every candidate ID exactly once.
+
+## Pass 1 formal verification candidates
+{payload}
+
+## Model patch (for context)
+{patch_excerpt}
+"""
+
+
+def _capture_model_patch(fm_worktree):
+    _git(fm_worktree, "add", "-N", "models", check=False)
+    diff = _git(fm_worktree, "diff", timeout=120, check=False).stdout
+    encoded = diff.encode("utf-8", errors="replace")
+    if len(encoded) > MAX_PATCH_BYTES:
+        return encoded[:MAX_PATCH_BYTES].decode("utf-8", errors="replace") + (
+            "\n... [patch truncated at 1 MiB] ...\n"
+        )
+    return diff
+
+
+def run_pass1_agy(
+    *,
+    agy_executable,
+    formal_shell,
+    fm_worktree,
+    bitcoin_slot,
+    ccache_dir,
+    tlac_disk_dir,
+    prompt,
+    model_name=DEFAULT_PASS1_MODEL,
+    timeout=PASS1_TIMEOUT_SECONDS,
+):
+    """Run Pass 1 formal verification agent via agy inside ralph-formal-shell."""
+    started = time.monotonic()
+    stdin_payload = (
+        json.dumps(
+            {"event": "user", "message": {"content": prompt}},
+            ensure_ascii=False,
+        )
+        + "\n"
+    ).encode("utf-8")
+
+    with tempfile.TemporaryDirectory(prefix="ralph-formal-cfg-") as cfg_dir:
+        cfg_root = Path(cfg_dir)
+        settings_path = cfg_root / "settings.json"
+        settings_path.write_text(
+            json.dumps(_FORMAL_AGY_SETTINGS, sort_keys=True), encoding="utf-8"
+        )
+        schema_path = cfg_root / "schema.json"
+        schema_path.write_text(
+            json.dumps(PASS1_SCHEMA, sort_keys=True), encoding="utf-8"
+        )
+
+        cmd = [
+            *([str(formal_shell)] if formal_shell else []),
+            str(agy_executable),
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--model",
+            model_name,
+            "--effort",
+            "high",
+            "--disable-slash-commands",
+            "--settings",
+            str(settings_path),
+            "--add-dir",
+            str(bitcoin_slot),
+            "--json-schema",
+            str(schema_path),
+            "--print-timeout",
+            f"{int(timeout)}s",
+        ]
+
+        env = {
+            **os.environ,
+            "BITCOIN_CORE": str(bitcoin_slot),
+            "BITCOIN_BUILD": str(Path(bitcoin_slot) / "build-links"),
+            "SCHED_BUILD": str(Path(bitcoin_slot) / "build-ipc"),
+            "CCACHE_DIR": str(ccache_dir),
+            "CCACHE_MAXSIZE": "25G",
+            "TLAC_THREADS": "4",
+            "TLAC_BFS_JOBS": "4",
+            "TLAC_DISK_MEM": "4",
+            "TLAC_DISK": str(tlac_disk_dir),
+            "CMAKE_BUILD_PARALLEL_LEVEL": "6",
+        }
+
+        process = subprocess.Popen(
+            cmd,
+            cwd=str(fm_worktree),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            start_new_session=True,
+        )
+
+        def _write():
+            try:
+                process.stdin.write(stdin_payload)
+            except BrokenPipeError:
+                pass
+            finally:
+                try:
+                    process.stdin.close()
+                except OSError:
+                    pass
+
+        writer = threading.Thread(target=_write, daemon=True)
+        writer.start()
+        stdout_chunks = []
+        stderr_chunks = []
+        open_streams = [process.stdout, process.stderr]
+        deadline = started + timeout
+        try:
+            while open_streams:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    agy._kill_group(process)
+                    raise RuntimeError(f"Formal Pass 1 timed out after {int(timeout)}s")
+                ready, _, _ = select.select(
+                    open_streams, [], [], min(_POLL_SECONDS, remaining)
+                )
+                for stream in ready:
+                    chunk = os.read(stream.fileno(), 65536)
+                    if not chunk:
+                        open_streams.remove(stream)
+                        stream.close()
+                    elif stream is process.stdout:
+                        stdout_chunks.append(chunk)
+                    else:
+                        stderr_chunks.append(chunk)
+            exit_code = process.wait(timeout=max(1.0, deadline - time.monotonic()))
+        except BaseException:
+            if process.poll() is None:
+                agy._kill_group(process)
+            raise
+        finally:
+            writer.join(timeout=2)
+            for stream in (process.stdin, process.stdout, process.stderr):
+                if stream is not None and not stream.closed:
+                    stream.close()
+
+    elapsed = round(time.monotonic() - started, 2)
+    stdout_text = b"".join(stdout_chunks).decode("utf-8", errors="replace")
+    stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
+    conversation_id, result_event, tools, stream_error = agy._parse_stream_lines(
+        stdout_text.splitlines()
+    )
+    if exit_code != 0:
+        detail = stream_error or agy._truncate(stderr_text) or f"exit {exit_code}"
+        raise RuntimeError(f"Formal Pass 1 agy exited {exit_code}: {detail}")
+    if result_event is None or result_event.get("status") not in (None, "SUCCESS"):
+        detail = agy._truncate(
+            (result_event or {}).get("error") or stream_error or stderr_text or "failed"
+        )
+        raise RuntimeError(f"Formal Pass 1 agy failed: {detail}")
+
+    answer = agy._extract_answer(result_event)
+    parsed = json.loads(answer)
+    return {
+        "output": parsed,
+        "conversation_id": conversation_id,
+        "elapsed_seconds": elapsed,
+        "tool_calls": len(tools),
+        "usage": agy._usage_from_result(result_event),
+    }
+
+
+def run_pass2_audit(
+    *,
+    api_key,
+    api_base,
+    bitcoin_slot,
+    base_sha,
+    head_sha,
+    number,
+    pr_title,
+    pass1_output,
+    model_patch,
+    model_name=DEFAULT_PASS2_MODEL,
+    timeout=PASS2_TIMEOUT_SECONDS,
+):
+    """Run mandatory hostile adversarial reachability audit via Opus 5.5."""
+    candidates = pass1_output.get("candidates") or []
+    if not candidates:
+        return {
+            "output": {
+                "decisions": [],
+                "summary": "No candidate findings reported by Pass 1; verified CLEAN.",
+            },
+            "skipped": True,
+            "elapsed_seconds": 0.0,
+            "turns": [],
+            "tools": [],
+        }
+
+    started = time.monotonic()
+    snapshot = repository.snapshot_repository(bitcoin_slot, base_sha, head_sha)
+    prompt = build_pass2_prompt(number, pr_title, pass1_output, model_patch)
+    debug = {}
+    answer = model.openai_review(
+        api_key,
+        f"Audit formal verification candidates for PR #{number} ({pr_title}).",
+        snapshot,
+        debug,
+        prompt=prompt,
+        model=model_name,
+        tools=model.TOOL_SETS["full"],
+        max_tool_calls=64,
+        max_output_tokens=16000,
+        reasoning_effort="high",
+        first_tool_required=True,
+        stage_name="formal_audit",
+        response_schema=PASS2_SCHEMA,
+        api_base=api_base,
+        timeout=timeout,
+        final_timeout=timeout,
+    )
+    parsed = json.loads(answer)
+    return {
+        "output": parsed,
+        "skipped": False,
+        "elapsed_seconds": round(time.monotonic() - started, 2),
+        "turns": debug.get("turns", []),
+        "tools": debug.get("tools", []),
+    }
+
+
+def render_formal_report_html(trace_data, model_patch):
+    verdict = trace_data["verdict"]
+    badge_cls = "bug" if verdict == "BUGS FOUND" else "clean"
+    pr = trace_data["number"]
+    title = html.escape(trace_data["pr_title"])
+    head = html.escape(trace_data["head_sha"][:12])
+    base = html.escape(trace_data["base_sha"][:12])
+    surviving = trace_data["surviving_findings"]
+    dropped = trace_data["dropped_candidates"]
+    verification = trace_data["pass1"]["output"].get("verification_summary") or []
+
+    def _finding_cards(items, *, show_disposition=True):
+        if not items:
+            return "<p>None.</p>"
+        blocks = []
+        for item in items:
+            disp = html.escape(item.get("disposition", ""))
+            prov = html.escape(item.get("provenance", ""))
+            loc = html.escape(f"{item.get('path', '')}:{item.get('line', '')}")
+            header = (
+                f"[{disp}] [{prov}] {loc}" if show_disposition else f"[{prov}] {loc}"
+            )
+            blocks.append(
+                "<article class='card'>"
+                f"<h3>{header}</h3>"
+                f"<p><strong>Reason:</strong> {html.escape(item.get('reason', ''))}</p>"
+                f"<p><strong>Trigger:</strong> {html.escape(item.get('trigger', ''))}</p>"
+                f"<p><strong>Impact:</strong> {html.escape(item.get('impact', ''))}</p>"
+                f"<p><strong>Fix:</strong> {html.escape(item.get('fix', ''))}</p>"
+                "</article>"
+            )
+        return "\n".join(blocks)
+
+    ver_rows = "\n".join(
+        "<tr>"
+        f"<td><code>{html.escape(row.get('model', ''))}</code></td>"
+        f"<td>{html.escape(row.get('check_all', ''))}</td>"
+        f"<td>{html.escape(row.get('link', ''))}</td>"
+        f"<td>{html.escape(row.get('bfs_link', ''))}</td>"
+        f"<td>{html.escape(row.get('fuzz_tlac', ''))}</td>"
+        f"<td>{html.escape(row.get('dos', ''))}</td>"
+        f"<td>{html.escape(row.get('notes', ''))}</td>"
+        "</tr>"
+        for row in verification
+    )
+    ver_table = (
+        "<table><thead><tr><th>Model</th><th>check-all</th><th>link</th>"
+        "<th>bfs-link</th><th>fuzz-tlac</th><th>dos</th><th>Notes</th></tr></thead>"
+        f"<tbody>{ver_rows}</tbody></table>"
+        if ver_rows
+        else "<p>No verification rows reported.</p>"
+    )
+
+    patch_section = (
+        "<details><summary>Show model.patch "
+        f"({len(model_patch.splitlines())} lines)</summary>"
+        f"<pre>{html.escape(model_patch)}</pre></details>"
+        if model_patch.strip()
+        else "<p>No model files modified.</p>"
+    )
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Formal verification: PR #{pr}</title>
+<style>
+  body {{ font-family: system-ui, sans-serif; max-width: 980px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }}
+  .badge {{ display: inline-block; padding: .2rem .6rem; border-radius: 4px; font-weight: 700; }}
+  .bug {{ background: #fee2e2; color: #991b1b; }}
+  .clean {{ background: #dcfce7; color: #166534; }}
+  .card {{ border: 1px solid #d1d5db; border-radius: 6px; padding: .9rem 1rem; margin: .8rem 0; }}
+  table {{ border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: .92rem; }}
+  th, td {{ border: 1px solid #d1d5db; padding: .4rem .6rem; text-align: left; vertical-align: top; }}
+  pre {{ overflow-x: auto; background: #f3f4f6; padding: 1rem; border-radius: 6px; font-size: .85rem; }}
+</style>
+</head>
+<body>
+  <p><a href="../">All formal verification runs</a> · <a href="model.patch">Download model.patch</a> · <a href="trace.json">trace.json</a></p>
+  <h1>PR #{pr}: {title}</h1>
+  <p><span class="badge {badge_cls}">{html.escape(verdict)}</span> · <code>{base}..{head}</code> · Pass 1: <code>{html.escape(trace_data["pass1_model"])}</code> ({trace_data["pass1"]["elapsed_seconds"]}s, {trace_data["pass1"]["tool_calls"]} tools) · Pass 2: <code>{html.escape(trace_data["pass2_model"])}</code> ({trace_data["pass2"]["elapsed_seconds"]}s)</p>
+  <h2>Surviving findings ({len(surviving)})</h2>
+  {_finding_cards(surviving)}
+  <h2>Hostile audit summary</h2>
+  <p>{html.escape(trace_data["pass2"]["output"].get("summary", ""))}</p>
+  <h2>Discarded candidates ({len(dropped)})</h2>
+  {_finding_cards(dropped)}
+  <h2>Verification matrix</h2>
+  {ver_table}
+  <h2>Model patch</h2>
+  {patch_section}
+</body>
+</html>
+"""
+
+
+def write_formal_index(formal_report_dir, recent_jobs):
+    formal_report_dir = Path(formal_report_dir)
+    formal_report_dir.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for job in recent_jobs:
+        ts = (
+            datetime.fromtimestamp(job["completed_at"], UTC).strftime(
+                "%Y-%m-%d %H:%M UTC"
+            )
+            if job.get("completed_at")
+            else ""
+        )
+        verdict = job.get("verdict") or job.get("status", "")
+        link = (
+            f'<a href="{html.escape(job["report_relpath"])}">report</a>'
+            if job.get("report_relpath")
+            else html.escape(job.get("error") or "")
+        )
+        models = ", ".join(job.get("matched_models") or [])
+        rows.append(
+            "<tr>"
+            f"<td>{job['id']}</td>"
+            f"<td>{html.escape(job['repo_id'])}#{job['number']}</td>"
+            f"<td>{html.escape(job['pr_title'])}</td>"
+            f"<td><code>{html.escape(models)}</code></td>"
+            f"<td><strong>{html.escape(verdict)}</strong></td>"
+            f"<td>{link}</td>"
+            f"<td>{ts}</td>"
+            "</tr>"
+        )
+    content = (
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        "<title>Ralph formal verification runs</title>"
+        "<style>body{font-family:system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem;}"
+        "table{border-collapse:collapse;width:100%;}th,td{border:1px solid #d1d5db;padding:.4rem .6rem;text-align:left;}</style>"
+        "</head><body><h1>Ralph formal verification runs</h1>"
+        "<table><thead><tr><th>ID</th><th>PR</th><th>Title</th><th>Models</th>"
+        "<th>Verdict</th><th>Report</th><th>Completed</th></tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table></body></html>\n"
+    )
+    (formal_report_dir / "index.html").write_text(content, encoding="utf-8")
+
+
+def enqueue_telegram_notice(state_dir, key, text):
+    db_path = Path(state_dir) / "telegram.sqlite3"
+    if not db_path.exists():
+        return
+    with closing(sqlite3.connect(db_path, timeout=30)) as db, db:
+        db.execute(
+            "INSERT OR IGNORE INTO outbox (key, text) VALUES (?, ?)",
+            (key, text[:4000]),
+        )
+
+
+def _notify_finished_job(state_dir, job, report_base_url):
+    if job["status"] == "complete":
+        verdict = job.get("verdict") or "CLEAN"
+        icon = "🔬" if verdict == "BUGS FOUND" else "✅"
+        relpath = job.get("report_relpath") or ""
+        link = (
+            f"\nReport: {report_base_url.rstrip('/')}/{relpath}"
+            if report_base_url and relpath
+            else ""
+        )
+        models_str = ", ".join(job.get("matched_models") or []) or "manual"
+        enqueue_telegram_notice(
+            state_dir,
+            f"formal:{job['id']}",
+            f"{icon} Formal verification ({verdict})\n"
+            f"{job['repo_id']}#{job['number']}: {job['pr_title']}\n"
+            f"Models: {models_str}{link}",
+        )
+    elif job["status"] == "failed":
+        enqueue_telegram_notice(
+            state_dir,
+            f"formal-fail:{job['id']}",
+            f"⚠️ Formal verification failed\n"
+            f"{job['repo_id']}#{job['number']}: {job['pr_title']}\n"
+            f"{(job.get('error') or 'unknown error')[:400]}",
+        )
+
+
+def run_manifest(manifest_path):
+    """Execute one formal verification job described by manifest.json."""
+    manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    state_dir = Path(manifest["state_dir"])
+    formal_dir = state_dir / "formal"
+    report_dir = Path(manifest["report_dir"]) / "formal"
+    queue = FormalQueue(formal_dir / "queue.sqlite3")
+    job_id = int(manifest["job_id"])
+    repo_id = manifest["repo_id"]
+    number = int(manifest["number"])
+    head_sha = manifest["head_sha"]
+    base_sha = manifest["base_sha"]
+    pr_title = manifest["pr_title"]
+    matched_models = manifest["matched_models"]
+
+    mirror_dir = formal_dir / "formal-methods.git"
+    slot_dir = formal_dir / "slot-0" / "bitcoin"
+    ccache_dir = formal_dir / "ccache"
+    ccache_dir.mkdir(parents=True, exist_ok=True)
+    run_root = Path(
+        tempfile.mkdtemp(prefix=f"formal-{job_id}-", dir=formal_dir / "runs")
+    )
+    fm_worktree = run_root / "fm"
+    tlac_disk_dir = run_root / "tlac-disk"
+    tlac_disk_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        fm_rev = sync_formal_repo(
+            mirror_dir, manifest.get("formal_repo_url", DEFAULT_FORMAL_REPO)
+        )
+        source_repo = manifest["bitcoin_source_repo"]
+        prepare_bitcoin_slot(slot_dir, source_repo, head_sha, base_sha)
+
+        subprocess.run(
+            ["git", "clone", "--quiet", str(mirror_dir), str(fm_worktree)],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+
+        diff_text = _git(
+            slot_dir, "diff", f"{base_sha}..{head_sha}", timeout=120
+        ).stdout
+        if len(diff_text) > 180_000:
+            diff_text = (
+                diff_text[:180_000]
+                + "\n... [diff truncated; inspect $BITCOIN_CORE] ...\n"
+            )
+
+        if not matched_models:
+            changed = [
+                line.strip()
+                for line in _git(
+                    slot_dir, "diff", "--name-only", f"{base_sha}..{head_sha}"
+                ).stdout.splitlines()
+                if line.strip()
+            ]
+            matched_models = match_models(fm_worktree, changed)
+
+        pass1_prompt = build_pass1_prompt(
+            number, pr_title, base_sha, head_sha, matched_models, diff_text
+        )
+        pass1 = run_pass1_agy(
+            agy_executable=manifest["agy_executable"],
+            formal_shell=manifest.get("formal_shell"),
+            fm_worktree=fm_worktree,
+            bitcoin_slot=slot_dir,
+            ccache_dir=ccache_dir,
+            tlac_disk_dir=tlac_disk_dir,
+            prompt=pass1_prompt,
+            model_name=manifest.get("pass1_model", DEFAULT_PASS1_MODEL),
+            timeout=int(manifest.get("pass1_timeout", PASS1_TIMEOUT_SECONDS)),
+        )
+        model_patch = _capture_model_patch(fm_worktree)
+
+        api_key = Path(manifest["openai_key_file"]).read_text(encoding="utf-8").strip()
+        pass2 = run_pass2_audit(
+            api_key=api_key,
+            api_base=manifest["openai_api_base"],
+            bitcoin_slot=slot_dir,
+            base_sha=base_sha,
+            head_sha=head_sha,
+            number=number,
+            pr_title=pr_title,
+            pass1_output=pass1["output"],
+            model_patch=model_patch,
+            model_name=manifest.get("pass2_model", DEFAULT_PASS2_MODEL),
+            timeout=int(manifest.get("pass2_timeout", PASS2_TIMEOUT_SECONDS)),
+        )
+
+        decisions = pass2["output"].get("decisions") or []
+        surviving = [
+            d for d in decisions if d.get("disposition") in {"must_fix", "should_fix"}
+        ]
+        dropped = [d for d in decisions if d.get("disposition") == "drop"]
+        verdict = "BUGS FOUND" if surviving else "CLEAN"
+
+        slug = f"{number}-{head_sha[:12]}-{job_id}"
+        bundle_dir = report_dir / slug
+        bundle_dir.mkdir(parents=True, exist_ok=True)
+        trace_data = {
+            "job_id": job_id,
+            "repo_id": repo_id,
+            "number": number,
+            "pr_title": pr_title,
+            "base_sha": base_sha,
+            "head_sha": head_sha,
+            "formal_methods_rev": fm_rev,
+            "matched_models": matched_models,
+            "pass1_model": manifest.get("pass1_model", DEFAULT_PASS1_MODEL),
+            "pass2_model": manifest.get("pass2_model", DEFAULT_PASS2_MODEL),
+            "verdict": verdict,
+            "surviving_findings": surviving,
+            "dropped_candidates": dropped,
+            "pass1": pass1,
+            "pass2": pass2,
+            "completed_at": int(time.time()),
+        }
+        (bundle_dir / "model.patch").write_text(model_patch, encoding="utf-8")
+        (bundle_dir / "trace.json").write_text(
+            json.dumps(trace_data, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        (bundle_dir / "report.html").write_text(
+            render_formal_report_html(trace_data, model_patch), encoding="utf-8"
+        )
+
+        relpath = f"{slug}/report.html"
+        queue.complete(job_id, verdict=verdict, report_relpath=relpath)
+        write_formal_index(report_dir, queue.recent_completed())
+        return trace_data
+    except Exception as exc:
+        LOGGER.exception("Formal verification job %s failed", job_id)
+        queue.fail(job_id, str(exc))
+        write_formal_index(report_dir, queue.recent_completed())
+        raise
+    finally:
+        shutil.rmtree(run_root, ignore_errors=True)
+
+
+def _poll_manual_requests(state_dir, queue, repositories, formal_repo_dir):
+    tg_path = Path(state_dir) / "telegram.sqlite3"
+    jobs_path = Path(state_dir) / "jobs.sqlite3"
+    if not tg_path.exists() or not jobs_path.exists():
+        return 0
+    enqueued = 0
+    with closing(sqlite3.connect(tg_path, timeout=30)) as tg, tg:
+        has_table = tg.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='formal_requests'"
+        ).fetchone()
+        if not has_table:
+            return 0
+        rows = tg.execute(
+            "SELECT id, repo_id, number FROM formal_requests "
+            "WHERE processed = 0 ORDER BY id ASC"
+        ).fetchall()
+        for req_id, repo_id, number in rows:
+            with closing(_readonly(jobs_path)) as jobs:
+                job = jobs.execute(
+                    "SELECT head, base_ref, review_result FROM jobs "
+                    "WHERE repo_id = ? AND number = ? AND review_result IS NOT NULL "
+                    "ORDER BY id DESC LIMIT 1",
+                    (repo_id, number),
+                ).fetchone()
+            if job is None:
+                tg.execute(
+                    "UPDATE formal_requests SET processed = 1 WHERE id = ?", (req_id,)
+                )
+                enqueue_telegram_notice(
+                    state_dir,
+                    f"formal-req-missing:{req_id}",
+                    f"⚠️ Cannot run formal verification for {repo_id}#{number}: no completed Ralph review found yet.",
+                )
+                continue
+            head_sha, _, raw_result = job
+            parsed = json.loads(raw_result)
+            base_sha = (
+                parsed.get("merge_base")
+                or parsed.get("base_sha")
+                or (parsed.get("run", {}).get("base_sha") or "")
+            )
+            pr_title = (
+                parsed.get("run", {}).get("pr_title") or f"Pull request #{number}"
+            )
+            if not base_sha:
+                tg.execute(
+                    "UPDATE formal_requests SET processed = 1 WHERE id = ?", (req_id,)
+                )
+                continue
+            queue.enqueue(
+                repo_id=repo_id,
+                number=number,
+                head_sha=head_sha,
+                base_sha=base_sha,
+                pr_title=pr_title,
+                matched_models=[],
+                source="telegram",
+                force=True,
+            )
+            tg.execute(
+                "UPDATE formal_requests SET processed = 1 WHERE id = ?", (req_id,)
+            )
+            enqueued += 1
+    return enqueued
+
+
+def _poll_completed_reviews(state_dir, queue, target_repo_id, mirror_dir):
+    jobs_path = Path(state_dir) / "jobs.sqlite3"
+    if not jobs_path.exists():
+        return 0
+    last_id_raw = queue.get_meta("last_observed_job_id")
+    with closing(_readonly(jobs_path)) as jobs:
+        if last_id_raw is None:
+            max_id = jobs.execute("SELECT COALESCE(MAX(id), 0) FROM jobs").fetchone()[0]
+            queue.set_meta("last_observed_job_id", max_id)
+            return 0
+        last_id = int(last_id_raw)
+        rows = jobs.execute(
+            "SELECT id, repo_id, number, head, review_result FROM jobs "
+            "WHERE id > ? AND repo_id = ? AND status = 'complete' "
+            "AND review_result IS NOT NULL ORDER BY id ASC",
+            (last_id, target_repo_id),
+        ).fetchall()
+    if not rows:
+        return 0
+    checkout = config.repository_state_dir(state_dir, target_repo_id) / "checkout"
+    enqueued = 0
+    with tempfile.TemporaryDirectory(prefix="ralph-formal-scope-") as tmp:
+        fm_tmp = Path(tmp) / "fm"
+        subprocess.run(
+            ["git", "clone", "--quiet", "--depth", "1", str(mirror_dir), str(fm_tmp)],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        for job_id, repo_id, number, head_sha, raw_result in rows:
+            parsed = json.loads(raw_result)
+            run = parsed.get("run") or {}
+            if run.get("skipped") or run.get("status") == "failed":
+                continue
+            data = (parsed.get("output") or {}).get("data") or {}
+            routing_mode = (data.get("routing") or {}).get("mode")
+            if routing_mode == "draft" or data.get("backport_assessment") is not None:
+                continue
+            base_sha = (
+                parsed.get("merge_base")
+                or parsed.get("base_sha")
+                or run.get("base_sha")
+            )
+            if not base_sha:
+                continue
+            changed_paths = run.get("changed_paths") or []
+            if not changed_paths and checkout.exists():
+                diff_names = _git(
+                    checkout,
+                    "diff",
+                    "--name-only",
+                    f"{base_sha}..{head_sha}",
+                    check=False,
+                    timeout=60,
+                )
+                if diff_names.returncode == 0:
+                    changed_paths = [
+                        line.strip()
+                        for line in diff_names.stdout.splitlines()
+                        if line.strip()
+                    ]
+            if not changed_paths:
+                continue
+            matched = match_models(fm_tmp, changed_paths)
+            if not matched:
+                continue
+            pr_title = run.get("pr_title") or f"Pull request #{number}"
+            created = queue.enqueue(
+                repo_id=repo_id,
+                number=number,
+                head_sha=head_sha,
+                base_sha=base_sha,
+                pr_title=pr_title,
+                matched_models=matched,
+                source="auto",
+            )
+            if created is not None:
+                enqueued += 1
+    queue.set_meta("last_observed_job_id", rows[-1][0])
+    return enqueued
+
+
+def run_coordinator(
+    *,
+    state_dir,
+    report_dir,
+    repositories_file,
+    openai_key_file,
+    openai_api_base,
+    agy_executable,
+    formal_shell,
+    formal_executable,
+    formal_repo_url=DEFAULT_FORMAL_REPO,
+    target_repo_id="core",
+    pass1_model=DEFAULT_PASS1_MODEL,
+    pass2_model=DEFAULT_PASS2_MODEL,
+    report_base_url="",
+    auto_enqueue=True,
+    use_systemd=True,
+    poll_interval=15.0,
+):
+    """Single-worker coordinator that queues and dispatches formal jobs."""
+    state_dir = Path(state_dir)
+    formal_dir = state_dir / "formal"
+    (formal_dir / "attempts").mkdir(parents=True, exist_ok=True)
+    (formal_dir / "runs").mkdir(parents=True, exist_ok=True)
+    repositories = json.loads(Path(repositories_file).read_text(encoding="utf-8"))
+    queue = FormalQueue(formal_dir / "queue.sqlite3")
+    recovered = queue.recover_interrupted()
+    if recovered:
+        LOGGER.warning("Marked %d interrupted formal job(s) failed", recovered)
+
+    mirror_dir = formal_dir / "formal-methods.git"
+    sync_formal_repo(mirror_dir, formal_repo_url)
+
+    stop = False
+
+    def _handle_signal(_sig, _frame):
+        nonlocal stop
+        stop = True
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+
+    while not stop:
+        try:
+            _poll_manual_requests(state_dir, queue, repositories, mirror_dir)
+            if auto_enqueue:
+                _poll_completed_reviews(state_dir, queue, target_repo_id, mirror_dir)
+            job = queue.claim_next()
+            if job is not None:
+                repo_cfg = repositories[job["repo_id"]]
+                local_checkout = (
+                    config.repository_state_dir(state_dir, job["repo_id"]) / "checkout"
+                )
+                source_repo = (
+                    str(local_checkout)
+                    if local_checkout.exists()
+                    else repo_cfg["origin"]
+                )
+                instance = f"{job['id']}-{uuid.uuid4().hex}"
+                attempt_dir = formal_dir / "attempts" / instance
+                attempt_dir.mkdir(parents=True, exist_ok=True)
+                manifest_path = attempt_dir / "manifest.json"
+                manifest_path.write_text(
+                    json.dumps(
+                        {
+                            "executable": str(formal_executable),
+                            "job_id": job["id"],
+                            "repo_id": job["repo_id"],
+                            "number": job["number"],
+                            "head_sha": job["head_sha"],
+                            "base_sha": job["base_sha"],
+                            "pr_title": job["pr_title"],
+                            "matched_models": job["matched_models"],
+                            "state_dir": str(state_dir),
+                            "report_dir": str(report_dir),
+                            "report_base_url": report_base_url,
+                            "formal_repo_url": formal_repo_url,
+                            "bitcoin_source_repo": source_repo,
+                            "openai_key_file": str(openai_key_file),
+                            "openai_api_base": openai_api_base,
+                            "agy_executable": str(agy_executable),
+                            "formal_shell": str(formal_shell) if formal_shell else None,
+                            "pass1_model": pass1_model,
+                            "pass2_model": pass2_model,
+                        },
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+                if use_systemd:
+                    unit = f"ralph-formal-job@{instance}.service"
+                    LOGGER.info(
+                        "Starting %s for %s#%s", unit, job["repo_id"], job["number"]
+                    )
+                    result = subprocess.run(
+                        ["systemctl", "start", "--wait", unit],
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                    )
+                    if result.returncode != 0:
+                        LOGGER.error(
+                            "%s exited %s: %s",
+                            unit,
+                            result.returncode,
+                            result.stderr.strip(),
+                        )
+                        queue.recover_interrupted()
+                else:
+                    try:
+                        run_manifest(manifest_path)
+                    except (
+                        RuntimeError,
+                        OSError,
+                        subprocess.SubprocessError,
+                        ValueError,
+                    ):
+                        LOGGER.warning(
+                            "Inline formal job %s failed; recorded in queue", job["id"]
+                        )
+                finished = queue.get(job["id"])
+                if finished is not None:
+                    _notify_finished_job(state_dir, finished, report_base_url)
+                continue
+        except Exception:
+            LOGGER.exception("Formal coordinator tick failed")
+        for _ in range(int(poll_interval * 2)):
+            if stop:
+                break
+            time.sleep(0.5)

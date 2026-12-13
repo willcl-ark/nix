@@ -81,6 +81,10 @@ class NotificationStore:
                     profile TEXT NOT NULL CHECK(profile IN ('default', 'high')),
                     processed INTEGER NOT NULL DEFAULT 0
                 );
+                CREATE TABLE IF NOT EXISTS formal_requests (
+                    id INTEGER PRIMARY KEY, repo_id TEXT NOT NULL, number INTEGER NOT NULL,
+                    processed INTEGER NOT NULL DEFAULT 0
+                );
                 CREATE TABLE IF NOT EXISTS metadata (
                     key TEXT PRIMARY KEY, value TEXT NOT NULL
                 );
