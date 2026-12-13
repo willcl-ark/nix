@@ -16,8 +16,11 @@ def default_repository_url(forgejo_api):
     return f"{base_url.rstrip('/')}/{repository}".rstrip("/")
 
 
-def pull_request_url(repository_url, number):
-    path = "pull" if urlsplit(repository_url).hostname == "github.com" else "pulls"
+def pull_request_url(repository_url, number, *, provider=None):
+    is_github = (
+        provider == "github" or urlsplit(repository_url).hostname == "github.com"
+    )
+    path = "pull" if is_github else "pulls"
     return f"{repository_url.rstrip('/')}/{path}/{number}"
 
 
@@ -37,10 +40,13 @@ class BotConfig:
     archive_base_url: str | None = None
     github_repository: str | None = None
     repo_id: str = "core"
+    provider: str = "forgejo"
     submodules: dict = field(default_factory=dict)
     experiment_shell: str | None = None
 
     def __post_init__(self):
+        if self.provider not in {"forgejo", "github"}:
+            raise ValueError("provider must be forgejo or github")
         if self.github_repository is not None:
             if not re.fullmatch(
                 r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", self.github_repository
@@ -102,6 +108,7 @@ def repository_config(
                 "comment_marker",
                 "github_repository",
                 "repo_id",
+                "provider",
                 "submodules",
                 "experiment_shell",
             )
@@ -173,6 +180,13 @@ def load_repositories(path):
             )
         if raw.get("github_publication", "off") not in ("off", "major-only", "full"):
             raise ValueError("github_publication must be off, major-only or full")
+        if raw.get("provider", "forgejo") not in ("forgejo", "github"):
+            raise ValueError("provider must be forgejo or github")
+        if (
+            raw.get("provider", "forgejo") == "github"
+            and raw.get("github_publication", "off") == "off"
+        ):
+            raise ValueError("GitHub provider requires github_publication != 'off'")
         entry = {**raw, "repo_id": repo_id}
         bot = repository_config(entry)
         source = bot.forgejo_api

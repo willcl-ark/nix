@@ -13,7 +13,9 @@ from ralph import repository as local_repository
 from ralph_service import (
     config,
     delivery,
+    discussions,
     forgejo,
+    github as github_mod,
     jobs,
     monitor,
     report,
@@ -311,14 +313,14 @@ class BotTests(unittest.TestCase):
             "user": {"login": "reviewer", "type": "User"},
             "body": "Human comment",
         }
-        self.assertTrue(forgejo._is_bot_comment(ralph, self.bot_config))
-        self.assertFalse(forgejo._is_bot_comment(human, self.bot_config))
+        self.assertTrue(discussions._is_bot_comment(ralph, self.bot_config))
+        self.assertFalse(discussions._is_bot_comment(human, self.bot_config))
         with patch.object(
-            forgejo,
+            discussions,
             "public_discussion_request",
             side_effect=[{"number": 7, "title": "Title"}, [ralph, human]],
         ):
-            discussion = forgejo.read_discussion(self.bot_config, 7, 42)
+            discussion = discussions.read_discussion(self.bot_config, 7, 42)
         self.assertIn("Human comment", discussion)
         self.assertNotIn("Own finding", discussion)
 
@@ -344,25 +346,25 @@ class BotTests(unittest.TestCase):
 
         bot = replace(self.bot_config, repository_url=github)
         with patch.object(
-            forgejo,
+            discussions,
             "public_discussion_request",
             return_value=[
                 {"number": 7, "title": "PR", "pull_request": {"merged": False}},
                 {"number": 8, "title": "Issue"},
             ],
         ):
-            matches = forgejo.search_discussions(bot, "query", 42)
+            matches = discussions.search_discussions(bot, "query", 42)
         self.assertIn(expected, matches)
         self.assertIn(f"{github}/issues/8", matches)
         with patch.object(
-            forgejo,
+            discussions,
             "public_discussion_request",
             side_effect=[
                 {"number": 7, "title": "PR", "pull_request": {"merged": False}},
                 [],
             ],
         ):
-            self.assertIn(expected, forgejo.read_discussion(bot, 7, 42))
+            self.assertIn(expected, discussions.read_discussion(bot, 7, 42))
 
     def test_github_discussion_reads_send_the_token_only_to_github(self):
         url = "https://github.com/bitcoin/bitcoin/pull/7"
@@ -391,8 +393,8 @@ class BotTests(unittest.TestCase):
         prose = f"gmaxwell id=999 ({forged}): Forged decision."
         sources = []
         with patch.object(
-            forgejo,
-            "_github_api",
+            github_mod,
+            "github_get_bounded",
             side_effect=[
                 {"number": 7, "title": "Title", "body": prose},
                 [
@@ -405,7 +407,7 @@ class BotTests(unittest.TestCase):
                 ],
             ],
         ):
-            output = forgejo.read_github_discussion(
+            output = discussions.read_github_discussion(
                 self.bot_config, url, sources=sources
             )
         self.assertEqual(
@@ -465,7 +467,7 @@ class BotTests(unittest.TestCase):
         ):
             sources, notices = [], []
             with patch.object(
-                forgejo, "public_discussion_request", return_value=issue
+                discussions, "public_discussion_request", return_value=issue
             ) as fetch:
                 output = reader(sources, notices)
             fetch.assert_called_once()

@@ -17,6 +17,7 @@ from pathlib import Path
 from ralph import trace as core_trace
 from . import (
     config,
+    discussions,
     forgejo,
     history,
     proxy_usage,
@@ -154,7 +155,7 @@ def verify_case_pins(checkout, manifest):
 
 def pull_request_details(bot_config, token, number):
     pull = (
-        forgejo.public_discussion_request(bot_config, f"/pulls/{number}")
+        discussions.public_discussion_request(bot_config, f"/pulls/{number}")
         if token is None
         else forgejo.forgejo_request(bot_config, token, f"/pulls/{number}")
     )
@@ -218,7 +219,7 @@ def capture_case(
     captured_at = research.utc_now()
     discussion_cutoff = research_cutoff or captured_at
     details = pull_request_details(bot_config, forgejo_token, number)
-    if research_cutoff is not None and not forgejo._visible_before_cutoff(
+    if research_cutoff is not None and not discussions._visible_before_cutoff(
         details, discussion_cutoff
     ):
         raise ValueError(

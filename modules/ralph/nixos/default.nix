@@ -36,6 +36,7 @@ let
   registry = lib.mapAttrs (id: repo: {
     inherit (repo)
       origin
+      provider
       repository
       strategy
       submodules
@@ -126,6 +127,14 @@ in
               ];
               default = "core";
               description = "Review strategy, independent of default/high compute settings.";
+            };
+            provider = lib.mkOption {
+              type = lib.types.enum [
+                "forgejo"
+                "github"
+              ];
+              default = "forgejo";
+              description = "Source forge protocol for webhooks and PR metadata reads.";
             };
             submodules = lib.mkOption {
               type = lib.types.attrsOf lib.types.str;
@@ -487,6 +496,10 @@ in
             assertion =
               repo.githubPublication == "off" || (repo.githubTokenFile != null && cfg.reportDir != null);
             message = "Ralph repository ${id} GitHub publication requires credentials and public reports.";
+          }
+          {
+            assertion = repo.provider != "github" || repo.githubPublication != "off";
+            message = "Ralph repository ${id} with provider = \"github\" requires githubPublication != \"off\".";
           }
         ]) repositories
       )

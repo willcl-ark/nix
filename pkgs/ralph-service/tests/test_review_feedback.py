@@ -220,7 +220,9 @@ class ReviewFeedbackTests(unittest.TestCase):
                 return {"user": {"id": 7}}
             return comments if "/issues/3/comments?" in path else []
 
-        with patch.object(review_feedback.forgejo, "_github_api", side_effect=request):
+        with patch.object(
+            review_feedback.github, "github_get_bounded", side_effect=request
+        ):
             captured, errors = review_feedback._comments(
                 self.config, 3, "2026-10-01T00:00:00Z", None
             )

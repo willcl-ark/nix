@@ -263,3 +263,64 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual({repo for repo, _ in seen}, {"core", "gui"})
         self.assertEqual(dict(seen)["core"], self.root)
         self.assertEqual(dict(seen)["gui"], self.root / "repos" / "gui")
+
+    def test_github_provider_accepts_native_github_webhook_headers(self):
+        bot = config.BotConfig(
+            "https://github.com/owner/fork.git",
+            "owner/fork",
+            "https://api.github.com/repos/owner/fork",
+            repository_url="https://github.com/owner/fork",
+            github_repository="owner/fork",
+            repo_id="fork",
+            provider="github",
+        )
+        self.assertEqual(
+            config.pull_request_url(bot.repository_url, 7, provider=bot.provider),
+            "https://github.com/owner/fork/pull/7",
+        )
+        contexts = {
+            "fork": {
+                "bot": bot,
+                "secret": b"fork-secret",
+                "engine": SimpleNamespace(identity={"name": "current"}),
+            }
+        }
+        server = ThreadingHTTPServer(
+            ("127.0.0.1", 0), coordinator.make_handler(contexts, self.jobs)
+        )
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            payload = {
+                "action": "opened",
+                "repository": {
+                    "full_name": "owner/fork",
+                    "html_url": "https://github.com/owner/fork",
+                },
+                "pull_request": {
+                    "number": 7,
+                    "base": {"ref": "master"},
+                    "head": {"sha": "a" * 40},
+                },
+            }
+            body = json.dumps(payload).encode()
+            sig = "sha256=" + hmac.new(b"fork-secret", body, hashlib.sha256).hexdigest()
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{server.server_port}/webhooks/forgejo/fork",
+                data=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-GitHub-Event": "pull_request",
+                    "X-Hub-Signature-256": sig,
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req) as response:
+                self.assertEqual(response.status, 202)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+        hint = self.jobs.for_repository("fork").claim_reconciliation()
+        self.assertIsNotNone(hint)
+        self.assertEqual(hint["number"], 7)

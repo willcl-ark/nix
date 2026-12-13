@@ -1,7 +1,7 @@
 """Capture remote discussion evidence for offline review."""
 
 from datetime import datetime, timezone
-from . import bkb, forgejo
+from . import bkb, discussions
 from ralph.evidence import ToolFailure
 from ralph.research import SCHEMA_VERSION, _args, _entry_key, _parse_time, validate
 
@@ -36,11 +36,11 @@ def _capture_call(
             else:
                 output = bkb.get_document(**arguments, sources=sources, notices=notices)
         elif name == "search_discussions":
-            output = forgejo.search_discussions(
+            output = discussions.search_discussions(
                 bot_config, arguments["query"], current_pr, cutoff=cutoff
             )
         elif name == "read_discussion":
-            output = forgejo.read_discussion(
+            output = discussions.read_discussion(
                 bot_config,
                 arguments["number"],
                 current_pr,
@@ -49,7 +49,7 @@ def _capture_call(
                 notices=notices,
             )
         elif name == "read_current_pr_discussion":
-            output = forgejo.read_current_pr_discussion(
+            output = discussions.read_current_pr_discussion(
                 bot_config,
                 current_pr,
                 arguments["kind"],
@@ -60,7 +60,7 @@ def _capture_call(
                 notices=notices,
             )
         elif name == "read_github_discussion":
-            output = forgejo.read_github_discussion(
+            output = discussions.read_github_discussion(
                 bot_config,
                 arguments["url"],
                 arguments["kind"],

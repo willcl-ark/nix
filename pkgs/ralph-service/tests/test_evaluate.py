@@ -236,7 +236,11 @@ class EvaluateTests(unittest.TestCase):
 
         with (
             patch.object(forgejo, "forgejo_request", return_value=details) as request,
-            patch.object(forgejo, "public_discussion_request", side_effect=discussion),
+            patch.object(
+                evaluate.discussions,
+                "public_discussion_request",
+                side_effect=discussion,
+            ),
         ):
             path = evaluate.capture_case(
                 token,

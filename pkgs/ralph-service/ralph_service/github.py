@@ -19,6 +19,26 @@ def neutralize_mentions(body):
     return MENTION.sub("@\u200b", body)
 
 
+MAX_GITHUB_RESPONSE_BYTES = 500_000
+
+
+def github_get_bounded(path, token=None, *, max_bytes=MAX_GITHUB_RESPONSE_BYTES):
+    """Read a bounded JSON payload from the GitHub REST API."""
+    request = urllib.request.Request(
+        "https://api.github.com" + path,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "ralph/1.0",
+            **({"Authorization": f"Bearer {token}"} if token else {}),
+        },
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        content = response.read(max_bytes + 1)
+    if len(content) > max_bytes:
+        raise ValueError("GitHub response exceeds context limit")
+    return json.loads(content)
+
+
 def github_request(token, path, method="GET", data=None):
     request = urllib.request.Request(
         "https://api.github.com" + path,

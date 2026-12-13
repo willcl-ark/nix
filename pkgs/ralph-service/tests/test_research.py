@@ -4,13 +4,13 @@ from unittest.mock import patch
 
 from ralph import research as frozen_research
 from ralph.evidence import ToolFailure
-from ralph_service import bkb, forgejo, research
+from ralph_service import bkb, discussions, research
 
 
 class ResearchEvidenceTests(unittest.TestCase):
     def test_unavailable_capture_remains_unavailable_on_replay(self):
         with patch.object(
-            forgejo,
+            discussions,
             "read_current_pr_discussion",
             side_effect=ToolFailure("unavailable", "Missing discussion"),
         ):
@@ -38,7 +38,7 @@ class ResearchEvidenceTests(unittest.TestCase):
         with (
             patch.object(bkb, "search", return_value="Frozen evidence"),
             patch.object(
-                forgejo, "read_current_pr_discussion", return_value="Comments"
+                discussions, "read_current_pr_discussion", return_value="Comments"
             ),
         ):
             evidence = research.capture(
@@ -123,7 +123,7 @@ class ResearchEvidenceTests(unittest.TestCase):
 
     def test_capture_freezes_current_pr_discussion_with_cutoff_metadata(self):
         with patch.object(
-            forgejo,
+            discussions,
             "public_discussion_request",
             side_effect=lambda _config, path: self.request(path),
         ):

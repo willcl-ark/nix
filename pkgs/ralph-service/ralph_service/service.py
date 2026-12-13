@@ -19,6 +19,7 @@ from ralph import trace as core_trace
 from . import (
     comments,
     delivery,
+    discussions,
     forgejo,
     github,
     history,
@@ -424,7 +425,7 @@ def process_job(
                 content = saved["content"]
                 saved["run"]["repository_id"] = bot_config.repo_id
                 saved["run"]["repository"] = bot_config.repository
-                saved["run"]["review_completed_at"] = forgejo._retrieved_at()
+                saved["run"]["review_completed_at"] = discussions._retrieved_at()
                 saved["run"]["review_scope"] = {
                     "repository": bot_config.repository_url,
                     "number": number,
@@ -628,7 +629,7 @@ def process_job(
                     "attempt": {},
                     "metrics": runtime.metrics() if runtime else {},
                     "review_context": expected_context or {"base_ref": base_ref},
-                    "review_completed_at": forgejo._retrieved_at(),
+                    "review_completed_at": discussions._retrieved_at(),
                     "repository_id": bot_config.repo_id,
                     "repository": bot_config.repository,
                 },

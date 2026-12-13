@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from ralph import backports
-from ralph_service import forgejo, repository
+from ralph_service import repository
 
 
 class BackportAcquisitionTests(unittest.TestCase):
@@ -17,7 +17,7 @@ class BackportAcquisitionTests(unittest.TestCase):
             patch.object(
                 backports, "collect", return_value={"complete": True, "limitations": []}
             ) as collector,
-            patch.object(forgejo, "_github_api", side_effect=api),
+            patch.object(repository.github, "github_get_bounded", side_effect=api),
             patch.object(repository.local, "resolve_commit", return_value="a" * 40),
             patch.object(repository.local, "verify_local_objects", side_effect=verify),
             patch.object(repository.local, "git") as git,

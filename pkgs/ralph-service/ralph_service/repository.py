@@ -6,6 +6,8 @@ from pathlib import Path
 from ralph import model
 from ralph import repository as local
 
+from . import github
+
 
 class FetchError(Exception):
     """Required remote acquisition failed before model execution."""
@@ -121,8 +123,6 @@ def collect_backport_evidence(snapshot, metadata, bot_config, ref_prefix, token=
 
     from ralph import backports
 
-    from . import forgejo
-
     if backports.classify(snapshot, metadata)["mode"] != "backport":
         return None
     requests = backports.source_requests(snapshot, metadata)
@@ -143,7 +143,7 @@ def collect_backport_evidence(snapshot, metadata, bot_config, ref_prefix, token=
     def request(source, path):
         if source not in allowed:
             raise ValueError("source repository is not allowed")
-        return forgejo._github_api(f"/repos/{source}" + path, token)
+        return github.github_get_bounded(f"/repos/{source}" + path, token)
 
     verified = set()
 

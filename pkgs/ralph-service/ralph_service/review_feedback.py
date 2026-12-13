@@ -7,7 +7,7 @@ import subprocess
 
 from ralph import trace
 
-from . import forgejo
+from . import discussions, github
 from .followup_runner import completed_jobs, history_before
 
 MAX_PAGES = 5
@@ -27,7 +27,7 @@ def _comments(bot_config, number, cutoff, token):
         base = f"/repos/{github_repo}"
 
         def request(path):
-            return forgejo._github_api(path, token)
+            return github.github_get_bounded(path, token)
 
         pull = request(f"{base}/pulls/{number}")
         paths = [
@@ -39,7 +39,7 @@ def _comments(bot_config, number, cutoff, token):
     else:
 
         def request(path):
-            return forgejo.public_discussion_request(bot_config, path)
+            return discussions.public_discussion_request(bot_config, path)
 
         pull = request(f"/pulls/{number}")
         if not isinstance(pull, dict):
@@ -68,8 +68,8 @@ def _comments(bot_config, number, cutoff, token):
             return
         if (
             user.get("id") != author_id
-            or forgejo._is_bot_comment(item, bot_config)
-            or not forgejo._visible_before_cutoff(item, cutoff)
+            or discussions._is_bot_comment(item, bot_config)
+            or not discussions._visible_before_cutoff(item, cutoff)
         ):
             return
         if not github_repo and (
@@ -90,7 +90,8 @@ def _comments(bot_config, number, cutoff, token):
         record = {
             "id": f"{kind}:{item.get('id')}",
             "kind": kind,
-            "url": item.get("html_url") or forgejo.pull_request_url(bot_config, number),
+            "url": item.get("html_url")
+            or discussions.pull_request_url(bot_config, number),
             "body": body,
             "author_id": author_id,
             "updated_at": item.get("updated_at")
@@ -167,13 +168,13 @@ def collect_review_feedback(
         if (row["review_result"].get("run", {}).get("review_scope", scope) == scope)
     ]
     if cutoff and historical_cutoff:
-        cutoff_time = forgejo._parse_time(cutoff)
+        cutoff_time = discussions._parse_time(cutoff)
         history = [
             row
             for row in history
             if cutoff_time is not None
             and (
-                moment := forgejo._parse_time(
+                moment := discussions._parse_time(
                     row["review_result"].get("run", {}).get("review_completed_at")
                 )
             )
@@ -267,7 +268,7 @@ def collect_review_feedback(
         **scope,
         "repository": bot_config.github_repository or bot_config.repository,
         "new_head": head_sha,
-        "cutoff": cutoff or forgejo._retrieved_at(),
+        "cutoff": cutoff or discussions._retrieved_at(),
         "findings": list(previous.values()),
         "comments": [],
         "revisions": {
