@@ -462,6 +462,18 @@ in
         example = "https://review.fish.foo/formal";
         description = "Public HTTP URL serving reportDir/formal.";
       };
+      baselineCheck = {
+        enable = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = "Run a periodic zero-LLM baseline compile and DoS manifest check against Core master.";
+        };
+        onCalendar = lib.mkOption {
+          type = lib.types.str;
+          default = "*-*-* 05:00:00 UTC";
+          description = "systemd OnCalendar schedule for the baseline drift check.";
+        };
+      };
     };
 
     user = lib.mkOption {
@@ -1045,5 +1057,83 @@ in
         RestrictRealtime = true;
       };
     };
+
+    systemd.services.ralph-formal-baseline =
+      lib.mkIf (cfg.formal.enable && cfg.formal.baselineCheck.enable)
+        {
+          description = "ralph formal-methods baseline drift check against Core master";
+          after = [ "network-online.target" ];
+          wants = [ "network-online.target" ];
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${lib.getExe' cfg.package "ralph-formal"} ${
+              lib.escapeShellArgs (
+                [
+                  "baseline-check"
+                  "--state-dir"
+                  cfg.stateDir
+                  "--repositories"
+                  registryFile
+                  "--repository"
+                  cfg.formal.repository
+                  "--formal-shell"
+                  (lib.getExe cfg.formal.environment)
+                  "--formal-repo-url"
+                  cfg.formal.formalMethodsRepo
+                ]
+                ++ lib.optionals (cfg.formal.formalMethodsTokenFile != null) [
+                  "--formal-repo-token-file"
+                  cfg.formal.formalMethodsTokenFile
+                ]
+              )
+            }";
+            User = cfg.user;
+            Group = cfg.group;
+            WorkingDirectory = "${cfg.stateDir}/formal";
+            Slice = "system.slice";
+            KillMode = "control-group";
+            TimeoutStartSec = "30m";
+            TimeoutStopSec = "15s";
+            CPUQuota = "600%";
+            CPUWeight = 20;
+            Nice = 19;
+            IOSchedulingClass = "idle";
+            MemoryMax = "16G";
+            MemorySwapMax = "0";
+            TasksMax = 256;
+            LimitCORE = 0;
+            NoNewPrivileges = true;
+            ProtectSystem = "strict";
+            ProtectHome = true;
+            TemporaryFileSystem = "/bin:ro";
+            BindReadOnlyPaths = [
+              "${pkgs.bash}/bin/sh:/bin/sh"
+              "${pkgs.bash}/bin/bash:/bin/bash"
+            ];
+            ReadWritePaths = [
+              "${cfg.stateDir}/formal"
+              cfg.stateDir
+            ];
+            PrivateTmp = true;
+            PrivateDevices = true;
+            ProtectKernelTunables = true;
+            ProtectKernelModules = true;
+            ProtectControlGroups = true;
+            RestrictSUIDSGID = true;
+            LockPersonality = true;
+            MemoryDenyWriteExecute = false;
+            RestrictRealtime = true;
+          };
+        };
+
+    systemd.timers.ralph-formal-baseline =
+      lib.mkIf (cfg.formal.enable && cfg.formal.baselineCheck.enable)
+        {
+          wantedBy = [ "timers.target" ];
+          timerConfig = {
+            OnCalendar = cfg.formal.baselineCheck.onCalendar;
+            Persistent = true;
+          };
+        };
   };
 }
