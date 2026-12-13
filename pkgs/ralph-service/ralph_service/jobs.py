@@ -22,6 +22,29 @@ def _profile_name(identity):
     return None
 
 
+def _result_metadata(result):
+    if not isinstance(result, dict):
+        return None, None
+    run = result.get("run")
+    review_status = None
+    if isinstance(run, dict):
+        if run.get("skipped"):
+            review_status = "skipped"
+        elif isinstance(run.get("status"), str):
+            review_status = run["status"]
+    output = result.get("output")
+    exports = output.get("exports") if isinstance(output, dict) else None
+    findings = exports.get("findings") if isinstance(exports, dict) else None
+    if not isinstance(findings, list):
+        return review_status, None
+    counts = {}
+    for item in findings:
+        if isinstance(item, dict) and isinstance(item.get("severity"), str):
+            severity = item["severity"]
+            counts[severity] = counts.get(severity, 0) + 1
+    return review_status, json.dumps(counts, sort_keys=True)
+
+
 SCHEMA_VERSION = 2
 DELIVERY_RETRY_SECONDS = (60, 300, 900, 3600)
 MAX_DELIVERY_ATTEMPTS = 28
@@ -109,6 +132,10 @@ class JobStore:
                     review_result TEXT,
                     token TEXT,
                     error TEXT,
+                    created_at INTEGER,
+                    completed_at INTEGER,
+                    review_status TEXT,
+                    finding_counts TEXT,
                     UNIQUE(repo_id, number, generation)
                 )
             """)
@@ -126,6 +153,14 @@ class JobStore:
                     "job database needs explicit engine migration; "
                     "run ralph-service --state-dir DIR --migrate-state"
                 )
+            for column, definition in (
+                ("created_at", "INTEGER"),
+                ("completed_at", "INTEGER"),
+                ("review_status", "TEXT"),
+                ("finding_counts", "TEXT"),
+            ):
+                if column not in columns:
+                    db.execute(f"ALTER TABLE jobs ADD COLUMN {column} {definition}")
             db.execute("""
                 CREATE UNIQUE INDEX IF NOT EXISTS jobs_one_pending_per_pr
                     ON jobs(repo_id, number) WHERE status = 'pending'
@@ -220,6 +255,11 @@ class JobStore:
             if job["engine_identity"] is not None
             else None
         )
+        job["finding_counts"] = (
+            json.loads(job["finding_counts"])
+            if job.get("finding_counts") is not None
+            else None
+        )
         return job
 
     def enqueue(
@@ -302,7 +342,7 @@ class JobStore:
                 """
                 UPDATE jobs SET generation = ?, base_ref = ?, head = ?,
                     action = ?, force = ?, engine_identity = ?,
-                    attempts = 0, error = NULL
+                    attempts = 0, error = NULL, created_at = ?
                 WHERE id = ?
             """,
                 (
@@ -312,25 +352,28 @@ class JobStore:
                     action,
                     int(force),
                     identity,
+                    int(time.time()),
                     pending["id"],
                 ),
             )
             return True
 
+        now = int(time.time())
         if latest and latest["status"] == "retry":
             db.execute(
                 """
-                UPDATE jobs SET status = 'superseded', next_attempt = 0
+                UPDATE jobs SET status = 'superseded', next_attempt = 0,
+                    completed_at = ?
                 WHERE id = ?
             """,
-                (latest["id"],),
+                (now, latest["id"]),
             )
         generation = latest["generation"] + 1 if latest else 1
         db.execute(
             """
             INSERT INTO jobs (repo_id, number, generation, base_ref, head, action,
-                              force, engine_identity, status)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+                              force, engine_identity, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
         """,
             (
                 self.repo_id,
@@ -341,6 +384,7 @@ class JobStore:
                 action,
                 int(force),
                 identity,
+                now,
             ),
         )
         return True
@@ -644,13 +688,15 @@ class JobStore:
         """Commit the review payload before attempting to publish it."""
         self._check_job(job)
         payload = json.dumps(result)
+        review_status, finding_counts = _result_metadata(result)
         with self._connection(write=True) as db:
             cursor = db.execute(
                 """
-                UPDATE jobs SET review_result = ?
+                UPDATE jobs SET review_result = ?, review_status = ?,
+                    finding_counts = ?
                 WHERE id = ? AND token = ? AND status = 'running'
             """,
-                (payload, job["id"], job["token"]),
+                (payload, review_status, finding_counts, job["id"], job["token"]),
             )
             return cursor.rowcount == 1
 
@@ -720,12 +766,13 @@ class JobStore:
             cursor = db.execute(
                 """
                 UPDATE jobs SET status = ?, token = NULL, error = ?,
-                    next_attempt = 0
+                    next_attempt = 0, completed_at = ?
                 WHERE id = ? AND token = ? AND status = 'running'
             """,
                 (
                     status,
                     str(error) if error is not None else None,
+                    int(time.time()),
                     job["id"],
                     job["token"],
                 ),
@@ -782,12 +829,13 @@ class JobStore:
                     self.retry_max_seconds,
                 )
             next_attempt = time.time() + delay
+        completed_at = int(time.time()) if status != "retry" else None
         db.execute(
             """
             UPDATE jobs SET status = ?, attempts = ?, next_attempt = ?,
-                error = ?, token = NULL WHERE id = ?
+                error = ?, token = NULL, completed_at = ? WHERE id = ?
         """,
-            (status, attempts, next_attempt, str(error), job["id"]),
+            (status, attempts, next_attempt, str(error), completed_at, job["id"]),
         )
         progress.emit(
             "job_retry",

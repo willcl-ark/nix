@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import tempfile
 import unittest
 import urllib.error
@@ -413,6 +414,65 @@ class MultiRepositoryTests(unittest.TestCase):
         self.assertFalse(self.gui.finish_reconciliation(gui, "master", "a" * 40))
         self.assertEqual(self.core.claim()["repo_id"], "core")
         self.assertIsNone(self.gui.claim())
+
+    def test_metadata_columns_track_lifecycle_and_upgrade_existing_table(self):
+        legacy = self.path.parent / "legacy-v2.sqlite3"
+        with sqlite3.connect(legacy) as db:
+            db.execute("""
+                CREATE TABLE jobs (
+                    id INTEGER PRIMARY KEY,
+                    repo_id TEXT NOT NULL,
+                    number INTEGER NOT NULL,
+                    generation INTEGER NOT NULL,
+                    base_ref TEXT NOT NULL,
+                    head TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    force INTEGER NOT NULL,
+                    engine_identity TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    next_attempt REAL NOT NULL DEFAULT 0,
+                    review_result TEXT,
+                    token TEXT,
+                    error TEXT,
+                    UNIQUE(repo_id, number, generation)
+                )
+            """)
+            db.execute("PRAGMA user_version = 2")
+        store = jobs.JobStore(legacy, retry_base_seconds=0)
+        self.assertTrue(
+            store.enqueue(7, "master", "a" * 40, "opened", engine_identity=None)
+        )
+        claimed = store.claim()
+        self.assertIsInstance(claimed["created_at"], int)
+        self.assertIsNone(claimed["completed_at"])
+        self.assertIsNone(claimed["review_status"])
+        self.assertIsNone(claimed["finding_counts"])
+        result = {
+            "run": {"status": "completed", "skipped": False},
+            "output": {
+                "exports": {
+                    "findings": [
+                        {"severity": "major"},
+                        {"severity": "minor"},
+                        {"severity": "major"},
+                    ]
+                }
+            },
+        }
+        self.assertTrue(store.save_result(claimed, result))
+        self.assertTrue(store.complete(claimed))
+        with sqlite3.connect(legacy) as db:
+            row = db.execute(
+                "SELECT created_at, completed_at, review_status, finding_counts "
+                "FROM jobs WHERE id = ?",
+                (claimed["id"],),
+            ).fetchone()
+        self.assertIsInstance(row[0], int)
+        self.assertIsInstance(row[1], int)
+        self.assertGreaterEqual(row[1], row[0])
+        self.assertEqual(row[2], "completed")
+        self.assertEqual(json.loads(row[3]), {"major": 2, "minor": 1})
 
 
 if __name__ == "__main__":
