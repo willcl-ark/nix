@@ -53,7 +53,7 @@ stdenvNoCC.mkDerivation {
 
   installPhase = ''
     runHook preInstall
-    for launcher in bot.py job.py evaluate.py followup.py formal.py monitor.py feedback.py post_mortem.py; do
+    for launcher in bot.py job.py evaluate.py stats.py followup.py formal.py monitor.py feedback.py post_mortem.py; do
       install -Dm755 "$launcher" $out/libexec/ralph-service/"$launcher"
     done
     while IFS= read -r module; do
@@ -118,6 +118,10 @@ stdenvNoCC.mkDerivation {
       ${lib.optionalString (
         ralph.writeVerifierEnvironment != null
       ) "--set-default RALPH_WRITE_VERIFIER_SHELL ${lib.getExe ralph.writeVerifierEnvironment}"}
+    makeWrapper ${python.interpreter} $out/bin/ralph-stats \
+      --add-flags $out/libexec/ralph-service/stats.py \
+      --prefix PYTHONPATH : ${ralph}/libexec/ralph \
+      --prefix PATH : ${lib.makeBinPath [ git ]}
     makeWrapper ${python.interpreter} $out/bin/ralph-followup \
       --add-flags $out/libexec/ralph-service/followup.py \
       --prefix PYTHONPATH : ${ralph}/libexec/ralph \

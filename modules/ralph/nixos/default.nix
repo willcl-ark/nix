@@ -608,10 +608,9 @@ in
         Type = "oneshot";
         User = cfg.user;
         Group = cfg.group;
-        ExecStart = "${cfg.package}/bin/ralph-evaluate ${
+        ExecStart = "${cfg.package}/bin/ralph-stats ${
           lib.escapeShellArgs (
             [
-              "stats"
               "--state-dir"
               cfg.stateDir
               "--report-dir"

@@ -12,7 +12,7 @@ from unittest.mock import patch
 from ralph import config as core_config
 from ralph import engine, pipeline, usage
 from ralph import research as frozen_research
-from ralph_service import config, evaluate, forgejo, github
+from ralph_service import config, evaluate, forgejo, github, stats_cli
 
 
 class StatsCliTests(unittest.TestCase):
@@ -22,9 +22,8 @@ class StatsCliTests(unittest.TestCase):
             state = root / "missing-state"
             reports = root / "public"
             self.assertEqual(
-                evaluate.main(
+                stats_cli.main(
                     [
-                        "stats",
                         "--full",
                         "--state-dir",
                         str(state),
@@ -84,7 +83,7 @@ class StatsCliTests(unittest.TestCase):
                 str(key),
             ]
             with patch.object(
-                evaluate.proxy_usage, "collect_usage", return_value=snapshot
+                stats_cli.proxy_usage, "collect_usage", return_value=snapshot
             ) as collect:
                 self.assertEqual(evaluate.main(args), 0)
             collect.assert_called_once_with(

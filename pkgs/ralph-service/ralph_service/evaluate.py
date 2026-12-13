@@ -19,14 +19,10 @@ from . import (
     config,
     discussions,
     forgejo,
-    history,
-    proxy_usage,
     repository,
     research,
     review_feedback,
-    stats,
-    stats_page,
-    stats_cache,
+    stats_cli,
 )
 from ralph import repository as local_repository
 from ralph import engine, runner, upstream
@@ -1064,17 +1060,7 @@ def main(argv=None):
     dashboard = commands.add_parser(
         "stats", help="write public production review statistics"
     )
-    dashboard.add_argument("--state-dir", type=Path, required=True)
-    dashboard.add_argument("--report-dir", type=Path, required=True)
-    dashboard.add_argument("--repository-url")
-    dashboard.add_argument("--repositories", type=Path)
-    dashboard.add_argument("--report-base-url", required=True)
-    dashboard.add_argument("--archive-base-url", required=True)
-    dashboard.add_argument(
-        "--full", action="store_true", help="rebuild all cached statistics and history"
-    )
-    dashboard.add_argument("--proxy-management-url")
-    dashboard.add_argument("--proxy-management-key-file", type=Path)
+    stats_cli.add_arguments(dashboard)
     args = parser.parse_args(argv)
 
     if args.command == "capture":
@@ -1137,46 +1123,7 @@ def main(argv=None):
         print(json.dumps(summarize_runs(args.runs), sort_keys=True))
         return 0
     if args.command == "stats":
-        if bool(args.proxy_management_url) != bool(args.proxy_management_key_file):
-            parser.error("proxy management URL and key file must be supplied together")
-        with stats_cache.Cache(args.state_dir / "stats", full=args.full) as cache:
-            summary = stats.collect_stats(
-                args.state_dir,
-                args.report_dir,
-                cache=cache,
-                repositories=config.load_repositories(args.repositories)
-                if args.repositories
-                else None,
-            )
-            if args.proxy_management_url:
-                try:
-                    key = args.proxy_management_key_file.read_text().strip()
-                    summary["subscriptions"] = proxy_usage.collect_usage(
-                        args.proxy_management_url, key
-                    )
-                except OSError:
-                    summary["subscriptions"] = {
-                        "checked_at": summary["generated_at"],
-                        "status": "unavailable",
-                        "accounts": [],
-                    }
-            else:
-                summary["subscriptions"] = {"status": "not_configured", "accounts": []}
-            history.save_history(
-                args.report_dir,
-                cache_dir=cache.directory,
-                full=cache.full,
-                report_base_url=args.report_base_url,
-                archive_base_url=args.archive_base_url,
-            )
-            stats_page.save_stats(
-                args.report_dir / "stats",
-                summary,
-                args.repository_url,
-                args.report_base_url,
-                archive_base_url=args.archive_base_url,
-            )
-        return 0
+        return stats_cli.run(args, parser)
 
     api_key = read_secret(args.openai_key_file, "OpenAI key")
     ledger = usage_tracking.Ledger(args.state_dir / "usage.sqlite3")
