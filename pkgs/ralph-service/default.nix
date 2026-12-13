@@ -56,9 +56,9 @@ stdenvNoCC.mkDerivation {
     for launcher in bot.py job.py evaluate.py followup.py formal.py monitor.py feedback.py post_mortem.py; do
       install -Dm755 "$launcher" $out/libexec/ralph-service/"$launcher"
     done
-    for module in ralph_service/*.py ralph_service/*.css ralph_service/*.js; do
-      install -Dm644 "$module" $out/libexec/ralph-service/"$module"
-    done
+    while IFS= read -r module; do
+      install -Dm644 "$module" "$out/libexec/ralph-service/$module"
+    done < <(find ralph_service -type f \( -name '*.py' -o -name '*.css' -o -name '*.js' \) | sort)
     for audit in audits/*.md; do
       install -Dm644 "$audit" $out/libexec/ralph-service/"$audit"
     done
@@ -147,6 +147,7 @@ stdenvNoCC.mkDerivation {
           bash
           util-linux
           systemd
+          nix
         ]
       }
     runHook postInstall

@@ -509,7 +509,7 @@ class FormalVerificationTests(unittest.TestCase):
             def pass_all(_shell, args, **_kwargs):
                 return subprocess.CompletedProcess(args, 0, "", "")
 
-            with patch.object(formal, "_run_shell_cmd", side_effect=fail_link):
+            with patch.object(formal.baseline, "_run_shell_cmd", side_effect=fail_link):
                 res1 = formal.run_baseline_check(
                     state_dir=state_dir,
                     repositories_file=repos_file,
@@ -535,7 +535,7 @@ class FormalVerificationTests(unittest.TestCase):
             self.assertIn("mempool", notices[0])
 
             # Recovery sends one healthy notice.
-            with patch.object(formal, "_run_shell_cmd", side_effect=pass_all):
+            with patch.object(formal.baseline, "_run_shell_cmd", side_effect=pass_all):
                 res3 = formal.run_baseline_check(
                     state_dir=state_dir,
                     repositories_file=repos_file,
@@ -704,7 +704,7 @@ class FormalVerificationTests(unittest.TestCase):
                 calls.append(args)
                 return subprocess.CompletedProcess(args, 0, "", "")
 
-            with patch.object(formal, "_run_shell_cmd", side_effect=fake_cmd):
+            with patch.object(formal.runner, "_run_shell_cmd", side_effect=fake_cmd):
                 res1 = formal.prepare_lean_package_caches(formal_dir, fm1)
                 self.assertIn("secp256k1", res1)
                 self.assertEqual(calls, [["lake", "exe", "cache", "get"]])

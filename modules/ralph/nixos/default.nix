@@ -17,35 +17,16 @@ let
     import re
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--state-dir", type=Path, required=True)
+    parser.add_argument("--attempts-dir", type=Path, required=True)
+    parser.add_argument("--bin-name", choices=("ralph-job", "ralph-formal"), required=True)
     parser.add_argument("--instance", required=True)
     args = parser.parse_args()
     if not re.fullmatch(r"[1-9][0-9]*-[0-9a-f]{32}", args.instance):
         parser.error("invalid job instance")
-    manifest = args.state_dir / "attempts" / args.instance / "manifest.json"
+    manifest = args.attempts_dir / args.instance / "manifest.json"
     executable = json.loads(manifest.read_text())["executable"]
-    if not re.fullmatch(r"/nix/store/[a-z0-9]{32}-[^/]+/bin/ralph-job", executable):
+    if not re.fullmatch(rf"/nix/store/[a-z0-9]{{32}}-[^/]+/bin/{re.escape(args.bin_name)}", executable):
         parser.error("job executable must be a pinned Nix store package")
-    os.execv(executable, [executable, "run", str(manifest)])
-  '';
-  formalJobLauncher = pkgs.writeScriptBin "ralph-formal-job-launch" ''
-    #!${pkgs.python3}/bin/python3
-    import argparse
-    import json
-    import os
-    from pathlib import Path
-    import re
-
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--state-dir", type=Path, required=True)
-    parser.add_argument("--instance", required=True)
-    args = parser.parse_args()
-    if not re.fullmatch(r"[1-9][0-9]*-[0-9a-f]{32}", args.instance):
-        parser.error("invalid formal job instance")
-    manifest = args.state_dir / "formal" / "attempts" / args.instance / "manifest.json"
-    executable = json.loads(manifest.read_text())["executable"]
-    if not re.fullmatch(r"/nix/store/[a-z0-9]{32}-[^/]+/bin/ralph-formal", executable):
-        parser.error("formal job executable must be a pinned Nix store package")
     os.execv(executable, [executable, "run", str(manifest)])
   '';
   defaultPackage = pkgs.callPackage ../../../pkgs/ralph-service {
@@ -873,7 +854,7 @@ in
       };
       serviceConfig = {
         Type = "exec";
-        ExecStart = "${jobLauncher}/bin/ralph-job-launch --state-dir ${lib.escapeShellArg cfg.stateDir} --instance %i";
+        ExecStart = "${jobLauncher}/bin/ralph-job-launch --attempts-dir ${lib.escapeShellArg "${cfg.stateDir}/attempts"} --bin-name ralph-job --instance %i";
         User = cfg.user;
         Group = cfg.group;
         WorkingDirectory = cfg.stateDir;
@@ -1009,7 +990,7 @@ in
       stopIfChanged = false;
       serviceConfig = {
         Type = "oneshot";
-        ExecStart = "${formalJobLauncher}/bin/ralph-formal-job-launch --state-dir ${lib.escapeShellArg cfg.stateDir} --instance %i";
+        ExecStart = "${jobLauncher}/bin/ralph-job-launch --attempts-dir ${lib.escapeShellArg "${cfg.stateDir}/formal/attempts"} --bin-name ralph-formal --instance %i";
         User = cfg.user;
         Group = cfg.group;
         WorkingDirectory = "${cfg.stateDir}/formal";
