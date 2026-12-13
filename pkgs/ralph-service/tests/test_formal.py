@@ -68,7 +68,7 @@ def _make_formal_repo(root):
     (repo / "models" / "mempool" / "specs" / "Mempool.tla").write_text(
         "---- MODULE Mempool ----\n====\n"
     )
-    # Lean-only model without specs/ should be skipped while Lean is disabled.
+    # Lean-only model without specs/ is also matched once Lean 4 is enabled.
     (repo / "models" / "leanonly" / "lean").mkdir(parents=True)
     (repo / "models" / "leanonly" / "scope").write_text("lean txmempool.cpp Foo\n")
     _git(repo, "add", ".")
@@ -77,11 +77,11 @@ def _make_formal_repo(root):
 
 
 class FormalVerificationTests(unittest.TestCase):
-    def test_match_models_matches_tla_scope_and_skips_lean_only(self):
+    def test_match_models_matches_tla_and_lean_scopes(self):
         with tempfile.TemporaryDirectory() as tmp:
             fm = _make_formal_repo(tmp)
             self.assertEqual(
-                formal.match_models(fm, ["src/txmempool.cpp"]), ["mempool"]
+                formal.match_models(fm, ["src/txmempool.cpp"]), ["leanonly", "mempool"]
             )
             self.assertEqual(formal.match_models(fm, ["src/unrelated.cpp"]), [])
 

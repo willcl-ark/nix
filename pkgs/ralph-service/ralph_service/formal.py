@@ -156,7 +156,7 @@ def _parse_diff_touched(diff_text):
 
 
 def match_models_for_diff(formal_repo, diff_text):
-    """Return sorted TLA+ model names whose scoped symbols/headers are touched by diff_text."""
+    """Return sorted TLA+/Lean model names whose scoped symbols/headers are touched by diff_text."""
     models_dir = Path(formal_repo) / "models"
     if not models_dir.is_dir():
         return []
@@ -169,8 +169,8 @@ def match_models_for_diff(formal_repo, diff_text):
         if not model_dir.is_dir():
             continue
         scope_file = model_dir / "scope"
-        specs_dir = model_dir / "specs"
-        if not scope_file.is_file() or not specs_dir.is_dir():
+        has_model = (model_dir / "specs").is_dir() or (model_dir / "lean").is_dir()
+        if not scope_file.is_file() or not has_model:
             continue
         hit = False
         for raw_line in scope_file.read_text(
@@ -206,7 +206,7 @@ def match_models_for_diff(formal_repo, diff_text):
 
 
 def match_models(formal_repo, changed_paths):
-    """Return sorted TLA+ model names whose scope covers any changed path."""
+    """Return sorted TLA+/Lean model names whose scope covers any changed path."""
     models_dir = Path(formal_repo) / "models"
     if not models_dir.is_dir():
         return []
@@ -222,8 +222,8 @@ def match_models(formal_repo, changed_paths):
         if not model_dir.is_dir():
             continue
         scope_file = model_dir / "scope"
-        specs_dir = model_dir / "specs"
-        if not scope_file.is_file() or not specs_dir.is_dir():
+        has_model = (model_dir / "specs").is_dir() or (model_dir / "lean").is_dir()
+        if not scope_file.is_file() or not has_model:
             continue
         for raw_line in scope_file.read_text(
             encoding="utf-8", errors="replace"
@@ -600,9 +600,9 @@ the checked-out PR branch in $BITCOIN_CORE (`{base_sha[:12]}..{head_sha[:12]}`).
 - `BITCOIN_CORE`, `BITCOIN_BUILD`, `SCHED_BUILD`, `NIX_ENFORCE_PURITY=0`, and a
   non-`/tmp` `TMPDIR` are already set, `/bin/bash` is available, and the Nix
   toolchain (`clang`, `cmake`, `ninja`, `ccache`, `jdk21_headless`, `just`,
-  `which`, `TLA2TOOLS`) is on PATH. Do NOT run `nix develop`.
-- Lean 4 is out of scope for this run; focus strictly on TLA+ (`tlac`) and C++
-  differential links (`link`).
+  `which`, `TLA2TOOLS`, `lean`, `lake`, `leanc`) is on PATH. Do NOT run `nix develop`.
+- Both TLA+ (`tlac`, `link`) and Lean 4 (`just lean <model>`, `link`,
+  `just fuzz-<model> 60`) are enabled.
 - Resource caps are active (`TLAC_THREADS=4`, `TLAC_BFS_JOBS=4`,
   `TLAC_DISK_MEM=4`, `TLAC_BFS_MAX_STATES=50000`, `CMAKE_BUILD_PARALLEL_LEVEL=6`).
   Respect them and do not raise `TLAC_BFS_MAX_STATES`.
@@ -615,11 +615,14 @@ the checked-out PR branch in $BITCOIN_CORE (`{base_sha[:12]}..{head_sha[:12]}`).
 - Do **NOT** exhaustively run every scope-matched model or every heavy round.
   Narrow the list down to the **1-2 models** whose invariants and modeled
   functions are directly affected by the PR diff.
-- Prefer **targeted** `tlac` and `link` runs over `just check-all`:
-  - Inspect `models/<name>/cfgs.py` and `models/<name>/link/configs` and run
-    only the configs/rounds that exercise the PR's changed code paths first.
+- Prefer **targeted** `tlac`, `lean`, and `link` runs over `just check-all`:
+  - For TLA+ models, inspect `models/<name>/cfgs.py` and `models/<name>/link/configs`
+    and run only the configs/rounds that exercise the PR's changed code paths first.
   - Skip heavy unrelated rounds (e.g., large multi-node crash/variation rounds
     unrelated to the changed mechanism) unless a targeted failure points there.
+  - For Lean 4 models (`models/<name>/lean/`), update the Lean spec/proofs, run
+    `just lean <model>`, and run the Lean differential link (`FRESH=1 just link <model>`)
+    or a capped `timeout 120 just fuzz-<model> 60` when applicable.
   - Only run `bfs-link` or `fuzz-tlac` if a directly affected model has them,
     and ALWAYS cap each invocation with `timeout 120` (keeping
     `TLAC_BFS_MAX_STATES=50000`).
@@ -634,13 +637,15 @@ the checked-out PR branch in $BITCOIN_CORE (`{base_sha[:12]}..{head_sha[:12]}`).
    models directly affected by the PR's changed functions and invariants.
 2. `just core` has already been built in `$BITCOIN_BUILD` (only re-run `just core`
    if you edit Core, or run `just core-ipc` only if IPC/mining is touched).
-3. Update the directly affected TLA+ spec(s) (`specs/*.tla`, `cfgs.py`, `.cfg`)
-   and C++ `link/` harnesses in this worktree to faithfully reflect the PR's
-   new behavior. Do NOT weaken existing invariants to hide a violation.
-4. Run `just spec-lint --strict <model>` on every modified model.
+3. Update the directly affected TLA+ spec(s) (`specs/*.tla`, `cfgs.py`, `.cfg`),
+   Lean 4 spec(s) (`lean/*.lean`), and C++ `link/` harnesses in this worktree to
+   faithfully reflect the PR's new behavior. Do NOT weaken existing invariants
+   or proofs (`sorry`) to hide a violation.
+4. Run `just spec-lint --strict <model>` on every modified TLA+ model and
+   `just lean <model>` on every modified Lean 4 model.
 5. Run targeted `just tlac` and `FRESH=1 just link` configs covering the
-   changed behavior (plus `timeout 120` bounded `bfs-link`/`fuzz-tlac` or
-   `dos-*` only when directly relevant to the PR).
+   changed behavior (plus `timeout 120` bounded `bfs-link`/`fuzz-tlac`/`fuzz-<model>`
+   or `dos-*` only when directly relevant to the PR).
 6. Report every real candidate bug with exact C++ `path` and 1-based `line`,
    provenance (`MODEL-FOUND` vs `CODE-READING`), concrete counterexample/trigger,
    impact, and minimal fix. A separate hostile audit pass will challenge every
@@ -1849,7 +1854,7 @@ def run_coordinator(
 
 
 def discover_link_models(formal_repo):
-    """Return sorted TLA+ models with non-IPC C++ link build scripts."""
+    """Return sorted TLA+/Lean models with non-IPC C++ link build scripts."""
     models_dir = Path(formal_repo) / "models"
     if not models_dir.is_dir():
         return []
@@ -1857,15 +1862,12 @@ def discover_link_models(formal_repo):
     for model_dir in sorted(models_dir.iterdir()):
         if not model_dir.is_dir():
             continue
-        specs_dir = model_dir / "specs"
+        has_model = (model_dir / "specs").is_dir() or (model_dir / "lean").is_dir()
         build_sh = model_dir / "link" / "build.sh"
-        if not specs_dir.is_dir() or not build_sh.is_file():
+        if not has_model or not build_sh.is_file():
             continue
         script = build_sh.read_text(encoding="utf-8", errors="replace")
-        if any(
-            marker in script
-            for marker in ("SCHED_BUILD", "build-ipc", "lean_build", "lake")
-        ):
+        if any(marker in script for marker in ("SCHED_BUILD", "build-ipc")):
             continue
         found.append(model_dir.name)
     return found
@@ -2092,7 +2094,7 @@ def run_baseline_check(
             f"formal-baseline-ok:{now}:{core_sha[:12]}",
             f"✅ Formal baseline healthy\n"
             f"Core master: {core_sha[:12]} · formal-methods: {fm_rev[:7]}\n"
-            f"All {len(checked_models)} TLA+ link harnesses and DoS manifest checks passed.",
+            f"All {len(checked_models)} formal link harnesses and DoS manifest checks passed.",
         )
 
     result = {
