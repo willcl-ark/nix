@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ralph import model
-from ralph_service import commands, formal, monitor
+from ralph_service import commands, config, forgejo, formal, monitor
 
 
 def _git(repo, *args):
@@ -212,6 +212,7 @@ class FormalVerificationTests(unittest.TestCase):
 
             self.assertEqual(trace["verdict"], "BUGS FOUND")
             self.assertEqual(len(trace["surviving_findings"]), 1)
+            self.assertEqual(queue.get(job_id)["matched_models"], ["mempool"])
             bundle = report_dir / "formal" / f"36572-{head_sha[:12]}-{job_id}"
             self.assertTrue((bundle / "report.html").is_file())
             self.assertTrue((bundle / "trace.json").is_file())
@@ -307,6 +308,137 @@ class FormalVerificationTests(unittest.TestCase):
                     timeout=30,
                 )
             self.assertIn("permission check failed: denied", str(ctx.exception))
+
+    def test_merge_and_update_forgejo_formal_section_lifecycle(self):
+        bot_cfg = config.BotConfig(
+            origin="http://127.0.0.1:3000/bitcoin/bitcoin.git",
+            repository="bitcoin/bitcoin",
+            forgejo_api="http://127.0.0.1:3000/api/v1/repos/bitcoin/bitcoin",
+            repository_url="https://git.fish.foo/bitcoin/bitcoin",
+            github_repository="bitcoin/bitcoin",
+            comment_marker="<!-- forgejo-review-bot:bitcoin/bitcoin -->",
+        )
+        head_sha = "532ffaa26d0557c149d7efee544f163fdcf84006"
+        base_sha = "f739c7876b81aaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        initial = forgejo.review_body(
+            bot_cfg,
+            base_sha,
+            head_sha,
+            "No issues found.",
+            source_base_sha=base_sha,
+            report_url="https://review.fish.foo/traces/36149.html",
+        )
+        pending_md = formal.render_formal_pending_section(bot_cfg, head_sha)
+        with_pending = formal.merge_formal_section(initial, pending_md)
+        self.assertTrue(forgejo.comment_matches_head({"body": with_pending}, head_sha))
+        self.assertIn("triggered a formal verification round", with_pending)
+        self.assertLess(
+            with_pending.index(formal.FORMAL_SECTION_END),
+            with_pending.index("Reviewed:"),
+        )
+
+        job = {
+            "id": 3,
+            "repo_id": "core",
+            "number": 36149,
+            "head_sha": head_sha,
+            "matched_models": ["chainselect"],
+            "status": "complete",
+            "verdict": "BUGS FOUND",
+            "report_relpath": "36149-532ffaa26d05-3/report.html",
+        }
+        trace_data = {
+            "pass1": {
+                "output": {
+                    "candidates": [{"id": "CS-1", "title": "nSequenceId renumbering"}]
+                }
+            },
+            "surviving_findings": [
+                {
+                    "candidate_id": "CS-1",
+                    "disposition": "should_fix",
+                    "provenance": "MODEL-FOUND",
+                    "path": "src/validation.cpp",
+                    "line": 3824,
+                    "reason": "Reachable on PR head.",
+                    "trigger": "Re-receive pruned block",
+                    "fix": "Guard nSequenceId assignment",
+                }
+            ],
+        }
+        final_md = formal.render_formal_completed_section(
+            bot_cfg,
+            job,
+            trace_data=trace_data,
+            report_base_url="https://review.fish.foo/formal",
+            has_patch=True,
+        )
+        with_final = formal.merge_formal_section(with_pending, final_md)
+        self.assertNotIn("triggered a formal verification round", with_final)
+        self.assertIn("### Formal verification (TLA+): Bugs found", with_final)
+        self.assertIn(
+            f"https://github.com/bitcoin/bitcoin/blob/{head_sha}/src/validation.cpp#L3824",
+            with_final,
+        )
+        self.assertIn(
+            "https://review.fish.foo/formal/36149-532ffaa26d05-3/model.patch",
+            with_final,
+        )
+        self.assertEqual(with_final.count(formal.FORMAL_SECTION_START), 1)
+        self.assertEqual(with_final.count("\n---\n"), 2)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tok = Path(tmp) / "tok"
+            tok.write_text("secret-token\n", encoding="utf-8")
+            repo_entry = {
+                "origin": bot_cfg.origin,
+                "repository": bot_cfg.repository,
+                "forgejo_api": bot_cfg.forgejo_api,
+                "repository_url": bot_cfg.repository_url,
+                "github_repository": bot_cfg.github_repository,
+                "comment_marker": bot_cfg.comment_marker,
+                "forgejo_token_file": str(tok),
+                "bot_login": "ralph",
+            }
+            patched = []
+
+            def fake_request(_cfg, _tok, path, method="GET", payload=None):
+                patched.append((method, path, payload))
+                return {"id": 42}
+
+            with (
+                patch.object(
+                    forgejo,
+                    "find_comment",
+                    return_value={"id": 42, "body": with_pending},
+                ),
+                patch.object(forgejo, "forgejo_request", side_effect=fake_request),
+            ):
+                self.assertTrue(
+                    formal.update_forgejo_formal_section(
+                        repo_entry, "core", 36149, head_sha, final_md
+                    )
+                )
+            self.assertEqual(len(patched), 1)
+            self.assertEqual(patched[0][0], "PATCH")
+            self.assertEqual(patched[0][1], "/issues/comments/42")
+
+            # Must not overwrite a comment belonging to a newer commit.
+            patched.clear()
+            with (
+                patch.object(
+                    forgejo,
+                    "find_comment",
+                    return_value={"id": 42, "body": with_pending},
+                ),
+                patch.object(forgejo, "forgejo_request", side_effect=fake_request),
+            ):
+                self.assertFalse(
+                    formal.update_forgejo_formal_section(
+                        repo_entry, "core", 36149, "0" * 40, final_md
+                    )
+                )
+            self.assertEqual(patched, [])
 
 
 if __name__ == "__main__":

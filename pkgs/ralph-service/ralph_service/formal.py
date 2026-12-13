@@ -21,7 +21,7 @@ from urllib.parse import quote
 
 from ralph import agy, model, protocol, repository
 
-from . import config
+from . import config, forgejo
 
 LOGGER = logging.getLogger(__name__)
 
@@ -32,6 +32,8 @@ PASS1_TIMEOUT_SECONDS = 2400
 PASS2_TIMEOUT_SECONDS = 900
 MAX_PATCH_BYTES = 1024 * 1024
 _POLL_SECONDS = 0.25
+FORMAL_SECTION_START = "<!-- ralph-formal:start -->"
+FORMAL_SECTION_END = "<!-- ralph-formal:end -->"
 
 _FORMAL_AGY_SETTINGS = {
     "agentMode": "",
@@ -286,14 +288,28 @@ class FormalQueue:
                 "source": row[7],
             }
 
-    def complete(self, job_id, *, verdict, report_relpath):
+    def complete(self, job_id, *, verdict, report_relpath, matched_models=None):
         now = int(time.time())
         with closing(self._connect()) as db, db:
-            db.execute(
-                "UPDATE formal_jobs SET status = 'complete', verdict = ?, "
-                "report_relpath = ?, error = NULL, completed_at = ? WHERE id = ?",
-                (verdict, report_relpath, now, job_id),
-            )
+            if matched_models:
+                db.execute(
+                    "UPDATE formal_jobs SET status = 'complete', verdict = ?, "
+                    "report_relpath = ?, matched_models_json = ?, error = NULL, "
+                    "completed_at = ? WHERE id = ?",
+                    (
+                        verdict,
+                        report_relpath,
+                        json.dumps(list(matched_models)),
+                        now,
+                        job_id,
+                    ),
+                )
+            else:
+                db.execute(
+                    "UPDATE formal_jobs SET status = 'complete', verdict = ?, "
+                    "report_relpath = ?, error = NULL, completed_at = ? WHERE id = ?",
+                    (verdict, report_relpath, now, job_id),
+                )
 
     def fail(self, job_id, error):
         now = int(time.time())
@@ -927,6 +943,230 @@ def write_formal_index(formal_report_dir, recent_jobs):
     (formal_report_dir / "index.html").write_text(content, encoding="utf-8")
 
 
+def _code_base_url(bot_config):
+    if bot_config.github_repository:
+        return f"https://github.com/{bot_config.github_repository}", "blob"
+    return bot_config.repository_url.rstrip("/"), "src/commit"
+
+
+def merge_formal_section(comment_body, section_markdown):
+    """Insert or replace the delimited formal verification section in a comment."""
+    block = f"{FORMAL_SECTION_START}\n{section_markdown.strip()}\n{FORMAL_SECTION_END}"
+    start = comment_body.find(FORMAL_SECTION_START)
+    end = comment_body.find(FORMAL_SECTION_END)
+    if start != -1 and end != -1 and start < end:
+        end_pos = end + len(FORMAL_SECTION_END)
+        return comment_body[:start] + block + comment_body[end_pos:]
+    footer_marker = "\n\n---\n\nReviewed:"
+    footer_idx = comment_body.find(footer_marker)
+    if footer_idx != -1:
+        return (
+            comment_body[:footer_idx]
+            + "\n\n---\n\n"
+            + block
+            + comment_body[footer_idx:]
+        )
+    return comment_body.rstrip() + "\n\n---\n\n" + block + "\n"
+
+
+def render_formal_pending_section(bot_config, head_sha):
+    code_url, _ = _code_base_url(bot_config)
+    commit_link = f"[`{head_sha[:12]}`](<{code_url}/commit/{head_sha}>)"
+    return (
+        "### Formal verification (TLA+)\n\n"
+        f"This run has triggered a formal verification round for {commit_link}; "
+        "results will be published here upon completion."
+    )
+
+
+def render_formal_completed_section(
+    bot_config, job, *, trace_data=None, report_base_url="", has_patch=False
+):
+    code_url, tree = _code_base_url(bot_config)
+    head_sha = job["head_sha"]
+    commit_link = f"[`{head_sha[:12]}`](<{code_url}/commit/{head_sha}>)"
+
+    if job.get("status") != "complete":
+        return (
+            "### Formal verification (TLA+): Incomplete\n\n"
+            f"Formal verification did not complete for {commit_link}; "
+            "the review above is unaffected."
+        )
+
+    relpath = job.get("report_relpath") or ""
+    report_url = (
+        f"{report_base_url.rstrip('/')}/{relpath}"
+        if report_base_url and relpath
+        else ""
+    )
+    patch_url = ""
+    if has_patch and report_url and relpath.endswith("/report.html"):
+        patch_rel = relpath[: -len("report.html")] + "model.patch"
+        patch_url = f"{report_base_url.rstrip('/')}/{patch_rel}"
+
+    models = job.get("matched_models") or []
+    footer_parts = []
+    if models:
+        footer_parts.append("Models checked: " + ", ".join(f"`{m}`" for m in models))
+    if report_url:
+        footer_parts.append(f"[Formal verification report](<{report_url}>)")
+    if patch_url:
+        footer_parts.append(f"[Model patch](<{patch_url}>)")
+    footer = " · ".join(footer_parts)
+
+    verdict = job.get("verdict") or "CLEAN"
+    if verdict != "BUGS FOUND":
+        lines = [
+            "### Formal verification (TLA+): Clean",
+            "",
+            f"No reachable bugs survived adversarial audit for {commit_link}.",
+        ]
+        if footer:
+            lines.extend(["", footer])
+        return "\n".join(lines)
+
+    titles = {}
+    if isinstance(trace_data, dict):
+        pass1_candidates = ((trace_data.get("pass1") or {}).get("output") or {}).get(
+            "candidates"
+        ) or []
+        for cand in pass1_candidates:
+            if isinstance(cand, dict) and cand.get("id"):
+                titles[cand["id"]] = cand.get("title") or ""
+
+    surviving = (
+        (trace_data.get("surviving_findings") or [])
+        if isinstance(trace_data, dict)
+        else []
+    )
+    lines = ["### Formal verification (TLA+): Bugs found", ""]
+    for finding in surviving:
+        cid = finding.get("candidate_id") or ""
+        title = titles.get(cid) or cid or "Formal finding"
+        disp = finding.get("disposition") or "should_fix"
+        prov = finding.get("provenance") or "MODEL-FOUND"
+        path = (finding.get("path") or "").lstrip("./")
+        line_no = finding.get("line")
+        loc = ""
+        if path and isinstance(line_no, int) and line_no >= 1:
+            loc_url = f"{code_url}/{tree}/{head_sha}/{quote(path, safe='/')}#L{line_no}"
+            loc = f"Location: [`{path}:{line_no}`](<{loc_url}>)"
+        elif path:
+            loc = f"Location: `{path}`"
+        header = (
+            f"- **{title}** (`{disp}`, `{prov}`" + (f", `{cid}`" if cid else "") + ")"
+        )
+        lines.append(header)
+        if loc:
+            lines.append(f"  {loc}")
+        if finding.get("reason"):
+            lines.append(f"  {finding['reason'].strip()}")
+        if finding.get("trigger"):
+            lines.append(f"  Trigger: {finding['trigger'].strip()}")
+        if finding.get("fix"):
+            lines.append(f"  Suggested fix: {finding['fix'].strip()}")
+
+    if not surviving:
+        summary = (
+            ((trace_data.get("pass2") or {}).get("output") or {}).get("summary")
+            if isinstance(trace_data, dict)
+            else ""
+        )
+        lines.append(summary or f"Formal verification reported bugs for {commit_link}.")
+    if footer:
+        lines.extend(["", footer])
+    return "\n".join(lines)
+
+
+def update_forgejo_formal_section(
+    repo_entry, repo_id, number, head_sha, section_markdown
+):
+    """Patch Ralph's existing Forgejo PR comment with formal verification status."""
+    token_file = repo_entry.get("forgejo_token_file")
+    bot_login = repo_entry.get("bot_login")
+    if not token_file or not bot_login:
+        return False
+    try:
+        bot_config = config.repository_config({**repo_entry, "repo_id": repo_id})
+        token = Path(token_file).read_text(encoding="utf-8").strip()
+        if not token:
+            return False
+        comment = forgejo.find_comment(bot_config, token, int(number), bot_login)
+        if not forgejo.comment_matches_head(comment, head_sha):
+            LOGGER.info(
+                "Skipping Forgejo formal update for %s#%s (%s): comment missing or head changed",
+                repo_id,
+                number,
+                head_sha[:12],
+            )
+            return False
+        original = comment.get("body") or ""
+        updated = merge_formal_section(original, section_markdown)
+        if updated == original:
+            return False
+        forgejo.forgejo_request(
+            bot_config,
+            token,
+            f"/issues/comments/{comment['id']}",
+            "PATCH",
+            {"body": updated},
+        )
+        return True
+    except Exception:
+        LOGGER.warning(
+            "Could not update Forgejo formal section for %s#%s",
+            repo_id,
+            number,
+            exc_info=True,
+        )
+        return False
+
+
+def _publish_formal_pending(repositories, job):
+    repo_entry = repositories.get(job["repo_id"])
+    if not repo_entry:
+        return False
+    bot_config = config.repository_config({**repo_entry, "repo_id": job["repo_id"]})
+    section = render_formal_pending_section(bot_config, job["head_sha"])
+    return update_forgejo_formal_section(
+        repo_entry, job["repo_id"], job["number"], job["head_sha"], section
+    )
+
+
+def _publish_formal_finished(repositories, job, report_dir, report_base_url):
+    repo_entry = repositories.get(job["repo_id"])
+    if not repo_entry:
+        return False
+    bot_config = config.repository_config({**repo_entry, "repo_id": job["repo_id"]})
+    trace_data = None
+    has_patch = False
+    relpath = job.get("report_relpath") or ""
+    if job.get("status") == "complete" and relpath:
+        bundle_dir = (Path(report_dir) / "formal" / relpath).parent
+        trace_path = bundle_dir / "trace.json"
+        if trace_path.is_file():
+            try:
+                trace_data = json.loads(trace_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                LOGGER.warning("Could not read formal trace %s", trace_path)
+        patch_path = bundle_dir / "model.patch"
+        if patch_path.is_file():
+            try:
+                has_patch = bool(patch_path.read_text(encoding="utf-8").strip())
+            except OSError:
+                has_patch = False
+    section = render_formal_completed_section(
+        bot_config,
+        job,
+        trace_data=trace_data,
+        report_base_url=report_base_url,
+        has_patch=has_patch,
+    )
+    return update_forgejo_formal_section(
+        repo_entry, job["repo_id"], job["number"], job["head_sha"], section
+    )
+
+
 def enqueue_telegram_notice(state_dir, key, text):
     db_path = Path(state_dir) / "telegram.sqlite3"
     if not db_path.exists():
@@ -1102,8 +1342,19 @@ def run_manifest(manifest_path):
             render_formal_report_html(trace_data, model_patch), encoding="utf-8"
         )
 
+        checked_models = [
+            m.strip()
+            for m in (pass1["output"].get("models_updated") or [])
+            if isinstance(m, str) and m.strip()
+        ] or matched_models
+
         relpath = f"{slug}/report.html"
-        queue.complete(job_id, verdict=verdict, report_relpath=relpath)
+        queue.complete(
+            job_id,
+            verdict=verdict,
+            report_relpath=relpath,
+            matched_models=checked_models,
+        )
         write_formal_index(report_dir, queue.recent_completed())
         return trace_data
     except Exception as exc:
@@ -1119,14 +1370,14 @@ def _poll_manual_requests(state_dir, queue, repositories, formal_repo_dir):
     tg_path = Path(state_dir) / "telegram.sqlite3"
     jobs_path = Path(state_dir) / "jobs.sqlite3"
     if not tg_path.exists() or not jobs_path.exists():
-        return 0
-    enqueued = 0
+        return []
+    enqueued = []
     with closing(sqlite3.connect(tg_path, timeout=30)) as tg, tg:
         has_table = tg.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='formal_requests'"
         ).fetchone()
         if not has_table:
-            return 0
+            return []
         rows = tg.execute(
             "SELECT id, repo_id, number FROM formal_requests "
             "WHERE processed = 0 ORDER BY id ASC"
@@ -1164,7 +1415,7 @@ def _poll_manual_requests(state_dir, queue, repositories, formal_repo_dir):
                     "UPDATE formal_requests SET processed = 1 WHERE id = ?", (req_id,)
                 )
                 continue
-            queue.enqueue(
+            created = queue.enqueue(
                 repo_id=repo_id,
                 number=number,
                 head_sha=head_sha,
@@ -1177,20 +1428,21 @@ def _poll_manual_requests(state_dir, queue, repositories, formal_repo_dir):
             tg.execute(
                 "UPDATE formal_requests SET processed = 1 WHERE id = ?", (req_id,)
             )
-            enqueued += 1
-    return enqueued
+            if created is not None:
+                enqueued.append(queue.get(created))
+    return [job for job in enqueued if job is not None]
 
 
 def _poll_completed_reviews(state_dir, queue, target_repo_id, mirror_dir):
     jobs_path = Path(state_dir) / "jobs.sqlite3"
     if not jobs_path.exists():
-        return 0
+        return []
     last_id_raw = queue.get_meta("last_observed_job_id")
     with closing(_readonly(jobs_path)) as jobs:
         if last_id_raw is None:
             max_id = jobs.execute("SELECT COALESCE(MAX(id), 0) FROM jobs").fetchone()[0]
             queue.set_meta("last_observed_job_id", max_id)
-            return 0
+            return []
         last_id = int(last_id_raw)
         rows = jobs.execute(
             "SELECT id, repo_id, number, head, review_result FROM jobs "
@@ -1199,9 +1451,9 @@ def _poll_completed_reviews(state_dir, queue, target_repo_id, mirror_dir):
             (last_id, target_repo_id),
         ).fetchall()
     if not rows:
-        return 0
+        return []
     checkout = config.repository_state_dir(state_dir, target_repo_id) / "checkout"
-    enqueued = 0
+    enqueued = []
     with tempfile.TemporaryDirectory(prefix="ralph-formal-scope-") as tmp:
         fm_tmp = Path(tmp) / "fm"
         subprocess.run(
@@ -1259,9 +1511,9 @@ def _poll_completed_reviews(state_dir, queue, target_repo_id, mirror_dir):
                 source="auto",
             )
             if created is not None:
-                enqueued += 1
+                enqueued.append(queue.get(created))
     queue.set_meta("last_observed_job_id", rows[-1][0])
-    return enqueued
+    return [job for job in enqueued if job is not None]
 
 
 def run_coordinator(
@@ -1309,9 +1561,17 @@ def run_coordinator(
 
     while not stop:
         try:
-            _poll_manual_requests(state_dir, queue, repositories, mirror_dir)
+            newly_queued = _poll_manual_requests(
+                state_dir, queue, repositories, mirror_dir
+            )
             if auto_enqueue:
-                _poll_completed_reviews(state_dir, queue, target_repo_id, mirror_dir)
+                newly_queued.extend(
+                    _poll_completed_reviews(
+                        state_dir, queue, target_repo_id, mirror_dir
+                    )
+                )
+            for queued_job in newly_queued:
+                _publish_formal_pending(repositories, queued_job)
             job = queue.claim_next()
             if job is not None:
                 repo_cfg = repositories[job["repo_id"]]
@@ -1392,6 +1652,9 @@ def run_coordinator(
                         )
                 finished = queue.get(job["id"])
                 if finished is not None:
+                    _publish_formal_finished(
+                        repositories, finished, report_dir, report_base_url
+                    )
                     _notify_finished_job(state_dir, finished, report_base_url)
                 continue
         except Exception:
