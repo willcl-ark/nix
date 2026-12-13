@@ -1,5 +1,6 @@
 """Freeze PR-local review history and untrusted, identity-checked author replies."""
 
+from contextlib import nullcontext
 import hashlib
 import json
 import subprocess
@@ -143,6 +144,7 @@ def collect_review_feedback(
     cutoff=None,
     allow_discussions=True,
     historical_cutoff=False,
+    git_lock=None,
 ):
     """No discussion calls on first reviews; absent evidence never resolves history."""
     if job.get("repo_id", bot_config.repo_id) != bot_config.repo_id:
@@ -287,23 +289,24 @@ def collect_review_feedback(
     old_head = packet["revisions"]["old_head"]
     if old_head:
         try:
-            diff = subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(checkout),
-                    "diff",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    old_head,
-                    head_sha,
-                    "--",
-                ],
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            ).stdout
+            with git_lock() if git_lock is not None else nullcontext():
+                diff = subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        str(checkout),
+                        "diff",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        old_head,
+                        head_sha,
+                        "--",
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                ).stdout
             packet["revisions"]["diff"] = diff[:40_000]
             if len(diff) > 40_000:
                 packet["errors"].append("Revision diff truncated")

@@ -241,3 +241,33 @@ class ReviewFeedbackTests(unittest.TestCase):
                 [self.old], cutoff="2026-01-01T00:00:00Z", historical_cutoff=True
             )
         )
+
+    def test_git_lock_wraps_revision_diff_only(self):
+        from contextlib import contextmanager
+        import subprocess
+
+        events = []
+
+        @contextmanager
+        def lock():
+            events.append("enter")
+            try:
+                yield
+            finally:
+                events.append("exit")
+
+        def fake_comments(*_args, **_kwargs):
+            events.append("comments")
+            return [], []
+
+        def fake_run(*_args, **_kwargs):
+            events.append("git_diff")
+            return subprocess.CompletedProcess([], 0, stdout="+change\n", stderr="")
+
+        with (
+            patch.object(review_feedback, "_comments", side_effect=fake_comments),
+            patch.object(review_feedback.subprocess, "run", side_effect=fake_run),
+        ):
+            packet = self.collect([self.old], git_lock=lock)
+        self.assertEqual(events, ["comments", "enter", "git_diff", "exit"])
+        self.assertEqual(packet["revisions"]["diff"], "+change\n")

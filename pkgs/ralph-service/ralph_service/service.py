@@ -352,6 +352,7 @@ def process_job(
                         head_sha,
                         github_token=github_token,
                         allow_discussions=allow_discussions,
+                        git_lock=lambda: checkout_lock(state_dir),
                     )
                     if not skip
                     else None
