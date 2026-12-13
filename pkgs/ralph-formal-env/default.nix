@@ -10,6 +10,96 @@ let
     sha256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88";
   };
 
+  lean4Release =
+    {
+      x86_64-linux = {
+        url = "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst";
+        hash = "sha256-K3qx7YuS0uar+vQTRII7UQBk28nAJgysc+tJarLepus=";
+      };
+      aarch64-linux = {
+        url = "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux_aarch64.tar.zst";
+        hash = "sha256-NUcZmBUhke+AlBjOW/Yfj8XyCeXjvgW0i9xJSf2z5yY=";
+      };
+    }
+    .${pkgs.stdenv.hostPlatform.system};
+
+  # Pin the exact Lean 4 release required by bitcoin-core-formal-methods
+  # (models/*/lean/lean-toolchain = leanprover/lean4:v4.36.0). Keep the full
+  # toolchain under libexec/lean4 and expose only Lean entrypoints in bin/ so
+  # Lean's bundled clang/ld.lld never shadow Nix's clangStdenv during Core builds.
+  lean4 = pkgs.stdenv.mkDerivation {
+    pname = "lean4-bin";
+    version = "4.36.0";
+    src = pkgs.fetchurl {
+      inherit (lean4Release) url hash;
+    };
+    nativeBuildInputs = [
+      pkgs.zstd
+      pkgs.patchelf
+    ];
+    dontConfigure = true;
+    dontBuild = true;
+    dontStrip = true;
+    installPhase = ''
+            mkdir -p "$out/libexec/lean4" "$out/bin"
+            cp -a . "$out/libexec/lean4/"
+            interp="$(cat "$NIX_CC/nix-support/dynamic-linker")"
+            rpath="${
+              lib.makeLibraryPath [
+                pkgs.stdenv.cc.cc.lib
+                pkgs.zlib
+                pkgs.gmp
+              ]
+            }:$out/libexec/lean4/lib:$out/libexec/lean4/lib/lean"
+            for bin in "$out/libexec/lean4/bin/"*; do
+              if [ -f "$bin" ] && [ -x "$bin" ] && patchelf --print-interpreter "$bin" >/dev/null 2>&1; then
+                patchelf --set-interpreter "$interp" --add-rpath "$rpath" "$bin"
+              fi
+            done
+            # Ensure executables linked by Lean's bundled ld.lld use NixOS's dynamic
+            # linker and can locate glibc/libgcc_s/Lean shared libraries at runtime.
+            mv "$out/libexec/lean4/bin/ld.lld" "$out/libexec/lean4/bin/.ld.lld-unwrapped"
+            cat > "$out/libexec/lean4/bin/ld.lld" <<EOF
+      #!${pkgs.bash}/bin/bash
+      extra=()
+      is_shared=0
+      for arg in "\$@"; do
+        case "\$arg" in
+          -shared|-r|--relocatable) is_shared=1 ;;
+        esac
+      done
+      if [ "\$is_shared" -eq 0 ]; then
+        extra+=(--dynamic-linker "$interp")
+      fi
+      extra+=(-rpath "${pkgs.glibc}/lib:${pkgs.stdenv.cc.cc.lib}/lib:$out/libexec/lean4/lib:$out/libexec/lean4/lib/lean")
+      exec -a ld.lld "$out/libexec/lean4/bin/.ld.lld-unwrapped" "\$@" "\''${extra[@]}"
+      EOF
+            chmod +x "$out/libexec/lean4/bin/ld.lld"
+            for tool in lean lake leanc leanmake leanchecker leanir leantar leanexport; do
+              if [ -e "$out/libexec/lean4/bin/$tool" ]; then
+                ln -s "../libexec/lean4/bin/$tool" "$out/bin/$tool"
+              fi
+            done
+    '';
+    doInstallCheck = true;
+    installCheckPhase = ''
+            "$out/bin/lean" --version | grep -q "4.36.0"
+            "$out/bin/lake" --version | grep -q "4.36.0"
+            test "$("$out/bin/lean" --print-prefix)" = "$out/libexec/lean4"
+            tmp="$(mktemp -d)"
+            cat > "$tmp/lakefile.toml" <<'EOF'
+      name = "hello"
+      defaultTargets = ["hello"]
+      [[lean_exe]]
+      name = "hello"
+      root = "Main"
+      EOF
+            printf 'def main : IO Unit := IO.println "LEAN4_WORKS"\n' > "$tmp/Main.lean"
+            (cd "$tmp" && "$out/bin/lake" build hello && "$tmp/.lake/build/bin/hello" | grep -qx "LEAN4_WORKS")
+            rm -rf "$tmp"
+    '';
+  };
+
   formalShell = pkgs.mkShell.override { stdenv = pkgs.clangStdenv; } {
     packages = with pkgs; [
       bash
@@ -25,6 +115,7 @@ let
       gnugrep
       jdk21_headless
       just
+      lean4
       libevent
       llvm
       ninja
