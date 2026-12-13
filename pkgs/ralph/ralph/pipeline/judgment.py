@@ -2,7 +2,7 @@
 
 import json
 
-from final_comment import render_report as render
+from ..final_comment import render_report as render
 
 from .. import coverage, protocol
 from ..errors import StaleReview

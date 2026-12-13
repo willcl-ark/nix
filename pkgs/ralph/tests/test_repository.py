@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import final_comment
+from ralph import final_comment
 from ralph import repository, protocol, feedback
 
 

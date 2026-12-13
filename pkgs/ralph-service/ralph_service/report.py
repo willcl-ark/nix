@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 import nh3
-from final_comment import SEVERITY_ORDER, render_report, severity_label
+from ralph.final_comment import SEVERITY_ORDER, render_report, severity_label
 from markdown_it import MarkdownIt
 
 from ralph import coverage as core_coverage, refusals

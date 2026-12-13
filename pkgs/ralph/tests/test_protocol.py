@@ -2,7 +2,7 @@ import json
 import unittest
 from types import SimpleNamespace
 
-import final_comment
+from ralph import final_comment
 from ralph import protocol, research
 
 

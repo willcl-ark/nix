@@ -10,9 +10,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import final_comment
 import ralph
-from ralph import config as core_config, research as frozen_research
+from ralph import config as core_config, final_comment, research as frozen_research
 from ralph_service import ci_compare, evaluate
 
 
@@ -48,23 +47,27 @@ class ComparisonTests(unittest.TestCase):
         self.repository = self.root / "trusted"
         self.repository.mkdir()
         self.git("init", "-q")
+        self.git("config", "gc.auto", "0")
         self.git("config", "user.name", "Test")
         self.git("config", "user.email", "test@example.invalid")
         source = self.repository / "pkgs" / "ralph"
         package = source / "ralph"
         package.mkdir(parents=True)
-        for path in Path(ralph.__file__).parent.glob("*.py"):
-            shutil.copyfile(path, package / path.name)
+        ralph_root = Path(ralph.__file__).parent
+        for path in ralph_root.rglob("*.py"):
+            if "__pycache__" in path.parts:
+                continue
+            dest = package / path.relative_to(ralph_root)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, dest)
         (package / "runner.py").write_text(_stub_runner("failed", None))
         agents = source / "agents"
         shutil.copytree(core_config.DEFAULT_AGENTS_DIR, agents)
         for path in (agents, *agents.rglob("*")):
             path.chmod(0o700 if path.is_dir() else 0o600)
-        templates = source / "final_comment"
-        templates.mkdir()
+        templates = package / "final_comment"
+        templates.mkdir(exist_ok=True)
         template_root = Path(final_comment.__file__).parent
-        for path in template_root.glob("*.py"):
-            shutil.copyfile(path, templates / path.name)
         for name in final_comment.load_format():
             shutil.copyfile(template_root / f"{name}.md", templates / f"{name}.md")
         self.git("add", ".")

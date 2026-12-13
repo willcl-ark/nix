@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-from final_comment import report_findings
+from ralph.final_comment import report_findings
 
 from . import config, report, theme
 

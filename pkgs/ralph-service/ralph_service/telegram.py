@@ -7,7 +7,7 @@ from collections import Counter
 from http.client import HTTPException
 from urllib.parse import quote
 
-from final_comment import report_findings
+from ralph.final_comment import report_findings
 from ralph import coverage, trace
 
 from .config import pull_request_url

@@ -7,9 +7,9 @@ import sys
 from pathlib import Path
 
 if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
-from final_comment import render, render_github, render_report
+from ralph.final_comment import render, render_github, render_report
 
 
 def main():

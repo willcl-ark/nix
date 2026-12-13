@@ -1,6 +1,6 @@
 """Render approved review summaries for pull-request comments."""
 
-from final_comment import render
+from ralph.final_comment import render
 from ralph import trace
 
 

@@ -45,10 +45,10 @@ stdenvNoCC.mkDerivation {
     install -Dm755 review.py $out/libexec/ralph/review.py
     while IFS= read -r module; do
       install -Dm644 "$module" "$out/libexec/ralph/$module"
-    done < <(find ralph -type f -name '*.py')
-    cp -r agents final_comment $out/libexec/ralph/
+    done < <(find ralph -type f \( -name '*.py' -o -name '*.md' -o -name '*.json' \) | sort)
+    cp -r agents $out/libexec/ralph/
     mkdir -p $out/share/ralph
-    cp -r agents final_comment $out/share/ralph/
+    cp -r agents ralph/final_comment $out/share/ralph/
     makeWrapper ${python.interpreter} $out/bin/ralph \
       --add-flags $out/libexec/ralph/review.py \
       --prefix PATH : ${

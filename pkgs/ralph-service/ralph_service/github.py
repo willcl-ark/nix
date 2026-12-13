@@ -5,7 +5,7 @@ import re
 import urllib.request
 import urllib.error
 
-from final_comment import render_github
+from ralph.final_comment import render_github
 from ralph import trace
 
 from .comments import review_comment

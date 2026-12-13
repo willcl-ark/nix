@@ -14,7 +14,7 @@ from collections import deque
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
-from final_comment import report_findings
+from ralph.final_comment import report_findings
 
 from . import config, db as db_util, report
 

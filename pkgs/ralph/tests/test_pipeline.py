@@ -5,7 +5,7 @@ from pathlib import Path
 from threading import Barrier
 from unittest.mock import Mock, patch
 
-import final_comment
+from ralph import final_comment
 from ralph import (
     config,
     coverage,

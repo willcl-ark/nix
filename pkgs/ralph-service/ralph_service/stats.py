@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
-from final_comment import report_findings
+from ralph.final_comment import report_findings
 from ralph import refusals
 from ralph import coverage as core_coverage
 from ralph import stages as ralph_stages

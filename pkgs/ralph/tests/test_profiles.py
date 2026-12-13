@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from ralph import config, current_engine, engine, pipeline
+from ralph import config, engine, pipeline
 
 
 class StageConfigurationTests(unittest.TestCase):
@@ -66,7 +66,7 @@ class StageConfigurationTests(unittest.TestCase):
     def test_historical_core_configuration_keeps_its_identity(self):
         saved = engine.load().config
         del saved["strategy"]
-        self.assertEqual(current_engine.configure(saved), saved)
+        self.assertEqual(engine.configure(saved), saved)
 
     def test_shared_finding_format_is_loaded_and_frozen_with_prompts(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -88,7 +88,7 @@ class StageConfigurationTests(unittest.TestCase):
             format_file.write_text(" \n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "finding format must not be empty"):
                 config.PromptConfig.load(agents_dir)
-            self.assertEqual(current_engine.configure(changed.config), changed.config)
+            self.assertEqual(engine.configure(changed.config), changed.config)
 
     def test_limitation_instructions_reach_assessment_stages_once(self):
         instruction = config.load_prompt_file(
@@ -171,7 +171,7 @@ class StageConfigurationTests(unittest.TestCase):
         self.assertNotEqual(
             changed.identity["config_sha256"], baseline.identity["config_sha256"]
         )
-        self.assertEqual(current_engine.configure(changed.config), changed.config)
+        self.assertEqual(engine.configure(changed.config), changed.config)
 
     def test_high_escalation_settings_are_frozen_and_overrideable(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -202,10 +202,8 @@ class StageConfigurationTests(unittest.TestCase):
                 "custom-high-tests",
             )
             shutil.rmtree(agents_dir)
-            self.assertEqual(current_engine.configure(changed.config), changed.config)
-            requested_high = current_engine.configure(
-                {**changed.config, "profile": "high"}
-            )
+            self.assertEqual(engine.configure(changed.config), changed.config)
+            requested_high = engine.configure({**changed.config, "profile": "high"})
             self.assertEqual(requested_high["profile"], changed.config["high_profile"])
             self.assertEqual(requested_high["profile"], requested_high["high_profile"])
 
@@ -213,7 +211,7 @@ class StageConfigurationTests(unittest.TestCase):
         settings = engine.load().config
         del settings["high_profile"]
         with self.assertRaisesRegex(ValueError, "requeue.*recapture"):
-            current_engine.configure(settings)
+            engine.configure(settings)
         saved = engine.load(config=settings, configured=True)
         with self.assertRaisesRegex(ValueError, "requeue.*recapture"):
             saved.run(None, None)
@@ -247,7 +245,7 @@ class StageConfigurationTests(unittest.TestCase):
                 self.subTest(stages=stages),
                 self.assertRaisesRegex(ValueError, message),
             ):
-                current_engine.configure({"stages": stages})
+                engine.configure({"stages": stages})
 
     def test_tool_settings_reach_dispatch_without_backport_reenabling_tools(self):
         prompts = config.PromptConfig.load()
@@ -295,4 +293,4 @@ class StageConfigurationTests(unittest.TestCase):
         self.assertNotEqual(
             changed.identity["config_sha256"], baseline.identity["config_sha256"]
         )
-        self.assertEqual(current_engine.configure(changed.config), changed.config)
+        self.assertEqual(engine.configure(changed.config), changed.config)

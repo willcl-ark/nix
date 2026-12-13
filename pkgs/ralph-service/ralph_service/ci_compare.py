@@ -13,8 +13,8 @@ import uuid
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
-from final_comment import load_format
-from ralph import engine, usage as usage_tracking, trace
+from ralph import engine, trace, usage as usage_tracking
+from ralph.final_comment import load_format
 from ralph.repository import git_command, git_environment
 
 from . import config, evaluate
@@ -24,7 +24,6 @@ MAX_DATA_BYTES = 8_000_000
 SIDE_ROOTS = (
     "pkgs/ralph/ralph",
     "pkgs/ralph/agents",
-    "pkgs/ralph/final_comment",
 )
 SERVICE_ROOT = Path(__file__).resolve().parent.parent
 # Two reviews plus metadata must fit GitHub's 1 MiB job-summary limit.
@@ -100,17 +99,17 @@ def _export_side(repository, commit, destination):
         path = PurePosixPath(raw_path.decode("utf-8"))
         if path.is_absolute() or ".." in path.parts:
             raise ValueError("Candidate data path escapes its directory")
-        if path.is_relative_to(SIDE_ROOTS[0]):
+        if path.parent == PurePosixPath("pkgs/ralph/ralph/final_comment"):
+            relative = path.relative_to("pkgs/ralph")
+            selected = path.suffix == ".py" or (
+                path.suffix == ".md" and path.name != "README.md"
+            )
+        elif path.is_relative_to(SIDE_ROOTS[0]):
             relative = path.relative_to("pkgs/ralph")
             selected = path.suffix == ".py"
         elif path.is_relative_to(SIDE_ROOTS[1]):
             relative = path.relative_to("pkgs/ralph")
             selected = path.suffix in {".toml", ".md"}
-        elif path.parent == PurePosixPath(SIDE_ROOTS[2]):
-            relative = path.relative_to("pkgs/ralph")
-            selected = path.suffix == ".py" or (
-                path.suffix == ".md" and path.name != "README.md"
-            )
         else:
             continue
         if not selected:
@@ -128,7 +127,7 @@ def _export_side(repository, commit, destination):
         target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with target.open("xb") as output:
             output.write(content)
-    for required in ("ralph/__init__.py", "final_comment/__init__.py"):
+    for required in ("ralph/__init__.py", "ralph/final_comment/__init__.py"):
         if not (destination / required).is_file():
             raise ValueError(f"Candidate commit is missing pkgs/ralph/{required}")
 
@@ -176,7 +175,7 @@ def _prepare_side(args):
         "current",
         {
             "agents_dir": side_dir / "agents",
-            "comment_format": load_format(side_dir / "final_comment"),
+            "comment_format": load_format(side_dir / "ralph/final_comment"),
             "openai_api_base": proxy_url,
             "archaeology": True,
         },

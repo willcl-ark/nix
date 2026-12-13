@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import final_comment
+from ralph import final_comment
 
 COMMENT_DIR = Path(final_comment.__file__).parent
 

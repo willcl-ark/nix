@@ -185,13 +185,13 @@ class CLITest(unittest.TestCase):
     def test_high_profile_reaches_engine(self):
         from unittest.mock import patch
 
-        from ralph import cli, current_engine, engine
+        from ralph import cli, engine
 
         def run(case, runtime, configured):
             self.assertEqual(configured["profile"]["name"], "high")
             return engine.Output("Review", {}, {})
 
-        with patch.object(current_engine, "run", side_effect=run), patch("sys.stdout"):
+        with patch.object(engine, "run", side_effect=run), patch("sys.stdout"):
             code = cli.main(
                 [
                     "review",
@@ -211,7 +211,7 @@ class CLITest(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import patch
 
-        from ralph import cli, current_engine, engine, model
+        from ralph import cli, engine, model
 
         proxy = "http://127.0.0.1:8317/v1"
         original = engine.load().identity["config_sha256"]
@@ -256,7 +256,7 @@ class CLITest(unittest.TestCase):
 
         with (
             patch.object(
-                current_engine.pipeline,
+                engine.pipeline,
                 "review_with_independent_passes",
                 side_effect=review,
             ),

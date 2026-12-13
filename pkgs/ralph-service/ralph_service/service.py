@@ -879,7 +879,7 @@ def run_job(job, jobs, api_key, ledger, contexts, allow_discussions=True):
                 else engine.load(identity["name"], identity["config"], configured=True)
             )
             if job_engine.identity["name"] == "current":
-                from ralph.current_engine import validate_saved_configuration
+                from ralph.engine import validate_saved_configuration
 
                 try:
                     validate_saved_configuration(job_engine.config)
