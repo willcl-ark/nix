@@ -14,16 +14,15 @@ import threading
 import time
 import urllib.error
 import urllib.parse
-from http.server import BaseHTTPRequestHandler
 
 from ralph import trace as core_trace
 from . import (
-    badge,
     comments,
     delivery,
     forgejo,
     github,
     history,
+    http_server,
     report,
     repository,
     trace,
@@ -933,112 +932,9 @@ def run_job(job, jobs, api_key, ledger, contexts, allow_discussions=True):
 
 
 def make_handler(secret, jobs, bot_config, engine_identity=None):
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            request_path = urllib.parse.urlsplit(self.path).path
-            match = re.fullmatch(
-                rf"/assets/{re.escape(bot_config.repository)}/([1-9][0-9]{{0,18}})\.png",
-                request_path,
-            )
-            if match is None or int(match[1]) > 2**63 - 1:
-                self.send_error(404)
-                return
-            try:
-                result = jobs.latest_completed_result(int(match[1]))
-            except sqlite3.Error:
-                logging.exception("Could not read review badge status")
-                self.send_error(503)
-                return
-            debug = core_trace.current_diagnostics(result) if result else {}
-            if result is not None and core_trace.unresolved_memory(result):
-                image = badge.ORANGE
-            elif result is None or debug.get("skip") or "decisions" not in debug:
-                image = badge.GREY
-            elif any(
-                decision.get("disposition") == "publish"
-                for decision in debug.get("decisions", [])
-            ) or core_trace.published_concept_concern(debug):
-                image = badge.ORANGE
-            else:
-                image = badge.GREY
-            self.send_response(200)
-            self.send_header("Content-Type", "image/png")
-            self.send_header("Content-Length", str(len(image)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.end_headers()
-            self.wfile.write(image)
-
-        def do_POST(self):
-            request_path = urllib.parse.urlsplit(self.path).path
-            if request_path != "/webhooks/forgejo":
-
-                def safe(value):
-                    return (
-                        "".join(char for char in value if char.isprintable())[:200]
-                        or "-"
-                    )
-
-                logging.warning(
-                    "webhook rejected reason=unexpected_path path=%s host=%s event=%s signature_present=%s",
-                    safe(request_path),
-                    safe(self.headers.get("Host", "")),
-                    safe(self.headers.get("X-Forgejo-Event", "")),
-                    bool(self.headers.get("X-Forgejo-Signature")),
-                )
-                self.send_error(404)
-                return
-            size = self.headers.get("Content-Length", "")
-            if not size.isdecimal() or int(size) > MAX_BODY:
-                self.send_error(413)
-                return
-            body = self.rfile.read(int(size))
-            if not valid_signature(
-                body, self.headers.get("X-Forgejo-Signature"), secret
-            ):
-                self.send_error(401)
-                return
-            try:
-                job = parse_event(
-                    bot_config, self.headers.get("X-Forgejo-Event"), json.loads(body)
-                )
-            except (ValueError, TypeError, AttributeError):
-                self.send_error(400)
-                return
-            if job:
-                number, base_ref, head_sha, action, force = job
-                try:
-                    accepted = jobs.reconcile_hint(
-                        number,
-                        base_ref,
-                        action,
-                        force,
-                        engine_identity=engine_identity,
-                    )
-                except Exception:
-                    logging.exception("Could not persist webhook job for PR %d", number)
-                    self.send_error(503)
-                    return
-                logging.debug(
-                    "review hint repo=%s pr=%d action=%s head=%s force=%s accepted=%s",
-                    bot_config.repository,
-                    number,
-                    action,
-                    short_sha(head_sha),
-                    force,
-                    accepted,
-                )
-            self.send_response(202)
-            self.end_headers()
-
-        def log_message(self, format, *args):
-            log = logging.debug if self.command == "GET" else logging.info
-            message = (format % args).replace(
-                self.path, urllib.parse.urlsplit(self.path).path
-            )
-            log("Webhook request: %s", message)
-
-    return Handler
+    return http_server.make_single_repo_handler(
+        secret, jobs, bot_config, engine_identity=engine_identity
+    )
 
 
 def serve_until_stopped(

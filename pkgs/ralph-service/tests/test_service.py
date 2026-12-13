@@ -23,7 +23,7 @@ from unittest.mock import ANY, patch
 from ralph import config as core_config
 from ralph import engine, model, pipeline, usage
 from ralph import repository as local_repository
-from ralph_service import config, forgejo, repository, service
+from ralph_service import badge, config, forgejo, repository, service
 from ralph_service.jobs import JobStore
 
 
@@ -1220,10 +1220,10 @@ class WebhookTests(unittest.TestCase):
         try:
             url = f"http://127.0.0.1:{server.server_port}/assets/{self.bot_config.repository}/42.png"
             with urllib.request.urlopen(url) as response:
-                self.assertEqual(response.read(), service.badge.ORANGE)
+                self.assertEqual(response.read(), badge.ORANGE)
             result["output"]["exports"]["review_memory"][0]["status"] = "fixed"
             with urllib.request.urlopen(url) as response:
-                self.assertEqual(response.read(), service.badge.GREY)
+                self.assertEqual(response.read(), badge.GREY)
         finally:
             server.shutdown()
             server.server_close()

@@ -1,7 +1,6 @@
 """Repository registry, shared admission, and authenticated webhook routing."""
 
 import argparse
-import io
 import json
 import logging
 import os
@@ -9,11 +8,10 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import threading
-import urllib.parse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 
 from ralph import engine, progress
-from . import config, delivery, finding_feedback, monitor
+from . import config, delivery, http_server, monitor
 from .jobs import JobStore
 
 
@@ -70,78 +68,7 @@ def bind_repositories(jobs, entries):
 
 
 def make_handler(contexts, jobs):
-    from . import service
-
-    feedback = finding_feedback.FeedbackStore(
-        Path(jobs.path).with_name("feedback.sqlite3")
-    )
-    handlers = {
-        repo_id: service.make_handler(
-            ctx["secret"],
-            jobs.for_repository(repo_id),
-            ctx["bot"],
-            ctx["engine"].identity,
-        )
-        for repo_id, ctx in contexts.items()
-    }
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            if finding_feedback.handle_request(self, contexts, feedback):
-                return
-            path = urllib.parse.urlsplit(self.path).path
-            for repo_id, ctx in contexts.items():
-                if path.startswith(f"/assets/{ctx['bot'].repository}/"):
-                    return handlers[repo_id].do_GET(self)
-            self.send_error(404)
-
-        def do_POST(self):
-            if finding_feedback.handle_request(self, contexts, feedback):
-                return
-            path = urllib.parse.urlsplit(self.path).path
-            if path != "/webhooks/forgejo" and not path.startswith(
-                "/webhooks/forgejo/"
-            ):
-                self.send_error(404)
-                return
-            size = self.headers.get("Content-Length", "")
-            if not size.isdecimal() or int(size) > service.MAX_BODY:
-                self.send_error(413)
-                return
-            body = self.rfile.read(int(size))
-            try:
-                payload = json.loads(body)
-                source = payload["repository"]
-                matches = [
-                    key
-                    for key, ctx in contexts.items()
-                    if source.get("full_name") == ctx["bot"].repository
-                    and source.get("html_url", "").rstrip("/")
-                    == ctx["bot"].repository_url
-                ]
-            except (ValueError, KeyError, TypeError, AttributeError):
-                self.send_error(400)
-                return
-            if len(matches) != 1 or (
-                path != "/webhooks/forgejo"
-                and path != f"/webhooks/forgejo/{matches[0]}"
-            ):
-                self.send_error(404)
-                return
-            # The unsigned selector chooses only a verifier. The existing handler
-            # verifies this repository's signature and complete event identity.
-            original = self.rfile
-            self.rfile = io.BytesIO(body)
-            self.path = "/webhooks/forgejo"
-            try:
-                handlers[matches[0]].do_POST(self)
-            finally:
-                self.rfile = original
-
-        def log_message(self, format, *args):
-            logging.debug("Webhook request: %s", format % args)
-
-    return Handler
+    return http_server.make_handler(contexts, jobs)
 
 
 def command_worker(store, jobs, contexts, stop):
