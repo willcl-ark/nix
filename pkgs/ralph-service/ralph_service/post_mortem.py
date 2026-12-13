@@ -11,7 +11,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from ralph import model, stats_changes, usage as usage_tracking
+from ralph import model, stages as ralph_stages, stats_changes, usage as usage_tracking
 from ralph.config import load_prompt_file
 
 from . import config, db as db_util, followup_runner
@@ -41,11 +41,7 @@ MAX_OUTPUT_TOKENS = 6_000
 HELD_OUT_SHARE = 4
 BOTS = {"DrahtBot", "github-actions[bot]"}
 IMPACTS = ("high", "medium", "low")
-AGENTS = (
-    "adversarial adversarial_claude alternatives archaeologist build challenger "
-    "commit_flow concurrency design feedback gui independent judge public_contract "
-    "script state symbol_usage tests verifier unknown"
-).split()
+AGENTS = (*sorted(ralph_stages.STAGE_NAMES), "unknown")
 
 
 def _schema(name, properties):

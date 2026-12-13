@@ -4,40 +4,12 @@ import tomllib
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 
+from .stages import ROLE_DIRECTORIES, STAGE_NAMES, STAGE_SPECS
 from .tools import TOOL_SETS
 
 DEFAULT_AGENTS_DIR = Path(__file__).resolve().parent.parent / "agents"
 PROFILE_NAMES = ("default", "high")
 TIERS = ("routine", "standard", "sensitive")
-STAGE_NAMES = (
-    "router",
-    "historical_context",
-    "independent",
-    "adversarial",
-    "adversarial_claude",
-    "adversarial_agy",
-    "script",
-    "crypto",
-    "concurrency",
-    "gui",
-    "state",
-    "public_contract",
-    "tests",
-    "symbol_usage",
-    "commit_flow",
-    "design",
-    "design_agy",
-    "build",
-    "archaeologist",
-    "alternatives",
-    "alternatives_agy",
-    "challenger",
-    "feedback",
-    "verifier",
-    "reconciliation",
-    "write_verifier",
-    "judge",
-)
 
 
 @dataclass(frozen=True)
@@ -158,14 +130,41 @@ def read_toml(path):
 
 def load_agent_configs(agents_dir=DEFAULT_AGENTS_DIR):
     agents_dir = Path(agents_dir)
-    names = {path.parent.name for path in agents_dir.glob("*/config.toml")}
-    if names != set(STAGE_NAMES):
-        missing = sorted(set(STAGE_NAMES) - names)
-        unknown = sorted(names - set(STAGE_NAMES))
+    role_dirs = {path.parent.name for path in agents_dir.glob("*/config.toml")}
+    if role_dirs != set(ROLE_DIRECTORIES):
+        missing = sorted(set(ROLE_DIRECTORIES) - role_dirs)
+        unknown = sorted(role_dirs - set(ROLE_DIRECTORIES))
         raise ValueError(
             f"{agents_dir}: missing agents {missing}; unknown agents {unknown}"
         )
-    return {name: read_toml(agents_dir / name / "config.toml") for name in STAGE_NAMES}
+    configs = {}
+    for role in sorted(ROLE_DIRECTORIES):
+        path = agents_dir / role / "config.toml"
+        values = dict(read_toml(path))
+        runners = values.pop("runners", {})
+        if not isinstance(runners, dict):
+            raise ValueError(f"{path}: runners must be a table")
+        configs[role] = values
+        for runner_name, runner_values in runners.items():
+            if not isinstance(runner_values, dict):
+                raise ValueError(f"{path}: runners.{runner_name} must be a table")
+            if runner_name in configs:
+                raise ValueError(f"{path}: duplicate stage {runner_name}")
+            spec = STAGE_SPECS.get(runner_name)
+            if spec is None or spec.role != role:
+                raise ValueError(
+                    f"{path}: unknown runner {runner_name} for role {role}"
+                )
+            merged = dict(runner_values)
+            merged.setdefault("prompt", values.get("prompt", "prompt.md"))
+            configs[runner_name] = merged
+    if set(configs) != set(STAGE_NAMES):
+        missing = sorted(set(STAGE_NAMES) - set(configs))
+        unknown = sorted(set(configs) - set(STAGE_NAMES))
+        raise ValueError(
+            f"{agents_dir}: missing stages {missing}; unknown stages {unknown}"
+        )
+    return {name: configs[name] for name in STAGE_NAMES}
 
 
 def get_profile(name="default", agents_dir=DEFAULT_AGENTS_DIR, *, agent_configs=None):
@@ -179,7 +178,7 @@ def get_profile(name="default", agents_dir=DEFAULT_AGENTS_DIR, *, agent_configs=
         values = dict(values)
         prompt = values.pop("prompt", "prompt.md")
         overrides = values.pop("profiles", {})
-        path = agents_dir / stage / "config.toml"
+        path = agents_dir / STAGE_SPECS[stage].role / "config.toml"
         if not isinstance(prompt, str) or not prompt:
             raise ValueError(f"{path}: prompt must name a Markdown file")
         if not isinstance(overrides, dict) or set(overrides) - {"high"}:

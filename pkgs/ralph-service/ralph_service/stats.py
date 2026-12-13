@@ -16,6 +16,7 @@ from pathlib import Path
 from final_comment import report_findings
 from ralph import refusals
 from ralph import coverage as core_coverage
+from ralph import stages as ralph_stages
 from ralph import trace as core_trace
 
 from . import config, db as db_util, health, stats_cache, tokens
@@ -25,7 +26,7 @@ from .stats_cache import TOKEN_FIELDS
 
 SNAPSHOT_MODEL = re.compile(r"(.+)-\d{4}-\d{2}-\d{2}")
 # Include the retired Gemini stage when aggregating historical reviews.
-ADVERSARIAL_STAGES = ("adversarial", "adversarial_claude", "adversarial_gemini")
+ADVERSARIAL_STAGES = (*ralph_stages.ADVERSARIAL_STAGES, "adversarial_gemini")
 PUBLIC_LIMITATION_NOTES = [
     "This month uses request month.",
     "Model seconds are summed model turn elapsed_seconds, not wall time.",

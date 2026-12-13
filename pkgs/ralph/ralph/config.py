@@ -5,37 +5,24 @@ from pathlib import Path
 
 from .profiles import (
     DEFAULT_AGENTS_DIR,
-    STAGE_NAMES,
     ReviewProfile,
     get_profile,
     load_agent_configs,
 )
-
-
-AUDIT_NAMES = (
-    "script",
-    "crypto",
-    "concurrency",
-    "gui",
-    "state",
-    "public_contract",
-    "tests",
-    "symbol_usage",
-    "commit_flow",
-    "design",
-    "build",
+from .stages import (
+    AUDIT_NAMES as AUDIT_NAMES,
+    DISCOVERY_STAGES as DISCOVERY_STAGES,
+    GUI_CONTEXTUAL_STAGES,
+    LIMITATION_STAGES,
+    STAGE_NAMES,
+    STAGE_SPECS,
 )
+
 ADVERSARIAL_PROFILES = ("consensus", "wallet", "p2p")
-DISCOVERY_STAGES = frozenset(
-    {
-        "independent",
-        "adversarial",
-        "adversarial_claude",
-        "adversarial_agy",
-        "design_agy",
-        *AUDIT_NAMES,
-    }
-)
+STRATEGY_PROJECTS = {
+    "core": "Bitcoin Core",
+    "gui": "GUI-QML",
+}
 SHARED_PROMPTS = {
     "common": "shared/discovery.md",
     "backport": "shared/backport.md",
@@ -127,7 +114,8 @@ class PromptConfig:
         high = get_profile("high", agents_dir, agent_configs=configs)
         prompts = {}
         for name, values in configs.items():
-            path = (agents_dir / name / values.get("prompt", "prompt.md")).resolve()
+            role = STAGE_SPECS[name].role
+            path = (agents_dir / role / values.get("prompt", "prompt.md")).resolve()
             if not path.is_relative_to(agents_dir):
                 raise ValueError(
                     f"{name}: prompt must stay inside the agents directory"
@@ -141,39 +129,29 @@ class PromptConfig:
         )
         if any(not prompt.strip() for prompt in prompts.values()):
             raise ValueError("agent prompt files must not be empty")
+        project_name = STRATEGY_PROJECTS[strategy.name]
+        prompts = {
+            name: prompt.replace("${project_name}", project_name)
+            for name, prompt in prompts.items()
+        }
         if strategy.name == "gui":
-            prompts["router"] = load_prompt_file(agents_dir / "gui/router.md")
+            prompts["router"] = load_prompt_file(agents_dir / "gui/router.md").replace(
+                "${project_name}", project_name
+            )
             context = load_prompt_file(agents_dir / "shared/gui.md")
             if not context.strip() or not prompts["router"].strip():
                 raise ValueError("GUI strategy instructions must not be empty")
             # Discovery roles already receive common instructions. Add the
             # domain context once to each independently dispatched prompt.
-            contextual = {
-                "common",
-                "router",
-                "challenger",
-                "verifier",
-                "judge",
-                "write_verifier",
-                "archaeologist",
-                "historical_context",
-                "alternatives",
-                "alternatives_agy",
-                "feedback",
-            }
+            contextual = GUI_CONTEXTUAL_STAGES | {"common"}
             prompts = {
-                name: (context + "\n\n" if name in contextual else "")
-                + prompt.replace("a Bitcoin Core reviewer", "a GUI-QML reviewer")
-                .replace(
-                    "a Bitcoin Core security reviewer", "a GUI-QML security reviewer"
-                )
-                .replace("a Bitcoin Core pull request", "a GUI-QML pull request")
+                name: (context + "\n\n" if name in contextual else "") + prompt
                 for name, prompt in prompts.items()
             }
         limitations = load_prompt_file(agents_dir / "shared/limitations.md")
         if not limitations.strip():
             raise ValueError("shared limitation instructions must not be empty")
-        for name in ("challenger", "verifier", "judge"):
+        for name in LIMITATION_STAGES:
             prompts[name] = f"{prompts[name]}\n\n{limitations}"
         tool_use = load_prompt_file(agents_dir / "shared/tool-use.md")
         if not tool_use.strip():

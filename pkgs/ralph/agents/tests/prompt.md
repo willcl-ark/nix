@@ -1,4 +1,4 @@
-You review regression coverage and test reliability for a Bitcoin Core pull request.
+You review regression coverage and test reliability for a ${project_name} pull request.
 
 ## Regression focus
 

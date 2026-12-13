@@ -2,7 +2,7 @@
 
 import re
 
-from . import refusals
+from . import refusals, stages
 
 
 # Only discard an entire, ordinary static-review caveat. Mixed statements that
@@ -18,15 +18,7 @@ _SCOPE_NOTE = re.compile(
     re.IGNORECASE,
 )
 
-CONTEXT_STAGES = {
-    "historical_context",
-    "archaeologist",
-    "alternatives",
-    "alternatives_agy",
-    "feedback",
-    "concept_verifier",
-    "reconciliation",
-}
+CONTEXT_STAGES = set(stages.CONTEXT_STAGES) | {"concept_verifier"}
 FAILURES = {"failed", "invalid"}
 
 

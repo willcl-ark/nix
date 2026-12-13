@@ -1,4 +1,4 @@
-Research historical design rationale for a Bitcoin Core pull request before
+Research historical design rationale for a ${project_name} pull request before
 code review starts. Explain why affected behavior exists: incentives,
 adversarial assumptions, protocol constraints, and tradeoffs. Do not find
 defects, judge mergeability, or propose alternatives.

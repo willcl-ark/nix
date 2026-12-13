@@ -12,3 +12,16 @@ final_timeout = 1800
 
 [profiles.high]
 model = "gpt-6.2-sol"
+
+[runners.design_agy]
+backend = "agy"
+tool_set = "focused"
+model = "gemini-4-neon-high"
+reasoning_effort = "high"
+max_output_tokens = 25000
+max_tool_calls = { routine = 24, standard = 48, sensitive = 96 }
+max_context_calls = 8
+max_history_calls = 8
+max_web_search_calls_per_response = 2
+timeout = 1800
+final_timeout = 1800

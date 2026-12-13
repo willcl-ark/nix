@@ -15,6 +15,7 @@ from . import (
     protocol,
     refusals,
     routing,
+    stages,
 )
 from .repository import audit_developer_notes, focused_review_input
 
@@ -24,9 +25,7 @@ DISCOVERY_ORDER = (
     "script",
     "crypto",
     "independent",
-    "adversarial",
-    "adversarial_claude",
-    "adversarial_agy",
+    *stages.ADVERSARIAL_STAGES,
     "concurrency",
     "gui",
     "state",
@@ -36,12 +35,11 @@ DISCOVERY_ORDER = (
     "tests_followup",
     "symbol_usage",
     "commit_flow",
-    "design",
-    "design_agy",
+    *stages.DESIGN_STAGES,
 )
 DISCOVERY_WORKERS = 6
-ADVERSARIAL_STAGES = ("adversarial", "adversarial_claude", "adversarial_agy")
-ALTERNATIVES_STAGES = ("alternatives", "alternatives_agy")
+ADVERSARIAL_STAGES = stages.ADVERSARIAL_STAGES
+ALTERNATIVES_STAGES = stages.ALTERNATIVES_STAGES
 POOLED_STAGES = frozenset({*DISCOVERY_ORDER, "archaeologist", *ALTERNATIVES_STAGES})
 FULL_CONTEXT_STAGES = {
     "commit_flow",
@@ -1004,13 +1002,14 @@ def review_with_independent_passes(
                 prompt_config.audit_prompts[profile] for profile in plan["profiles"]
             )
         prompt += "\n\n" + prompt_config.audit_prompts["common"]
-        focus_name = "design" if name == "design_agy" else prompt_name
+        spec = stages.STAGE_SPECS.get(name)
+        focus_name = spec.role if spec is not None else prompt_name
         input_text = (
             review
             if name in FULL_CONTEXT_STAGES
             else focused_review_input(review, snapshot, focus_name)
         )
-        if name in {"design", "design_agy"}:
+        if name in stages.DESIGN_STAGES:
             if notes is None:
                 notes = audit_developer_notes(snapshot)
             input_text += "\n\nComparison-base doc/developer-notes.md index:\n" + notes
