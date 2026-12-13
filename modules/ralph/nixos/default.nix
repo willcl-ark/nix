@@ -28,6 +28,26 @@ let
         parser.error("job executable must be a pinned Nix store package")
     os.execv(executable, [executable, "run", str(manifest)])
   '';
+  formalJobLauncher = pkgs.writeScriptBin "ralph-formal-job-launch" ''
+    #!${pkgs.python3}/bin/python3
+    import argparse
+    import json
+    import os
+    from pathlib import Path
+    import re
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--state-dir", type=Path, required=True)
+    parser.add_argument("--instance", required=True)
+    args = parser.parse_args()
+    if not re.fullmatch(r"[1-9][0-9]*-[0-9a-f]{32}", args.instance):
+        parser.error("invalid formal job instance")
+    manifest = args.state_dir / "formal" / "attempts" / args.instance / "manifest.json"
+    executable = json.loads(manifest.read_text())["executable"]
+    if not re.fullmatch(r"/nix/store/[a-z0-9]{32}-[^/]+/bin/ralph-formal", executable):
+        parser.error("formal job executable must be a pinned Nix store package")
+    os.execv(executable, [executable, "run", str(manifest)])
+  '';
   defaultPackage = pkgs.callPackage ../../../pkgs/ralph-service {
     ralph = pkgs.callPackage ../../../pkgs/ralph { };
   };
@@ -399,6 +419,46 @@ in
       description = "Optional Antigravity CLI package (`agy`) used by `backend = \"agy\"` review stages.";
     };
 
+    formal = {
+      enable = lib.mkEnableOption "async 1-worker TLA+ formal verification pipeline";
+      environment = lib.mkOption {
+        type = lib.types.nullOr lib.types.package;
+        default = null;
+        description = "Pinned TLA+ and Bitcoin Core build shell package (ralph-formal-shell).";
+      };
+      formalMethodsRepo = lib.mkOption {
+        type = lib.types.str;
+        default = "https://github.com/sedited/bitcoin-core-formal-methods.git";
+        description = "Git URL of the bitcoin-core-formal-methods repository.";
+      };
+      repository = lib.mkOption {
+        type = lib.types.str;
+        default = "core";
+        description = "Ralph repository ID eligible for automatic formal verification.";
+      };
+      pass1Model = lib.mkOption {
+        type = lib.types.str;
+        default = "gemini-4-neon-high";
+        description = "agy model used for Pass 1 formal modeling and tlac verification.";
+      };
+      pass2Model = lib.mkOption {
+        type = lib.types.str;
+        default = "claude-opus-5-5";
+        description = "Model used for Pass 2 hostile adversarial reachability audit.";
+      };
+      autoEnqueue = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Automatically queue newly completed eligible PR reviews matching models/*/scope.";
+      };
+      reportBaseUrl = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "https://review.fish.foo/formal";
+        description = "Public HTTP URL serving reportDir/formal.";
+      };
+    };
+
     user = lib.mkOption {
       type = lib.types.str;
       default = "ralph";
@@ -469,6 +529,17 @@ in
           message = "services.ralph.postMortem requires metadataDir and a configured repository.";
         }
         {
+          assertion =
+            !cfg.formal.enable
+            || (
+              cfg.agyPackage != null
+              && cfg.formal.environment != null
+              && cfg.reportDir != null
+              && cfg.repositories ? ${cfg.formal.repository}
+            );
+          message = "services.ralph.formal requires agyPackage, formal.environment, reportDir, and a configured repository.";
+        }
+        {
           assertion = lib.hasPrefix "/var/lib/" cfg.stateDir;
           message = "services.ralph.stateDir must be under /var/lib so systemd can manage it with StateDirectory.";
         }
@@ -498,10 +569,18 @@ in
         }
       ];
 
-    systemd.tmpfiles.rules = lib.optionals (cfg.reportDir != null) [
-      "d ${cfg.reportDir} 0755 ${cfg.user} ${cfg.group} -"
-      "d ${cfg.stateDir}/stats 0700 ${cfg.user} ${cfg.group} -"
-    ];
+    systemd.tmpfiles.rules =
+      lib.optionals (cfg.reportDir != null) [
+        "d ${cfg.reportDir} 0755 ${cfg.user} ${cfg.group} -"
+        "d ${cfg.stateDir}/stats 0700 ${cfg.user} ${cfg.group} -"
+      ]
+      ++ lib.optionals cfg.formal.enable [
+        "d ${cfg.stateDir}/formal 0700 ${cfg.user} ${cfg.group} -"
+        "d ${cfg.stateDir}/formal/attempts 0700 ${cfg.user} ${cfg.group} -"
+        "d ${cfg.stateDir}/formal/runs 0700 ${cfg.user} ${cfg.group} -"
+        "d ${cfg.stateDir}/formal/ccache 0700 ${cfg.user} ${cfg.group} -"
+        "d ${cfg.reportDir}/formal 0755 ${cfg.user} ${cfg.group} -"
+      ];
 
     users.users.${cfg.user} = {
       isSystemUser = true;
@@ -723,7 +802,7 @@ in
       polkit.addRule(function(action, subject) {
         if (subject.user === ${builtins.toJSON cfg.user} &&
             action.id === "org.freedesktop.systemd1.manage-units" &&
-            /^ralph-job@[1-9][0-9]*-[0-9a-f]{32}\.service$/.test(action.lookup("unit")) &&
+            /^ralph-(?:formal-)?job@[1-9][0-9]*-[0-9a-f]{32}\.service$/.test(action.lookup("unit")) &&
             ["start", "stop"].indexOf(action.lookup("verb")) !== -1) {
           return polkit.Result.YES;
         }
@@ -823,6 +902,127 @@ in
         ];
         LockPersonality = true;
         MemoryDenyWriteExecute = true;
+        RestrictRealtime = true;
+      };
+    };
+
+    systemd.services.ralph-formal = lib.mkIf cfg.formal.enable {
+      description = "ralph 1-worker TLA+ formal verification coordinator";
+      wantedBy = [ "multi-user.target" ];
+      after = [
+        "network-online.target"
+        "ralph.service"
+      ];
+      wants = [ "network-online.target" ];
+      serviceConfig = {
+        ExecStart = "${lib.getExe' cfg.package "ralph-formal"} ${
+          lib.escapeShellArgs (
+            [
+              "daemon"
+              "--state-dir"
+              cfg.stateDir
+              "--report-dir"
+              cfg.reportDir
+              "--repositories"
+              registryFile
+              "--openai-key-file"
+              cfg.openaiKeyFile
+              "--openai-api-base"
+              cfg.openaiApiBase
+              "--agy-executable"
+              (lib.getExe cfg.agyPackage)
+              "--formal-shell"
+              (lib.getExe cfg.formal.environment)
+              "--formal-executable"
+              "${cfg.package}/bin/ralph-formal"
+              "--formal-repo-url"
+              cfg.formal.formalMethodsRepo
+              "--repository"
+              cfg.formal.repository
+              "--pass1-model"
+              cfg.formal.pass1Model
+              "--pass2-model"
+              cfg.formal.pass2Model
+            ]
+            ++ lib.optionals (cfg.formal.reportBaseUrl != null) [
+              "--report-base-url"
+              cfg.formal.reportBaseUrl
+            ]
+            ++ lib.optionals (!cfg.formal.autoEnqueue) [ "--no-auto-enqueue" ]
+          )
+        }";
+        User = cfg.user;
+        Group = cfg.group;
+        StateDirectory = lib.removePrefix "/var/lib/" cfg.stateDir;
+        StateDirectoryMode = "0700";
+        WorkingDirectory = cfg.stateDir;
+        Restart = "always";
+        RestartSec = "15s";
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        ReadWritePaths = [
+          "${cfg.stateDir}/formal"
+          cfg.stateDir
+        ];
+        ReadOnlyPaths = [
+          "-${cfg.stateDir}/jobs.sqlite3"
+          "-${cfg.stateDir}/usage.sqlite3"
+        ];
+        PrivateTmp = true;
+        PrivateDevices = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        RestrictSUIDSGID = true;
+        RestrictNamespaces = true;
+        LockPersonality = true;
+        MemoryDenyWriteExecute = true;
+        RestrictRealtime = true;
+      };
+    };
+
+    systemd.services."ralph-formal-job@" = lib.mkIf cfg.formal.enable {
+      description = "ralph formal verification attempt %i";
+      restartIfChanged = false;
+      stopIfChanged = false;
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${formalJobLauncher}/bin/ralph-formal-job-launch --state-dir ${lib.escapeShellArg cfg.stateDir} --instance %i";
+        User = cfg.user;
+        Group = cfg.group;
+        WorkingDirectory = "${cfg.stateDir}/formal";
+        Slice = "system.slice";
+        Restart = "no";
+        KillMode = "control-group";
+        TimeoutStartSec = "55m";
+        TimeoutStopSec = "15s";
+        # Cap formal builds/model-checking well below Nero's 16 cores / 61 GiB RAM
+        # and forbid swap thrashing; tlac spills visited states via TLAC_DISK_MEM.
+        CPUQuota = "600%";
+        CPUWeight = 20;
+        Nice = 19;
+        IOSchedulingClass = "idle";
+        MemoryMax = "16G";
+        MemorySwapMax = "0";
+        TasksMax = 256;
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        ReadWritePaths = [
+          "${cfg.stateDir}/formal"
+          "${cfg.stateDir}/.gemini"
+          "${cfg.reportDir}/formal"
+        ];
+        PrivateTmp = true;
+        PrivateDevices = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        RestrictSUIDSGID = true;
+        LockPersonality = true;
+        # jdk21_headless used by tlac requires JIT RWX pages; kept isolated to this unit.
+        MemoryDenyWriteExecute = false;
         RestrictRealtime = true;
       };
     };
