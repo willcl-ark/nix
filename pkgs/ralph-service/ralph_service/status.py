@@ -9,7 +9,7 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from . import stats, telegram
+from . import stats, stats_cache, telegram
 
 UNITS = (
     "ralph-telegram.service",
@@ -188,13 +188,114 @@ def _jobs(state_dir):
     try:
         with closing(stats._connect_readonly(state_dir / "jobs.sqlite3")) as db:
             db.execute("BEGIN")
-            return _job_status(db)
+            return _job_status(db, state_dir=state_dir)
     except sqlite3.Error:
         return ["Reviews", "Run history unavailable"]
 
 
-def _job_status(db):
-    rows = list(db.execute("SELECT repo_id, number, status FROM jobs ORDER BY id"))
+def _accumulate_review_result(totals, severities, row):
+    result, invalid = stats._review_result(dict(row))
+    totals["malformed"] += invalid
+    if result is None:
+        return
+    if stats._skipped_result(result):
+        totals["skipped"] += 1
+        return
+    totals["saved"] += 1
+    totals["failed"] += (result.get("run") or {}).get("status") == "failed"
+    findings = stats._published_findings(result)
+    if findings is None:
+        totals["unavailable"] += 1
+    else:
+        totals["exported"] += 1
+        severities.update(item.get("severity") or "unknown" for item in findings)
+
+
+def _cached_job_totals(db, state_dir, live_ids):
+    if state_dir is None:
+        return None
+    cache_path = Path(state_dir) / "stats" / "cache.sqlite3"
+    jobs_path = Path(state_dir) / "jobs.sqlite3"
+    if not cache_path.is_file() or not jobs_path.is_file():
+        return None
+    try:
+        tracked = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stats_sources'"
+        ).fetchone()
+        if not tracked:
+            return None
+        metadata = db.execute(
+            "SELECT identity, sequence FROM stats_sources WHERE table_name='jobs'"
+        ).fetchone()
+        if metadata is None:
+            return None
+        resolved_jobs = jobs_path.resolve()
+        stat = resolved_jobs.stat()
+        identity = json.dumps([metadata["identity"], stat.st_dev, stat.st_ino])
+        source = f"{resolved_jobs}:jobs"
+        with closing(stats._connect_readonly(cache_path)) as cache_db:
+            if (
+                cache_db.execute("PRAGMA user_version").fetchone()[0]
+                != stats_cache.VERSION
+            ):
+                return None
+            previous = cache_db.execute(
+                "SELECT identity, sequence FROM sources WHERE source = ?", (source,)
+            ).fetchone()
+            if (
+                previous is None
+                or previous["identity"] != identity
+                or previous["sequence"] > metadata["sequence"]
+            ):
+                return None
+            changed_keys = {
+                str(row[0])
+                for row in db.execute(
+                    "SELECT record_key FROM stats_changes "
+                    "WHERE table_name = 'jobs' AND sequence > ?",
+                    (previous["sequence"],),
+                )
+            }
+            totals = dict.fromkeys(
+                ("saved", "failed", "skipped", "malformed", "unavailable", "exported"),
+                0,
+            )
+            severities = Counter()
+            used_keys = set()
+            for key, raw_summary in cache_db.execute(
+                "SELECT key, summary FROM records WHERE source = ?", (source,)
+            ):
+                if key not in live_ids or key in changed_keys:
+                    continue
+                summary = json.loads(raw_summary)
+                inventory = summary.get("inventory") or {}
+                overview = summary.get("overview") or {}
+                totals["malformed"] += int(inventory.get("malformed_results") or 0)
+                totals["skipped"] += int(inventory.get("skipped_results") or 0)
+                saved_reviews = int(overview.get("saved_reviews") or 0)
+                unavailable = int(overview.get("findings_unavailable_reviews") or 0)
+                totals["saved"] += saved_reviews
+                totals["failed"] += int(
+                    (overview.get("review_status") or {}).get("failed") or 0
+                )
+                totals["unavailable"] += unavailable
+                totals["exported"] += max(0, saved_reviews - unavailable)
+                severities.update(overview.get("finding_severities") or {})
+                used_keys.add(key)
+    except (OSError, ValueError, sqlite3.Error):
+        return None
+    for job_id in sorted(int(key) for key in (live_ids - used_keys)):
+        row = db.execute(
+            "SELECT review_result FROM jobs WHERE id = ? AND review_result IS NOT NULL",
+            (job_id,),
+        ).fetchone()
+        if row is not None:
+            _accumulate_review_result(totals, severities, row)
+    return totals, severities
+
+
+def _job_status(db, *, state_dir=None):
+    rows = list(db.execute("SELECT id, repo_id, number, status FROM jobs ORDER BY id"))
     counts = Counter(row["status"] for row in rows)
     lines = ["Reviews, all repositories"]
     for key, label in (
@@ -218,24 +319,24 @@ def _job_status(db):
             f"All-time delivery jobs: {counts['complete']:,} completed · {counts['failed']:,} failed · {counts['superseded']:,} superseded",
         ]
     )
-    saved = failed = skipped = malformed = unavailable = exported = 0
-    severities = Counter()
-    for row in db.execute("SELECT review_result FROM jobs ORDER BY id"):
-        result, invalid = stats._review_result(dict(row))
-        malformed += invalid
-        if result is None:
-            continue
-        if stats._skipped_result(result):
-            skipped += 1
-            continue
-        saved += 1
-        failed += (result.get("run") or {}).get("status") == "failed"
-        findings = stats._published_findings(result)
-        if findings is None:
-            unavailable += 1
-        else:
-            exported += 1
-            severities.update(item.get("severity") or "unknown" for item in findings)
+    cached = _cached_job_totals(db, state_dir, {str(row["id"]) for row in rows})
+    if cached is not None:
+        totals, severities = cached
+    else:
+        totals = dict.fromkeys(
+            ("saved", "failed", "skipped", "malformed", "unavailable", "exported"), 0
+        )
+        severities = Counter()
+        for row in db.execute(
+            "SELECT review_result FROM jobs WHERE review_result IS NOT NULL ORDER BY id"
+        ):
+            _accumulate_review_result(totals, severities, row)
+    saved = totals["saved"]
+    failed = totals["failed"]
+    skipped = totals["skipped"]
+    malformed = totals["malformed"]
+    unavailable = totals["unavailable"]
+    exported = totals["exported"]
     lines.append(
         f"Saved reviews: {saved:,} · Failed reviews: {failed:,} · Skipped: {skipped:,}"
     )
@@ -261,13 +362,57 @@ def _job_status(db):
     return lines
 
 
+def _recent_ledger_rows(provider, path, *, start, end, month=None):
+    if not path.exists():
+        return [], True, False
+    with closing(stats._connect_readonly(path)) as db:
+        if month is not None:
+            cursor = db.execute(
+                "SELECT * FROM requests "
+                "WHERE month = ? OR (requested_at >= ? AND requested_at < ?) "
+                "ORDER BY rowid",
+                (month, start, end),
+            )
+        else:
+            cursor = db.execute(
+                "SELECT * FROM requests "
+                "WHERE requested_at >= ? AND requested_at < ? "
+                "ORDER BY rowid",
+                (start, end),
+            )
+        rows = [stats._ledger_record(provider, row) for row in cursor]
+        missing_ts = bool(
+            db.execute(
+                "SELECT EXISTS ("
+                "SELECT 1 FROM requests "
+                "WHERE requested_at IS NULL OR typeof(requested_at) NOT IN ('integer', 'real')"
+                ")"
+            ).fetchone()[0]
+        )
+    return rows, False, missing_ts
+
+
 def recorded_usage(state_dir, now, *, include_month=True):
     """Summarize persisted requests for the preceding day and optional UTC month."""
-    rows, missing = stats._ledger_rows(state_dir)
-    followups, followup_missing = stats._provider_ledger_rows(
-        "followup", state_dir / "followup/usage.sqlite3"
+    start = (now - timedelta(hours=24)).timestamp()
+    end = now.timestamp()
+    month = now.strftime("%Y-%m")
+    query_month = month if include_month else None
+    rows, openai_missing, openai_missing_ts = _recent_ledger_rows(
+        "openai",
+        state_dir / "usage.sqlite3",
+        start=start,
+        end=end,
+        month=query_month,
     )
-    missing["followup"] = followup_missing
+    followups, followup_missing, followup_missing_ts = _recent_ledger_rows(
+        "followup",
+        state_dir / "followup/usage.sqlite3",
+        start=start,
+        end=end,
+        month=query_month,
+    )
+    missing = {"openai": openai_missing, "followup": followup_missing}
     unavailable = [
         label
         for key, label in (
@@ -280,9 +425,7 @@ def recorded_usage(state_dir, now, *, include_month=True):
     if all(missing.values()):
         return lines + ["Usage unavailable: no readable request ledgers"]
     rows += followups
-    start = (now - timedelta(hours=24)).timestamp()
-    end = now.timestamp()
-    month = now.strftime("%Y-%m")
+    has_missing_ts = openai_missing_ts or followup_missing_ts
     periods = [
         (
             "Last 24h",
@@ -324,7 +467,7 @@ def recorded_usage(state_dir, now, *, include_month=True):
     lines.append("Reported tokens only; missing usage is unknown.")
     if unavailable:
         lines.append("Unavailable ledgers: " + ", ".join(unavailable))
-    if any(not isinstance(row["requested_at"], (int, float)) for row in rows):
+    if has_missing_ts:
         lines.append("24h excludes historical requests without timestamps.")
     return lines
 

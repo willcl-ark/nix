@@ -279,6 +279,61 @@ class CommandTests(unittest.TestCase):
         self.assertIn("Quota snapshot unavailable", message)
         self.assertNotIn("input 0", message)
 
+    def test_status_uses_stats_cache_for_old_jobs_and_includes_new_ones(self):
+        from ralph_service import stats, stats_cache
+
+        store = jobs.JobStore(self.root / "jobs.sqlite3")
+        store.enqueue(
+            42, "master", "a" * 40, "opened", engine_identity={"name": "current"}
+        )
+        first = store.claim()
+        store.save_result(
+            first,
+            {
+                "schema_version": 1,
+                "run": {"status": "completed"},
+                "output": {
+                    "schema_version": 2,
+                    "exports": {"findings": [{"severity": "major"}]},
+                },
+            },
+        )
+        store.complete(first)
+        with stats_cache.Cache(self.root / "stats") as cache:
+            stats.collect_stats(self.root, self.root / "reports", cache=cache)
+
+        # Add a second job after the cache checkpoint.
+        store.enqueue(
+            43, "master", "b" * 40, "opened", engine_identity={"name": "current"}
+        )
+        second = store.claim()
+        store.save_result(
+            second,
+            {
+                "schema_version": 1,
+                "run": {"status": "failed"},
+                "output": {
+                    "schema_version": 2,
+                    "exports": {"findings": [{"severity": "minor"}]},
+                },
+            },
+        )
+        store.complete(second)
+
+        parsed_results = []
+        original_review_result = stats._review_result
+
+        def spy_review_result(row):
+            parsed_results.append(row)
+            return original_review_result(row)
+
+        with patch.object(stats, "_review_result", side_effect=spy_review_result):
+            lines = "\n".join(status._jobs(self.root))
+        # Only the uncached second job should be parsed from jobs.review_result.
+        self.assertEqual(len(parsed_results), 1)
+        self.assertIn("Saved reviews: 2 · Failed reviews: 1", lines)
+        self.assertIn("1 major · 1 minor", lines)
+
 
 if __name__ == "__main__":
     unittest.main()
