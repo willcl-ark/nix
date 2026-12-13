@@ -27,7 +27,14 @@ AUDIT_NAMES = (
 )
 ADVERSARIAL_PROFILES = ("consensus", "wallet", "p2p")
 DISCOVERY_STAGES = frozenset(
-    {"independent", "adversarial", "adversarial_claude", *AUDIT_NAMES}
+    {
+        "independent",
+        "adversarial",
+        "adversarial_claude",
+        "adversarial_agy",
+        "design_agy",
+        *AUDIT_NAMES,
+    }
 )
 SHARED_PROMPTS = {
     "common": "shared/discovery.md",
@@ -177,7 +184,9 @@ class PromptConfig:
             *(
                 name
                 for name, values in configs.items()
-                if name not in DISCOVERY_STAGES and values["tool_set"] != "none"
+                if name not in DISCOVERY_STAGES
+                and values["tool_set"] != "none"
+                and values.get("backend", "http") != "agy"
             ),
         ):
             prompts[name] = f"{prompts[name]}\n\n{tool_use}"

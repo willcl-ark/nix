@@ -97,9 +97,10 @@ def _workspace_note(base_only):
         "base tree (neither has a .git directory). The PR diff is included in "
         "the review input below. Use your file-reading tool and read-only shell "
         "commands via run_command to inspect head and ../base; do not modify "
-        "files. For findings, report the repository-relative path (without "
-        "head/ or ../base/), side ('head' or 'base'), and 1-based line number "
-        "of a changed file."
+        "files. For findings, ignore any earlier anchor_id or read_diff "
+        "instructions and report the repository-relative path (without head/ "
+        "or ../base/), side ('head' or 'base'), and 1-based line number of a "
+        "changed file."
     )
 
 

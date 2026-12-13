@@ -127,8 +127,12 @@ class StageConfigurationTests(unittest.TestCase):
             expected = {
                 name
                 for name, settings in prompts.profile.stages.items()
-                if name not in config.DISCOVERY_STAGES and settings.tool_set != "none"
+                if name not in config.DISCOVERY_STAGES
+                and settings.tool_set != "none"
+                and settings.backend != "agy"
             } | {"common", "concept_verifier"}
+            for name in ("adversarial_agy", "design_agy", "alternatives_agy"):
+                self.assertNotIn(name, expected)
             for name, prompt in stages.items():
                 with self.subTest(strategy=strategy, stage=name):
                     self.assertEqual(prompt.count(instruction), name in expected)
