@@ -249,11 +249,17 @@ def _resolve_agy_anchors(answer, snapshot, *, head_dir, base_dir):
                     line_count = len(file_path.read_bytes().splitlines())
                     if line <= line_count:
                         anchor_id = uuid.uuid4().hex
-                        snapshot.anchors[anchor_id] = {
+                        location = {
                             "path": path,
                             "side": side,
                             "line": line,
                         }
+                        lock = getattr(snapshot, "anchors_lock", None)
+                        if lock is not None:
+                            with lock:
+                                snapshot.anchors[anchor_id] = location
+                        else:
+                            snapshot.anchors[anchor_id] = location
                         finding["anchor_id"] = anchor_id
                         valid = True
         if not valid:

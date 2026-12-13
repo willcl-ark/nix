@@ -1,193 +1,31 @@
-"""Local committed comparisons and bounded reads from immutable Git objects."""
+"""Bounded source, diff, commit, blame, and developer-note inspection tools."""
 
 import os
 import re
 import select
-import time
-import tempfile
-import uuid
-from contextlib import contextmanager
 import subprocess
-from dataclasses import dataclass, field
-from types import MappingProxyType
-from pathlib import Path
+import time
+import uuid
 
-from .evidence import ToolFailure
-
-MAX_REVIEW_BYTES = 300_000
-MAX_FILE_BYTES = 1_000_000
-MAX_TOOL_BYTES = 12_000
-MAX_RANGE_PARTS = 3
-MAX_FOCUSED_DIFF_BYTES = 80_000
-MAX_FOLLOWUP_DIFF_BYTES = 80_000
-MAX_FOLLOWUP_PATH_DIFF_BYTES = 20_000
-SHA = re.compile(r"^[0-9a-f]{40}$")
-BRANCH = re.compile(r"^[A-Za-z0-9._/-]+$")
-
-
-def git_environment():
-    # Never let object reads contact a promisor remote or invoke repository hooks.
-    return {
-        **os.environ,
-        "GIT_NO_LAZY_FETCH": "1",
-        "GIT_NO_REPLACE_OBJECTS": "1",
-        "GIT_LITERAL_PATHSPECS": "1",
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_GLOBAL": os.devnull,
-        "GIT_ATTR_NOSYSTEM": "1",
-        "LC_ALL": "C",
-    }
-
-
-def git_command(checkout, *args):
-    return [
-        "git",
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        "core.attributesFile=/dev/null",
-        "-C",
-        str(checkout),
-        *args,
-    ]
-
-
-def git(checkout, *args):
-    return subprocess.run(
-        git_command(checkout, *args),
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=180,
-        env=git_environment(),
-    ).stdout
-
-
-@contextmanager
-def object_git_command(checkout, args, attr_source):
-    if attr_source is None:
-        yield git_command(checkout, *args), git_environment()
-        return
-    # --attr-source selects committed attributes but still reads info/attributes.
-    # An empty bare metadata directory excludes local overrides and diff drivers.
-    objects = git(
-        checkout, "rev-parse", "--path-format=absolute", "--git-path", "objects"
-    ).strip()
-    with tempfile.TemporaryDirectory(prefix="ralph-git-") as directory:
-        git(directory, "init", "--bare", "--template=", "-q")
-        env = git_environment()
-        env.update(
-            GIT_DIR=directory, GIT_COMMON_DIR=directory, GIT_OBJECT_DIRECTORY=objects
-        )
-        env.pop("GIT_WORK_TREE", None)
-        env.pop("GIT_INDEX_FILE", None)
-        yield git_command(directory, f"--attr-source={attr_source}", *args), env
-
-
-def bounded_git(checkout, *args, max_bytes, attr_source=None):
-    """Read at most the requested bytes plus one truncation sentinel."""
-    with object_git_command(checkout, args, attr_source) as (command, env):
-        process = subprocess.Popen(
-            command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env
-        )
-        output = bytearray()
-        deadline = time.monotonic() + 180
-        try:
-            while len(output) <= max_bytes:
-                remaining = deadline - time.monotonic()
-                if (
-                    remaining <= 0
-                    or not select.select([process.stdout], [], [], remaining)[0]
-                ):
-                    raise subprocess.TimeoutExpired(process.args, 180)
-                chunk = os.read(
-                    process.stdout.fileno(), min(65536, max_bytes + 1 - len(output))
-                )
-                if not chunk:
-                    break
-                output.extend(chunk)
-        except BaseException:
-            if process.poll() is None:
-                process.kill()
-            raise
-        finally:
-            if process.poll() is None and (
-                len(output) > max_bytes or time.monotonic() >= deadline
-            ):
-                process.kill()
-            process.wait(timeout=10)
-            process.stdout.close()
-        if len(output) <= max_bytes and process.returncode:
-            raise subprocess.CalledProcessError(process.returncode, process.args)
-        output = bytes(output)
-        return output
-
-
-def has_commit(checkout, commit):
-    if not isinstance(commit, str) or not SHA.fullmatch(commit):
-        return False
-    return (
-        subprocess.run(
-            git_command(checkout, "cat-file", "-e", f"{commit}^{{commit}}"),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=30,
-            env=git_environment(),
-        ).returncode
-        == 0
-    )
-
-
-def diff_between_heads(checkout, old_head, new_head, max_bytes=MAX_FOLLOWUP_DIFF_BYTES):
-    if (
-        not isinstance(old_head, str)
-        or not SHA.fullmatch(old_head)
-        or not isinstance(new_head, str)
-        or not SHA.fullmatch(new_head)
-    ):
-        raise ValueError("invalid head SHA")
-    output = bounded_git(
-        checkout,
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-        f"{old_head}..{new_head}",
-        max_bytes=max_bytes,
-        attr_source=new_head,
-    )
-    return output[:max_bytes].decode(errors="replace") + (
-        "\n[Diff truncated]" if len(output) > max_bytes else ""
-    )
-
-
-def diff_path_between_heads(
-    checkout, old_head, new_head, path, max_bytes=MAX_FOLLOWUP_PATH_DIFF_BYTES
-):
-    if (
-        not isinstance(old_head, str)
-        or not SHA.fullmatch(old_head)
-        or not isinstance(new_head, str)
-        or not SHA.fullmatch(new_head)
-        or not isinstance(path, str)
-        or "\x00" in path
-    ):
-        return "Invalid path diff request."
-    output = bounded_git(
-        checkout,
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-        f"{old_head}..{new_head}",
-        "--",
-        path,
-        max_bytes=max_bytes,
-        attr_source=new_head,
-    )
-    return output[:max_bytes].decode(errors="replace") + (
-        "\n[Path diff truncated]" if len(output) > max_bytes else ""
-    )
+from ..errors import ToolFailure
+from .git import (
+    MAX_FILE_BYTES,
+    MAX_FOCUSED_DIFF_BYTES,
+    MAX_RANGE_PARTS,
+    MAX_REVIEW_BYTES,
+    MAX_TOOL_BYTES,
+    SHA,
+    bounded_git,
+    git,
+    git_command,
+    git_environment,
+    has_commit,
+    object_git_command,
+    path_is_tracked_at,
+    tracked_file_at,
+    tracked_files_at,
+)
+from .snapshot import DependencyFile, Gitlink, snapshot_repository
 
 
 def file_excerpt_at(checkout, commit, path, line, context=30, *, submodules=None):
@@ -206,7 +44,7 @@ def file_excerpt_at(checkout, commit, path, line, context=30, *, submodules=None
                 checkout, commit, commit, submodules=submodules
             ).head_files
             if submodules
-            else tracked_files_at(checkout, commit)
+            else tracked_file_at(checkout, commit, path)
         )
     except subprocess.CalledProcessError:
         return f"{path} is unavailable at {commit}."
@@ -215,201 +53,6 @@ def file_excerpt_at(checkout, commit, path, line, context=30, *, submodules=None
     except ToolFailure as exc:
         excerpt = str(exc)
     return f"{path} at {commit} near line {line}:\n" + excerpt
-
-
-def release_review_refs(checkout, ref_prefix):
-    """Delete the base and head fetch refs for one finished review attempt."""
-    base_ref = f"{ref_prefix}/base"
-    head_ref = f"{ref_prefix}/head"
-    git(checkout, "check-ref-format", base_ref)
-    git(checkout, "check-ref-format", head_ref)
-    subprocess.run(
-        git_command(checkout, "update-ref", "--stdin"),
-        input=f"start\ndelete {base_ref}\ndelete {head_ref}\nprepare\ncommit\n",
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=180,
-        env=git_environment(),
-    )
-
-
-def tracked_files(checkout, ref="HEAD"):
-    """Map tracked regular paths at a Git object to blob IDs."""
-    return tracked_files_at(checkout, ref)
-
-
-def tracked_files_at(checkout, ref):
-    entries = git(checkout, "ls-tree", "-r", "-z", "--full-tree", ref).split("\x00")
-    files = {}
-    for entry in entries:
-        if not entry:
-            continue
-        metadata, path = entry.split("\t", 1)
-        mode, kind, blob = metadata.split()
-        if kind == "blob" and mode in {"100644", "100755"}:
-            files[path] = blob
-    return files
-
-
-@dataclass(frozen=True)
-class DependencyFile:
-    checkout: Path
-    revision: str
-    path: str
-    blob: str
-
-
-@dataclass(frozen=True)
-class Gitlink:
-    revision: str
-
-
-@dataclass(frozen=True)
-class DependencySnapshot:
-    path: str
-    checkout: Path
-    remote: str
-    base_sha: str | None
-    head_sha: str | None
-
-
-def validate_submodules(submodules):
-    """Dependency paths and remotes come from operator configuration, never a PR."""
-    if submodules is None:
-        return {}
-    if not isinstance(submodules, dict):
-        raise ValueError("submodules must map paths to trusted remotes")
-    for path, remote in submodules.items():
-        if (
-            not isinstance(path, str)
-            or not re.fullmatch(r"[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*", path)
-            or not isinstance(remote, str)
-            or not remote
-            or remote.startswith("-")
-            or any(character.isspace() for character in remote)
-        ):
-            raise ValueError("Invalid trusted submodule path or remote")
-    if any(a != b and b.startswith(a + "/") for a in submodules for b in submodules):
-        raise ValueError("Nested configured submodules are not supported")
-    return submodules
-
-
-def gitlinks_at(checkout, revision):
-    links = {}
-    for entry in git(checkout, "ls-tree", "-r", "-z", revision).split("\x00"):
-        if entry:
-            metadata, path = entry.split("\t", 1)
-            mode, kind, commit = metadata.split()
-            if mode == "160000" and kind == "commit":
-                links[path] = commit
-    return links
-
-
-def _dependency_checkout(checkout, path):
-    root = Path(checkout).resolve()
-    child = root / path
-    # Never follow a worktree symlink when acquiring a configured dependency.
-    if child.resolve() != child or not child.is_relative_to(root):
-        raise ValueError("Submodule checkout escapes its configured path")
-    return child
-
-
-def prepare_submodules(checkout, revisions, submodules):
-    """Acquire and retain configured gitlinks before entering offline review."""
-    submodules = validate_submodules(submodules)
-    revisions = [resolve_commit(checkout, revision) for revision in revisions]
-    if not submodules:
-        return
-    if len(revisions) == 2:
-        try:
-            revisions += git(checkout, "merge-base", "--all", *revisions).splitlines()
-        except subprocess.CalledProcessError as exc:
-            if exc.returncode != 1:
-                raise
-    links = [gitlinks_at(checkout, revision) for revision in revisions]
-    for path, remote in submodules.items():
-        pins = list(dict.fromkeys(link[path] for link in links if path in link))
-        if not pins:
-            continue
-        child = _dependency_checkout(checkout, path)
-        if not child.exists():
-            child.mkdir(parents=True)
-        if child.is_dir() and not any(child.iterdir()):
-            git(child, "init", "--template=", "-q")
-            git(child, "remote", "add", "origin", remote)
-        # rev-parse alone would accept an ordinary directory inside the parent.
-        if Path(git(child, "rev-parse", "--show-toplevel").strip()).resolve() != child:
-            raise ValueError(f"Submodule {path} is not an initialized repository")
-        if git(child, "remote", "get-url", "origin").strip() != remote:
-            raise ValueError(f"Submodule {path} origin does not match configuration")
-        for commit in pins:
-            ref = f"refs/ralph/dependencies/{commit}"
-            try:
-                resolve_commit(child, commit)
-                verify_local_objects(child, commit, commit)
-            except ValueError:
-                git(
-                    child,
-                    "fetch",
-                    "--no-tags",
-                    "--no-filter",
-                    "--refetch",
-                    "--recurse-submodules=no",
-                    remote,
-                    f"+{commit}:{ref}",
-                )
-                verify_local_objects(child, commit, commit)
-            git(child, "update-ref", ref, commit)
-            if gitlinks_at(child, commit):
-                raise ValueError(
-                    f"Submodule {path} contains unsupported nested gitlinks"
-                )
-        # The working checkout is convenient for operators; evidence always reads
-        # immutable objects, including the other endpoint's different pin.
-        head = links[1 if len(links) > 1 else 0].get(path)
-        if head:
-            git(child, "checkout", "--no-recurse-submodules", "--detach", head)
-
-
-def _snapshot_dependencies(checkout, base, head, submodules, base_files, head_files):
-    base_links, head_links = gitlinks_at(checkout, base), gitlinks_at(checkout, head)
-    dependencies = []
-    for path, remote in validate_submodules(submodules).items():
-        child = _dependency_checkout(checkout, path)
-        pins = (base_links.get(path), head_links.get(path))
-        if not any(pins):
-            continue
-        if git(child, "remote", "get-url", "origin").strip() != remote:
-            raise ValueError(f"Submodule {path} origin does not match configuration")
-        for commit, files in zip(pins, (base_files, head_files)):
-            if commit is None:
-                continue
-            resolve_commit(child, commit)
-            verify_local_objects(child, commit, commit)
-            if gitlinks_at(child, commit):
-                raise ValueError(
-                    f"Submodule {path} contains unsupported nested gitlinks"
-                )
-            files[path] = Gitlink(commit)
-            for relative, blob in tracked_files_at(child, commit).items():
-                files[f"{path}/{relative}"] = DependencyFile(
-                    child, commit, relative, blob
-                )
-        dependencies.append(DependencySnapshot(path, child, remote, *pins))
-    return tuple(dependencies)
-
-
-def dependency_provenance(snapshot):
-    return [
-        {
-            "path": item.path,
-            "remote": item.remote,
-            "base_sha": item.base_sha,
-            "head_sha": item.head_sha,
-        }
-        for item in snapshot.dependencies
-    ]
 
 
 def find_paths(files, query):
@@ -489,6 +132,9 @@ def read_diff(
     *,
     dependencies=(),
     anchors=None,
+    base_files=None,
+    head_files=None,
+    anchors_lock=None,
 ):
     for dependency in dependencies:
         if isinstance(path, str) and path.startswith(dependency.path + "/"):
@@ -537,11 +183,19 @@ def read_diff(
         path,
         start_line,
         anchors=anchors,
+        anchors_lock=anchors_lock,
         anchor_path=path,
         anchor_sides={
             side
-            for side, ref in (("base", base), ("head", head))
-            if path in tracked_files_at(checkout, ref)
+            for side, ref, files in (
+                ("base", base, base_files),
+                ("head", head, head_files),
+            )
+            if (
+                path in files
+                if files is not None
+                else path_is_tracked_at(checkout, ref, path)
+            )
         }
         if anchors is not None
         else (),
@@ -558,6 +212,7 @@ def _diff_page(
     max_bytes=MAX_TOOL_BYTES,
     tool="read_diff",
     anchors=None,
+    anchors_lock=None,
     anchor_path=None,
     anchor_sides=(),
     commit=None,
@@ -686,7 +341,11 @@ def _diff_page(
         if not stopped_early and process.returncode:
             raise subprocess.CalledProcessError(process.returncode, process.args)
         if anchors is not None:
-            anchors.update(issued)
+            if anchors_lock is not None:
+                with anchors_lock:
+                    anchors.update(issued)
+            else:
+                anchors.update(issued)
         return result if found else result + "No diff lines."
 
 
@@ -868,7 +527,9 @@ def pr_commit_revision(checkout, base, head, commit, parent):
 
 def read_pr_commit_file(checkout, base, head, commit, parent, path, start_line):
     revision = pr_commit_revision(checkout, base, head, commit, parent)
-    return read_file(checkout, tracked_files_at(checkout, revision), path, start_line)
+    return read_file(
+        checkout, tracked_file_at(checkout, revision, path), path, start_line
+    )
 
 
 def cite_file(
@@ -885,7 +546,7 @@ def cite_file(
         revision = pr_commit_revision(
             snapshot.checkout, snapshot.diff_base_sha, snapshot.head_sha, commit, parent
         )
-        files = tracked_files_at(snapshot.checkout, revision)
+        files = tracked_file_at(snapshot.checkout, revision, path)
     elif side in {"head", "base"}:
         files = snapshot.head_files if side == "head" else snapshot.base_files
     else:
@@ -910,7 +571,12 @@ def cite_file(
     }
     if side == "commit":
         source.update(commit=commit, parent=parent)
-    snapshot.citations[citation_id] = source
+    lock = getattr(snapshot, "citations_lock", None)
+    if lock is not None:
+        with lock:
+            snapshot.citations[citation_id] = source
+    else:
+        snapshot.citations[citation_id] = source
     return prefix + "\n".join(lines) + "\n"
 
 
@@ -951,6 +617,7 @@ def read_pr_commit(
     *,
     dependencies=(),
     anchors=None,
+    anchors_lock=None,
 ):
     """Inspect one pinned PR commit, including changes later reverted by the PR."""
     for dependency in dependencies:
@@ -1024,13 +691,14 @@ def read_pr_commit(
         start_line,
         tool="read_pr_commit",
         anchors=anchors,
+        anchors_lock=anchors_lock,
         anchor_path=path,
         commit=commit,
         parent=anchor_parent,
         anchor_sides={
             side
             for side, ref in (("base", anchor_parent), ("head", commit))
-            if ref and path in tracked_files_at(checkout, ref)
+            if ref and path_is_tracked_at(checkout, ref, path)
         }
         if anchors is not None
         else (),
@@ -1182,254 +850,3 @@ def focused_review_input(review, snapshot, name):
         )
         excerpts.append(_diff_page(checkout, args, head, path, 1, max_bytes=allowance))
     return review + "\nRelevant diff excerpts by path:\n" + "".join(excerpts)
-
-
-@dataclass(frozen=True)
-class RepositorySnapshot:
-    checkout: Path
-    base_sha: str
-    head_sha: str
-    merge_base: str | None
-    diff_base_sha: str
-    head_files: object
-    base_files: object
-    changed_paths: frozenset[str]
-    dependencies: tuple[DependencySnapshot, ...] = ()
-    experiment_shell: str | None = None
-    citations: dict = field(default_factory=dict, compare=False, repr=False)
-    anchors: dict = field(default_factory=dict, compare=False, repr=False)
-
-
-def resolve_commit(checkout, revision):
-    if not isinstance(revision, str) or not revision or revision.startswith("-"):
-        raise ValueError("Revision must name an explicit commit")
-    result = subprocess.run(
-        git_command(
-            checkout,
-            "-c",
-            "core.warnAmbiguousRefs=true",
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            f"{revision}^{{commit}}",
-        ),
-        capture_output=True,
-        text=True,
-        timeout=30,
-        env=git_environment(),
-    )
-    if result.returncode or "ambiguous" in result.stderr.lower():
-        raise ValueError(
-            f"Revision is unavailable, ambiguous, or not a commit: {revision}"
-        )
-    commit = result.stdout.strip()
-    if not SHA.fullmatch(commit):
-        raise ValueError("Unsupported Git object ID")
-    return commit
-
-
-def verify_local_objects(checkout, base_sha, head_sha):
-    """Require complete reachable trees and history without any object fetching."""
-    try:
-        if git(checkout, "rev-parse", "--is-shallow-repository").strip() == "true":
-            raise ValueError(
-                "Local Git history is shallow; acquire complete history first"
-            )
-        subprocess.run(
-            git_command(
-                checkout,
-                "rev-list",
-                "--objects",
-                "--quiet",
-                "--missing=error",
-                base_sha,
-                head_sha,
-            ),
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=300,
-            env=git_environment(),
-        )
-    except subprocess.CalledProcessError as exc:
-        raise ValueError(
-            "Local Git objects or history are missing; acquire them first"
-        ) from exc
-
-
-def snapshot_repository(
-    checkout,
-    base_sha,
-    head_sha,
-    *,
-    exact_endpoints=False,
-    submodules=None,
-    experiment_shell=None,
-):
-    """Build immutable evidence after the caller has retained the endpoint objects."""
-    checkout = Path(checkout).resolve()
-    base_sha = resolve_commit(checkout, base_sha)
-    head_sha = resolve_commit(checkout, head_sha)
-    verify_local_objects(checkout, base_sha, head_sha)
-    try:
-        bases = git(checkout, "merge-base", "--all", base_sha, head_sha).splitlines()
-    except subprocess.CalledProcessError as exc:
-        if exc.returncode != 1:
-            raise
-        bases = []
-    merge_base = bases[0] if len(bases) == 1 else None
-    if not exact_endpoints and merge_base is None:
-        raise ValueError("Branch comparison requires a unique merge base")
-    diff_base = base_sha if exact_endpoints else merge_base
-    head_files = tracked_files_at(checkout, head_sha)
-    base_files = tracked_files_at(checkout, diff_base)
-    dependencies = (
-        _snapshot_dependencies(
-            checkout, diff_base, head_sha, submodules, base_files, head_files
-        )
-        if submodules
-        else ()
-    )
-    changed = git(
-        checkout,
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-renames",
-        "--name-only",
-        "-z",
-        diff_base,
-        head_sha,
-        "--",
-    )
-    return RepositorySnapshot(
-        checkout,
-        base_sha,
-        head_sha,
-        merge_base,
-        diff_base,
-        MappingProxyType(head_files),
-        MappingProxyType(base_files),
-        frozenset(path for path in changed.split("\x00") if path),
-        dependencies,
-        experiment_shell,
-    )
-
-
-@contextmanager
-def pin_snapshot(snapshot):
-    """Retain endpoint histories until all work using this snapshot has stopped."""
-    prefix = f"refs/ralph/local/{uuid.uuid4().hex}"
-    subprocess.run(
-        git_command(snapshot.checkout, "update-ref", "--stdin"),
-        input=(
-            f"start\ncreate {prefix}/base {snapshot.base_sha}\n"
-            f"create {prefix}/head {snapshot.head_sha}\nprepare\ncommit\n"
-        ),
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        env=git_environment(),
-    )
-    try:
-        yield snapshot
-    finally:
-        release_review_refs(snapshot.checkout, prefix)
-
-
-@contextmanager
-def local_snapshot(checkout, target, *, base=None):
-    """Resolve local branch/range input once and retain it for a review lifetime."""
-    checkout = Path(checkout).resolve()
-    try:
-        git(checkout, "rev-parse", "--git-dir")
-    except (subprocess.CalledProcessError, FileNotFoundError) as exc:
-        raise ValueError("Review path is not a Git repository") from exc
-    if not isinstance(target, str) or "..." in target:
-        raise ValueError("Use an explicit base..head range or a branch with --base")
-    if ".." in target:
-        if base is not None or target.count("..") != 1:
-            raise ValueError("A range cannot be combined with --base")
-        base_ref, head_ref = target.split("..")
-        if not base_ref or not head_ref:
-            raise ValueError("Both range endpoints must be explicit commits")
-        exact = True
-    else:
-        if base is None:
-            raise ValueError("Branch comparison requires --base")
-        base_ref, head_ref, exact = base, target, False
-    base_sha = resolve_commit(checkout, base_ref)
-    head_sha = resolve_commit(checkout, head_ref)
-    # Pin before traversing history, so concurrent branch movement cannot unretain it.
-    endpoints = RepositorySnapshot(
-        checkout,
-        base_sha,
-        head_sha,
-        None,
-        base_sha,
-        MappingProxyType({}),
-        MappingProxyType({}),
-        frozenset(),
-    )
-    with pin_snapshot(endpoints):
-        yield snapshot_repository(checkout, base_sha, head_sha, exact_endpoints=exact)
-
-
-def build_review_input(snapshot, title="", description=""):
-    """Return bounded committed review evidence and an optional skip reason."""
-    checkout, base, head = snapshot.checkout, snapshot.diff_base_sha, snapshot.head_sha
-    commits = bounded_git(
-        checkout,
-        "log",
-        "--reverse",
-        "--format=%H%n%B%n%x00",
-        "--name-status",
-        "--no-renames",
-        f"{base}..{head}",
-        max_bytes=MAX_REVIEW_BYTES,
-    ).decode(errors="replace")
-    prelude = f"Title: {title}\nDescription:\n{description}\nCommits:\n{commits}\n"
-    for dependency in snapshot.dependencies:
-        prelude += (
-            f"\nPinned dependency {dependency.path} from {dependency.remote}: "
-            f"base={dependency.base_sha}, head={dependency.head_sha}. "
-            f"Read its files and changed-file diffs under {dependency.path}/. "
-            "read_pr_commit accepts dependency commits in this pinned range.\n"
-        )
-    patch = bounded_git(
-        checkout,
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--binary",
-        base,
-        head,
-        "--",
-        max_bytes=MAX_REVIEW_BYTES,
-        attr_source=head,
-    ).decode(errors="replace")
-    review = f"{prelude}Patch:\n{patch}"
-    if len(review.encode()) > MAX_REVIEW_BYTES:
-        changed = bounded_git(
-            checkout,
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--numstat",
-            "--no-renames",
-            base,
-            head,
-            "--",
-            max_bytes=MAX_REVIEW_BYTES,
-            attr_source=head,
-        ).decode(errors="replace")
-        review = (
-            f"{prelude}Patch exceeds {MAX_REVIEW_BYTES} input bytes. "
-            "Use read_diff to inspect changed files.\n"
-            "Changed files (added lines, removed lines, path; - means binary):\n"
-            + changed
-        )
-        if len(review.encode()) > MAX_REVIEW_BYTES:
-            return None, f"Review input exceeds {MAX_REVIEW_BYTES} bytes"
-    return review, None

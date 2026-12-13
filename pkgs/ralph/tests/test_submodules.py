@@ -184,7 +184,7 @@ class SubmoduleTests(unittest.TestCase):
 
     def test_review_input_names_pins_without_listing_dependency_commits(self):
         with patch.object(
-            repository, "bounded_git", wraps=repository.bounded_git
+            repository.snapshot, "bounded_git", wraps=repository.bounded_git
         ) as read:
             review, skip = repository.build_review_input(self.snapshot())
         self.assertIsNone(skip)

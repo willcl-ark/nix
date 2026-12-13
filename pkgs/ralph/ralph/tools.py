@@ -436,6 +436,13 @@ class ToolDispatcher:
                 args.get("start_line"),
                 dependencies=self.dependencies,
                 anchors=self.snapshot.anchors,
+                base_files=self.snapshot.base_files,
+                head_files=self.snapshot.head_files,
+                **(
+                    {"anchors_lock": self.snapshot.anchors_lock}
+                    if getattr(self.snapshot, "anchors_lock", None) is not None
+                    else {}
+                ),
             ),
             "read_pr_commit_file": lambda args: cite_range(
                 self.snapshot,
@@ -455,6 +462,11 @@ class ToolDispatcher:
                 args.get("start_line"),
                 dependencies=self.dependencies,
                 anchors=self.snapshot.anchors,
+                **(
+                    {"anchors_lock": self.snapshot.anchors_lock}
+                    if getattr(self.snapshot, "anchors_lock", None) is not None
+                    else {}
+                ),
             ),
             "search_code": lambda args: search_code(
                 self.checkout,
