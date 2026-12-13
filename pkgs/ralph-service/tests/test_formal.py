@@ -268,6 +268,43 @@ class FormalVerificationTests(unittest.TestCase):
             )
             self.assertNotIn("ghp_secret123", env["GIT_CONFIG_VALUE_0"])
 
+    def test_pass1_allows_all_commands_and_surfaces_stderr_on_empty_result(self):
+        self.assertEqual(
+            formal._FORMAL_AGY_SETTINGS["permissions"]["allow"],
+            ["write_file(*)", "command(*)"],
+        )
+        self.assertEqual(
+            formal._FORMAL_AGY_SETTINGS["permissions"]["deny"],
+            ["mcp(*)"],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fm_wt = root / "fm"
+            btc = root / "btc"
+            fm_wt.mkdir()
+            btc.mkdir()
+            fake_agy = root / "fake-agy"
+            fake_agy.write_text(
+                f"#!{sys.executable}\n"
+                "import json, sys\n"
+                "sys.stdin.read()\n"
+                "sys.stderr.write('permission check failed: denied\\n')\n"
+                "print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': ''}}))\n"
+            )
+            fake_agy.chmod(fake_agy.stat().st_mode | stat.S_IXUSR)
+            with self.assertRaises(Exception) as ctx:
+                formal.run_pass1_agy(
+                    agy_executable=fake_agy,
+                    formal_shell=None,
+                    fm_worktree=fm_wt,
+                    bitcoin_slot=btc,
+                    ccache_dir=root / "ccache",
+                    tlac_disk_dir=root / "tlac",
+                    prompt="test",
+                    timeout=30,
+                )
+            self.assertIn("permission check failed: denied", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

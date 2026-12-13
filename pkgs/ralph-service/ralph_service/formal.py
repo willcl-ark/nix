@@ -40,40 +40,7 @@ _FORMAL_AGY_SETTINGS = {
     "permissions": {
         "allow": [
             "write_file(*)",
-            "command(just)",
-            "command(cmake)",
-            "command(ninja)",
-            "command(clang)",
-            "command(clang++)",
-            "command(ccache)",
-            "command(bash)",
-            "command(sh)",
-            "command(python3)",
-            "command(java)",
-            "command(rg)",
-            "command(grep)",
-            "command(find)",
-            "command(ls)",
-            "command(head)",
-            "command(tail)",
-            "command(wc)",
-            "command(cat)",
-            "command(sort)",
-            "command(uniq)",
-            "command(diff)",
-            "command(git)",
-            "command(awk)",
-            "command(sed)",
-            "command(mkdir)",
-            "command(rm)",
-            "command(cp)",
-            "command(mv)",
-            "command(env)",
-            "command(timeout)",
-            "command(chmod)",
-            "command(touch)",
-            "command(tee)",
-            "command(xargs)",
+            "command(*)",
         ],
         "deny": [
             "mcp(*)",
@@ -711,7 +678,7 @@ def run_pass1_agy(
         )
         raise RuntimeError(f"Formal Pass 1 agy failed: {detail}")
 
-    answer = agy._extract_answer(result_event)
+    answer = agy._extract_answer(result_event, stderr_text=stderr_text)
     parsed = json.loads(answer)
     return {
         "output": parsed,
