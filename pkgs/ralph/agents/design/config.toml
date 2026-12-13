@@ -11,4 +11,4 @@ timeout = 1800
 final_timeout = 1800
 
 [profiles.high]
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"

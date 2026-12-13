@@ -51,7 +51,7 @@ max_output_tokens = 4000
 max_tool_calls = { routine = 12, standard = 24, sensitive = 48 }
 
 [profiles.high]
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 reasoning_effort = "high"
 max_output_tokens = 16000
 ```

@@ -1,6 +1,6 @@
 prompt = "prompt.md"
 tool_set = "full"
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 reasoning_effort = "high"
 max_output_tokens = 25000
 max_tool_calls = { routine = 128, standard = 128, sensitive = 128 }
@@ -11,4 +11,4 @@ timeout = 1800
 final_timeout = 1800
 
 [profiles.high]
-model = "gpt-6-astra"
+model = "gpt-6.3-astra"

@@ -1,6 +1,6 @@
 prompt = "prompt.md"
 tool_set = "full"
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 reasoning_effort = "high"
 max_output_tokens = 25000
 max_tool_calls = { routine = 48, standard = 48, sensitive = 48 }
