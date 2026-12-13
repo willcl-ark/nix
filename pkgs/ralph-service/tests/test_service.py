@@ -1305,6 +1305,21 @@ class WebhookTests(unittest.TestCase):
         self.assertIn(f"/src/commit/{head}/src/a%20b.cpp#L12", body)
         self.assertIn(f"/src/commit/{'c' * 40}/src/removed.cpp#L8", body)
         self.assertIn(f"Reviewed: [`{head[:12]}`]", body)
+        github_body = forgejo.review_body(
+            replace(self.bot_config, github_repository="owner/repo"),
+            base,
+            head,
+            "Location: `src/a b.cpp:12` (head).",
+            source_base_sha="c" * 40,
+        )
+        self.assertIn(
+            f"(<https://github.com/owner/repo/blob/{head}/src/a%20b.cpp#L12>)",
+            github_body,
+        )
+        self.assertIn(
+            f"Reviewed: [`{head[:12]}`](<https://github.com/owner/repo/commit/{head}>)",
+            github_body,
+        )
         self.assertLess(body.index("Finding"), body.index("Reviewed:"))
         self.assertIn(
             "[Previous reports](<https://review.example.org/traces/42/>)", body

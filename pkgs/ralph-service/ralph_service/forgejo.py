@@ -748,14 +748,20 @@ def review_body(
     engine_identity=None,
     review_fingerprint=None,
 ):
-    repository_url = bot_config.repository_url.rstrip("/")
+    # Public commit-pinned pages on the Forgejo mirror are scraper bait, so
+    # code links point at the upstream GitHub repository when there is one.
+    if bot_config.github_repository:
+        code_url = f"https://github.com/{bot_config.github_repository}"
+        tree = "blob"
+    else:
+        code_url = bot_config.repository_url.rstrip("/")
+        tree = "src/commit"
 
     def location_link(match):
         path, line, side = match.groups()
         revision = source_base_sha if side == "base" else head_sha
         url = (
-            f"{repository_url}/src/commit/{revision}/"
-            f"{urllib.parse.quote(path, safe='/')}#L{line}"
+            f"{code_url}/{tree}/{revision}/{urllib.parse.quote(path, safe='/')}#L{line}"
         )
         return f"Location: [`{path}:{line}`](<{url}>) ({side})."
 
@@ -779,7 +785,7 @@ def review_body(
         f"{identity_marker}<!-- ralph-base:{base_sha} -->\n"
         f"<!-- ralph-head:{head_sha} -->\n"
         f"{case_marker}\n{content}\n\n---\n\n"
-        f"Reviewed: [`{head_sha[:12]}`](<{repository_url}/commit/{head_sha}>)"
+        f"Reviewed: [`{head_sha[:12]}`](<{code_url}/commit/{head_sha}>)"
         f"{report_link}\n{permalink}"
     )
 
