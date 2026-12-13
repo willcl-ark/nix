@@ -6,6 +6,8 @@ import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+from .errors import StaleReview
+
 _CONTEXT = ContextVar("ralph_progress", default={})
 LOGGER = logging.getLogger("ralph.progress")
 
@@ -34,8 +36,6 @@ def stage(context, name, model):
     try:
         yield
     except Exception as exc:
-        from .model import StaleReview
-
         status = "cancelled" if isinstance(exc, StaleReview) else "failed"
         error_type = type(exc).__name__
         raise

@@ -15,6 +15,7 @@ import uuid
 from pathlib import Path
 
 from . import repository
+from .errors import AgyError, StaleReview
 
 _NON_TOOL_STEPS = frozenset({"user_input", "agent_response", "finish", "thinking"})
 _POLL_SECONDS = 0.25
@@ -32,15 +33,6 @@ _READONLY_SETTINGS = {
         ],
     },
 }
-
-
-class AgyError(RuntimeError):
-    """Failure running an Antigravity CLI stage."""
-
-    def __init__(self, message, *, exit_code=None, detail=None):
-        super().__init__(message)
-        self.exit_code = exit_code
-        self.detail = detail or message
 
 
 def _truncate(text, limit=240):
@@ -323,8 +315,6 @@ def agy_review(
     timeout=1800,
 ):
     """Run a single non-interactive `agy -p` pass against an exported snapshot."""
-    from .model import StaleReview
-
     if not executable:
         raise AgyError("agy executable is not configured")
     if is_cancelled is not None and is_cancelled():

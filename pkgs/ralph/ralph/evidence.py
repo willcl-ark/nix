@@ -1,7 +1,5 @@
 """Failures known by evidence tools, independent of model interpretation."""
 
+from .errors import ToolFailure
 
-class ToolFailure(Exception):
-    def __init__(self, outcome, message):
-        super().__init__(message)
-        self.outcome = outcome
+__all__ = ["ToolFailure"]

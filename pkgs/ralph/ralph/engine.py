@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import progress
+from .errors import StaleReview
 from .repository import RepositorySnapshot
 
 _DEFAULT_USAGE = object()
@@ -67,15 +68,11 @@ class Runtime:
 
     def check_current(self):
         if self.is_current is not None and not self.is_current():
-            from .model import StaleReview
-
             raise StaleReview()
 
     def check_cancelled(self):
         """Check local cancellation without consulting the source repository."""
         if self.is_cancelled is not None and self.is_cancelled():
-            from .model import StaleReview
-
             raise StaleReview()
 
     def review(
@@ -237,7 +234,7 @@ def _code_hash(module):
     package_dir = Path(__file__).parent
     digest = hashlib.sha256()
     paths = [
-        *package_dir.glob("*.py"),
+        *package_dir.rglob("*.py"),
         *(package_dir.parent / "final_comment").glob("*.py"),
     ]
     for path in sorted(paths):

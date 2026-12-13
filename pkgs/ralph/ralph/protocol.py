@@ -5,8 +5,7 @@ import re
 from urllib.parse import urlsplit
 
 
-class InvalidReview(ValueError):
-    pass
+from .errors import InvalidReview
 
 
 def object_schema(properties):

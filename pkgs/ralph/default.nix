@@ -43,9 +43,9 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     install -Dm755 review.py $out/libexec/ralph/review.py
-    for module in ralph/*.py; do
-      install -Dm644 "$module" $out/libexec/ralph/"$module"
-    done
+    while IFS= read -r module; do
+      install -Dm644 "$module" "$out/libexec/ralph/$module"
+    done < <(find ralph -type f -name '*.py')
     cp -r agents final_comment $out/libexec/ralph/
     mkdir -p $out/share/ralph
     cp -r agents final_comment $out/share/ralph/

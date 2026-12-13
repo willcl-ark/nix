@@ -4,7 +4,7 @@ import tomllib
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 
-from .model import TOOL_SETS
+from .tools import TOOL_SETS
 
 DEFAULT_AGENTS_DIR = Path(__file__).resolve().parent.parent / "agents"
 PROFILE_NAMES = ("default", "high")

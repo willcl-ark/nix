@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from ralph import model, coverage
+from ralph import coverage, model, tools
 
 
 class ConceptToolTests(unittest.TestCase):
@@ -22,7 +22,7 @@ class ConceptToolTests(unittest.TestCase):
             with self.subTest(name=name, outcome=outcome):
                 debug = {}
                 with (
-                    patch.object(model, "cite_range", side_effect=TimeoutError)
+                    patch.object(tools, "cite_range", side_effect=TimeoutError)
                     if outcome == "unavailable" and required
                     else nullcontext()
                 ):
@@ -58,7 +58,7 @@ class ConceptToolTests(unittest.TestCase):
     def test_focused_pr_commit_reads_use_pinned_endpoints(self):
         arguments = {"commit": "c" * 40, "path": "new.cpp", "start_line": 25}
         with patch.object(
-            model, "read_pr_commit", create=True, return_value="Pinned patch"
+            tools, "read_pr_commit", create=True, return_value="Pinned patch"
         ) as read:
             requests = self.run_tools(
                 [("read_pr_commit", arguments)], tools=model.FOCUSED_TOOLS
@@ -135,10 +135,10 @@ class ConceptToolTests(unittest.TestCase):
 
     def test_blind_tools_search_only_base_and_reject_head_and_discussions(self):
         with (
-            patch.object(model, "search_code", return_value="base matches") as search,
-            patch.object(model, "cite_range", return_value="base contents") as read,
-            patch.object(model, "read_diff") as diff,
-            patch.object(model, "read_commit") as discussion,
+            patch.object(tools, "search_code", return_value="base matches") as search,
+            patch.object(tools, "cite_range", return_value="base contents") as read,
+            patch.object(tools, "read_diff") as diff,
+            patch.object(tools, "read_commit") as discussion,
         ):
             requests = self.run_tools(
                 [
@@ -175,7 +175,7 @@ class ConceptToolTests(unittest.TestCase):
             with (
                 self.subTest(allow_live=allow_live),
                 patch.object(
-                    model.research,
+                    tools.research,
                     "lookup",
                     return_value={
                         "output": "Frozen discussion",
@@ -183,7 +183,7 @@ class ConceptToolTests(unittest.TestCase):
                         "notices": [],
                     },
                 ) as lookup,
-                patch.object(model, "read_commit"),
+                patch.object(tools, "read_commit"),
             ):
                 requests = self.run_tools(
                     [

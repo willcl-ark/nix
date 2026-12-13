@@ -7,7 +7,7 @@ import urllib.error
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from ralph import claude, model, refusals
+from ralph import claude, model, refusals, tools
 
 
 class FakeUsage:
@@ -714,9 +714,9 @@ class ModelUsageTests(unittest.TestCase):
                 "request",
                 side_effect=results,
             ) as send,
-            patch.object(model, "cite_range", return_value="1: evidence") as read,
+            patch.object(tools, "cite_range", return_value="1: evidence") as read,
             patch.object(
-                model, "read_commit", return_value="Commit evidence"
+                tools, "read_commit", return_value="Commit evidence"
             ) as history,
         ):
             answer = model.openai_review(
@@ -873,7 +873,7 @@ class ModelUsageTests(unittest.TestCase):
         states = iter([True, False])
         with (
             patch.object(model.transport, "request", return_value=first) as send,
-            patch.object(model, "cite_range", return_value="1: content"),
+            patch.object(tools, "cite_range", return_value="1: content"),
             self.assertRaises(model.StaleReview),
         ):
             model.openai_review(
@@ -937,7 +937,7 @@ class ModelUsageTests(unittest.TestCase):
                 "request",
                 side_effect=[first, final],
             ) as send,
-            patch.object(model, "cite_range", return_value="1: evidence") as read,
+            patch.object(tools, "cite_range", return_value="1: evidence") as read,
         ):
             answer = model.openai_review("proxy-key", "patch", self.snapshot, **options)
         self.assertEqual(json.loads(answer), {"findings": []})
