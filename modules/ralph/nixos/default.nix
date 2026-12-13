@@ -1015,6 +1015,9 @@ in
         MemoryMax = "16G";
         MemorySwapMax = "0";
         TasksMax = 256;
+        # Differential link harnesses intentionally abort on C++ assertions;
+        # disable core dumps to avoid systemd-coredump disk/CPU churn.
+        LimitCORE = 0;
         NoNewPrivileges = true;
         ProtectSystem = "strict";
         ProtectHome = true;
