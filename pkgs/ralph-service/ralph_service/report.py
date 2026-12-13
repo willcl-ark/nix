@@ -1286,8 +1286,8 @@ def _html_archive(record, json_name, report_url):
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Run archive PR #{_escape(record["pr"])}</title>
-<style>{_style()}
-</style>
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="report.css">
 <script src="theme.js" defer></script>
 </head>
 <body>
@@ -1529,7 +1529,8 @@ def _html_report(record, archive_url, history_url, *, github_repository=None):
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Review report PR #{_escape(record["pr"])}</title>
-<style>{_style()}</style>
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="report.css">
 <link rel="stylesheet" href="finding-feedback.css">
 <script src="theme.js" defer></script>
 <script src="finding-feedback.js" defer></script>
@@ -1579,11 +1580,8 @@ def _export_findings_html(record):
     return "".join(entries)
 
 
-def _style():
-    return (
-        theme.STYLE
-        + """
-body { margin: 2rem auto; max-width: 76rem; padding: 0 1rem; font-size: 16px; overflow-wrap: anywhere; }
+def _report_style():
+    return """body { margin: 2rem auto; max-width: 76rem; padding: 0 1rem; font-size: 16px; overflow-wrap: anywhere; }
 header { border-bottom: 1px solid var(--border); padding-bottom: .5rem; margin-bottom: 1.5rem; }
 footer { border-top: 1px solid var(--border); margin-top: 2rem; padding-top: .5rem; color: var(--muted); font-size: .875rem; }
 @media (max-width: 750px) { h1 { font-size: 1.4rem; } }
@@ -1610,7 +1608,6 @@ summary:has(.stage-status) { color: var(--text); }
 .severity-tag.major { color: var(--amber); }
 .severity-tag.critical { color: var(--bg); background: var(--red); padding: 0 .3ch; }
 """
-    )
 
 
 def _write_public_file(path, content, *, replace=True, skip_unchanged=False):
@@ -1675,6 +1672,9 @@ def save_report(
     for directory in (report_dir, review_dir):
         directory.mkdir(mode=0o755, parents=True, exist_ok=True)
         theme.save_assets(directory)
+        _write_public_file(
+            directory / "report.css", _report_style(), skip_unchanged=True
+        )
     for asset in ("finding-feedback.js", "finding-feedback.css"):
         _write_public_file(
             review_dir / asset,

@@ -13,5 +13,5 @@ def save_assets(report_dir):
 
     report_dir = Path(report_dir)
     report_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
-    _write_public_file(report_dir / "theme.css", STYLE)
-    _write_public_file(report_dir / "theme.js", SCRIPT)
+    _write_public_file(report_dir / "theme.css", STYLE, skip_unchanged=True)
+    _write_public_file(report_dir / "theme.js", SCRIPT, skip_unchanged=True)

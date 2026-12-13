@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from .. import config, db as db_util, delivery, forgejo
+from .. import config, db as db_util, delivery, forgejo, theme
 from .. import report as review_report
 
 LOGGER = logging.getLogger(__name__)
@@ -82,19 +82,14 @@ def render_formal_report_html(trace_data, model_patch):
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Formal verification: PR #{pr}</title>
-<style>
-  body {{ font-family: system-ui, sans-serif; max-width: 980px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }}
-  .badge {{ display: inline-block; padding: .2rem .6rem; border-radius: 4px; font-weight: 700; }}
-  .bug {{ background: #fee2e2; color: #991b1b; }}
-  .clean {{ background: #dcfce7; color: #166534; }}
-  .card {{ border: 1px solid #d1d5db; border-radius: 6px; padding: .9rem 1rem; margin: .8rem 0; }}
-  table {{ border-collapse: collapse; width: 100%; margin: 1rem 0; font-size: .92rem; }}
-  th, td {{ border: 1px solid #d1d5db; padding: .4rem .6rem; text-align: left; vertical-align: top; }}
-  pre {{ overflow-x: auto; background: #f3f4f6; padding: 1rem; border-radius: 6px; font-size: .85rem; }}
-</style>
+<link rel="stylesheet" href="../theme.css">
+<link rel="stylesheet" href="../formal.css">
+<script src="../theme.js" defer></script>
 </head>
 <body>
+  {theme.BUTTON}
   <p><a href="../">All formal verification runs</a> · <a href="model.patch">Download model.patch</a> · <a href="trace.json">trace.json</a></p>
   <h1>PR #{pr}: {title}</h1>
   <p><span class="badge {badge_cls}">{html.escape(verdict)}</span> · <code>{base}..{head}</code> · Pass 1: <code>{html.escape(trace_data["pass1_model"])}</code> ({trace_data["pass1"]["elapsed_seconds"]}s, {trace_data["pass1"]["tool_calls"]} tools) · Pass 2: <code>{html.escape(trace_data["pass2_model"])}</code> ({trace_data["pass2"]["elapsed_seconds"]}s)</p>
@@ -113,9 +108,23 @@ def render_formal_report_html(trace_data, model_patch):
 """
 
 
+_FORMAL_CSS = """body { margin: 2rem auto; max-width: 72rem; padding: 0 1rem; font-size: 16px; overflow-wrap: anywhere; }
+.badge { display: inline-block; padding: .15rem .55rem; font-weight: 700; border: 1px solid var(--border); }
+.bug { color: var(--bg); background: var(--red); border-color: var(--red); }
+.clean { color: var(--bg); background: var(--accent); border-color: var(--accent); }
+.card { border: 1px solid var(--border); background: var(--raised); padding: .9rem 1rem; margin: .8rem 0; }
+th, td { vertical-align: top; }
+pre { overflow-x: auto; background: var(--raised); border: 1px solid var(--border); padding: 1rem; font-size: .85rem; }
+"""
+
+
 def write_formal_index(formal_report_dir, recent_jobs):
     formal_report_dir = Path(formal_report_dir)
     formal_report_dir.mkdir(parents=True, exist_ok=True)
+    theme.save_assets(formal_report_dir)
+    review_report._write_public_file(
+        formal_report_dir / "formal.css", _FORMAL_CSS, skip_unchanged=True
+    )
     rows = []
     for job in recent_jobs:
         ts = (
@@ -145,10 +154,12 @@ def write_formal_index(formal_report_dir, recent_jobs):
         )
     content = (
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
         "<title>Ralph formal verification runs</title>"
-        "<style>body{font-family:system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem;}"
-        "table{border-collapse:collapse;width:100%;}th,td{border:1px solid #d1d5db;padding:.4rem .6rem;text-align:left;}</style>"
-        "</head><body><h1>Ralph formal verification runs</h1>"
+        "<link rel='stylesheet' href='theme.css'>"
+        "<link rel='stylesheet' href='formal.css'>"
+        "<script src='theme.js' defer></script>"
+        f"</head><body>{theme.BUTTON}<h1>Ralph formal verification runs</h1>"
         "<table><thead><tr><th>ID</th><th>PR</th><th>Title</th><th>Models</th>"
         "<th>Verdict</th><th>Report</th><th>Completed</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table></body></html>\n"

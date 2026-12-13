@@ -1442,11 +1442,8 @@ def _charts_section(summary):
     )
 
 
-def _style():
-    return (
-        theme.STYLE
-        + """
-header { position: fixed; inset: 0 auto 0 0; width: 15rem; background: var(--surface); border-right: 1px solid var(--rule); padding: 1.5rem 1rem; display: flex; flex-direction: column; z-index: 5; overflow-y: auto; }
+def _stats_style():
+    return """header { position: fixed; inset: 0 auto 0 0; width: 15rem; background: var(--surface); border-right: 1px solid var(--rule); padding: 1.5rem 1rem; display: flex; flex-direction: column; z-index: 5; overflow-y: auto; }
 .brand { display: flex; align-items: baseline; gap: .6ch; font-size: 1.35rem; font-weight: 800; text-decoration: none; color: var(--accent); text-shadow: 0 0 .5em var(--glow); }
 .brand:hover { background: none; color: var(--accent); }
 .brand-mark { color: var(--muted); font-weight: 400; text-shadow: none; }
@@ -1700,7 +1697,6 @@ td code { color: var(--muted); }
   .outcome-cards td:nth-child(4) { order: 4; flex-basis: 100%; }
 }
 """
-    )
 
 
 def _script():
@@ -1878,7 +1874,7 @@ def _page(title, summary, body, page_prefix="", active="Overview"):
     return _wrap_tables(f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{_escape(title)} · ralph stats</title><style>{_style()}</style><script src="{page_prefix}stats.js" defer></script></head>
+<title>{_escape(title)} · ralph stats</title><link rel="stylesheet" href="{page_prefix}theme.css"><link rel="stylesheet" href="{page_prefix}stats.css"><script src="{page_prefix}stats.js" defer></script></head>
 <body><a class="skip-link" href="#main">Skip to content</a>{_header(summary, page_prefix, active)}<main id="main">{body}</main>
 <footer><span data-stats-freshness="{page_prefix}freshness.json">Refresh time unavailable. </span>{_escape(_source_status(summary))}</footer>
 </body></html>
@@ -2968,6 +2964,8 @@ def save_stats(
         )
         + "\n",
     )
+    write("theme.css", theme.STYLE)
+    write("stats.css", _stats_style())
     write("stats.js", _script())
     for name in ("tokens/charts.js", "tokens/tokens.js", "usage/usage.js"):
         source = Path(__file__).parent / Path(name).name

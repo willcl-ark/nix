@@ -144,6 +144,7 @@ def _save_history(
 
     write(report_dir / "theme.css", theme.STYLE)
     write(report_dir / "theme.js", theme.SCRIPT)
+    write(report_dir / "history.css", _history_style())
     write(report_dir / "history.js", _script())
     for (repository_id, pr), entries in groups.items():
         entries.sort(
@@ -153,7 +154,9 @@ def _save_history(
         root = config.RepositoryPaths(Path("."), repository_id).report_subdir(
             report_dir
         )
+        write(root / "theme.css", theme.STYLE)
         write(root / "theme.js", theme.SCRIPT)
+        write(root / "history.css", _history_style())
         write(root / "history.js", _script())
         target = root / str(pr) / "index.html"
         target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
@@ -263,7 +266,7 @@ def _page(number, records):
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ralph reports for PR #{number}</title>
-<style>{_style()}</style><script src="../theme.js" defer></script><script src="../history.js" defer></script></head><body>
+<link rel="stylesheet" href="../theme.css"><link rel="stylesheet" href="../history.css"><script src="../theme.js" defer></script><script src="../history.js" defer></script></head><body>
 {theme.BUTTON}
 <p><a href="{search_root}">Search all reports</a></p>
 <h1>{html.escape(repository)} PR #{number}</h1>
@@ -295,16 +298,13 @@ def _date(timestamp):
     return date
 
 
-def _style():
-    return (
-        theme.STYLE
-        + """body { margin: 2rem auto; padding: 0 1rem; max-width: 90rem; font-size: 16px; }
+def _history_style():
+    return """body { margin: 2rem auto; padding: 0 1rem; max-width: 90rem; font-size: 16px; }
 .table-scroll { overflow-x: auto; border: 1px solid var(--border); }
 code { font-size: .85em; }
 form { margin: 1rem 0; }
 .latest { color: var(--amber); font-weight: 700; cursor: help; }
 """
-    )
 
 
 def _search_page():
@@ -312,7 +312,7 @@ def _search_page():
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Search Ralph reports</title>
-<style>{_style()}</style><script src="theme.js" defer></script><script src="history.js" defer></script></head><body>
+<link rel="stylesheet" href="theme.css"><link rel="stylesheet" href="history.css"><script src="theme.js" defer></script><script src="history.js" defer></script></head><body>
 {theme.BUTTON}
 <h1>Search Ralph reports</h1>
 <form><label>PR number <input name="q" placeholder="PR number or gui#1049" aria-label="PR number or commit"></label>
