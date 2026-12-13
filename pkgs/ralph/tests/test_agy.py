@@ -133,8 +133,10 @@ print(json.dumps({{"event": "result", "result": {{
             self.assertNotIn("new_head_only.py", observed["add_dir_files"])
             self.assertTrue(observed["schema_loaded"])
             self.assertEqual(observed["settings"]["allowNonWorkspaceAccess"], False)
-            self.assertIn("command(rg)", observed["settings"]["permissions"]["allow"])
-            self.assertIn("command(find)", observed["settings"]["permissions"]["allow"])
+            self.assertEqual(
+                observed["settings"]["permissions"]["allow"],
+                ["command(*)"],
+            )
             self.assertEqual(
                 observed["settings"]["permissions"]["deny"],
                 ["write_file(*)", "mcp(*)"],
@@ -218,6 +220,36 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "structur
             summary = coverage.summarize({"stages": {"adversarial_agy": record}})
             self.assertEqual(coverage.lost_stages(summary), ["adversarial_agy"])
             self.assertIn("OAuth token expired", summary["issues"][0]["reason"])
+
+    def test_empty_result_records_stderr_detail_and_fails_usage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, base_sha, head_sha = _make_repo(tmp)
+            snapshot = snapshot_repository(repo, base_sha, head_sha)
+            fake = _write_fake_agy(
+                tmp,
+                """
+import json, sys
+sys.stderr.write("jetski: no output produced — tool auto-denied\\n")
+print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": ""}}))
+""",
+            )
+            record = {"model": "gemini-4-neon-high", "turns": [], "tools": []}
+            ledger = usage.Ledger(Path(tmp) / "usage.sqlite3")
+            req_usage = usage.RequestUsage(ledger, "rev-empty")
+            with self.assertRaises(agy.AgyError) as ctx:
+                agy.agy_review(
+                    str(fake),
+                    "diff",
+                    snapshot,
+                    record,
+                    prompt="Review",
+                    model="gemini-4-neon-high",
+                    usage=req_usage,
+                    timeout=30,
+                )
+            self.assertIn("tool auto-denied", ctx.exception.detail)
+            self.assertIn("tool auto-denied", record["error_detail"])
+            self.assertEqual(req_usage.summary()["status_counts"], {"uncertain": 1})
 
     def test_timeout_cleans_up_workspace_and_records_error(self):
         with tempfile.TemporaryDirectory() as tmp:

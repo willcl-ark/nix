@@ -24,17 +24,7 @@ _READONLY_SETTINGS = {
     "toolPermission": "request-review",
     "permissions": {
         "allow": [
-            "command(rg)",
-            "command(grep)",
-            "command(find)",
-            "command(ls)",
-            "command(head)",
-            "command(tail)",
-            "command(wc)",
-            "command(cat)",
-            "command(sort)",
-            "command(uniq)",
-            "command(diff)",
+            "command(*)",
         ],
         "deny": [
             "write_file(*)",
@@ -98,18 +88,16 @@ def _workspace_note(base_only):
         return (
             "Workspace note: your current working directory contains only the "
             "pinned comparison-base tree (no .git directory and no PR changes). "
-            "Use your file-reading tool and read-only search/listing commands "
-            "(rg, grep, find, ls) via run_command to inspect it; do not modify "
-            "files or run other shell commands."
+            "Use your file-reading tool and read-only shell commands via "
+            "run_command to inspect it; do not modify files."
         )
     return (
         "Workspace note: your current working directory is the pinned PR head "
         "tree, and the sibling directory ../base contains the pinned comparison-"
         "base tree (neither has a .git directory). The PR diff is included in "
-        "the review input below. Use your file-reading tool and read-only "
-        "search/listing commands (rg, grep, find, ls, diff) via run_command to "
-        "inspect head and ../base; do not modify files or run other shell "
-        "commands. For findings, report the repository-relative path (without "
+        "the review input below. Use your file-reading tool and read-only shell "
+        "commands via run_command to inspect head and ../base; do not modify "
+        "files. For findings, report the repository-relative path (without "
         "head/ or ../base/), side ('head' or 'base'), and 1-based line number "
         "of a changed file."
     )
@@ -279,16 +267,20 @@ def _resolve_agy_anchors(answer, snapshot, *, head_dir, base_dir):
     return json.dumps(payload, ensure_ascii=False)
 
 
-def _extract_answer(result_event):
+def _extract_answer(result_event, *, stderr_text=""):
     structured = result_event.get("structured_output")
     if structured is not None:
         return json.dumps(structured, ensure_ascii=False)
     response = result_event.get("response")
     if isinstance(response, str) and response.strip():
         return response.strip()
+    detail = (
+        _truncate(stderr_text)
+        or "Result event contained neither structured_output nor response"
+    )
     raise AgyError(
-        "agy returned no response text",
-        detail="Result event contained neither structured_output nor response",
+        f"agy returned no response text: {detail}",
+        detail=detail,
     )
 
 
@@ -549,11 +541,18 @@ def agy_review(
                 usage.fail(usage_token, usage_unknown=True)
             raise AgyError(f"agy failed: {detail}", detail=detail)
 
-        answer = _extract_answer(result_event)
-        if rewrite_anchors:
-            answer = _resolve_agy_anchors(
-                answer, snapshot, head_dir=head_dir, base_dir=base_dir
-            )
+        try:
+            answer = _extract_answer(result_event, stderr_text=stderr_text)
+            if rewrite_anchors:
+                answer = _resolve_agy_anchors(
+                    answer, snapshot, head_dir=head_dir, base_dir=base_dir
+                )
+        except AgyError as exc:
+            if debug is not None:
+                debug["error_detail"] = exc.detail
+            if usage is not None and usage_token is not None:
+                usage.fail(usage_token, usage_unknown=True)
+            raise
     token_usage = _usage_from_result(result_event)
     duration = result_event.get("duration_seconds")
     turn_seconds = (
