@@ -1040,7 +1040,9 @@ class PipelineTests(unittest.TestCase):
                 "run_audit",
                 side_effect=audit or AssertionError("Unexpected tool-less audit"),
             ),
-            patch.object(pipeline, "audit_developer_notes", return_value="Policy"),
+            patch.object(
+                pipeline.discovery, "audit_developer_notes", return_value="Policy"
+            ),
         ):
             case = engine.ReviewCase(
                 "PR diff",
@@ -2098,7 +2100,7 @@ class PipelineTests(unittest.TestCase):
             return self.judge(*args, **kwargs)
 
         with patch.object(
-            pipeline, "focused_review_input", return_value="Focused diff"
+            pipeline.discovery, "focused_review_input", return_value="Focused diff"
         ):
             content = self.run_review(
                 review, archaeology_enabled=True, backport_evidence=packet, judge=review
