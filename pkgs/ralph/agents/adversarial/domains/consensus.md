@@ -1,6 +1,6 @@
 Consensus and validation profile: apply only to changed consensus, validation,
 script, serialization, chainstate, coins, kernel, or related helper paths.
-Report leads in the same adversarial discovery object.
+Report leads in the same discovery object.
 
 ## Validation stages and divergence
 
@@ -11,8 +11,8 @@ set and chain tip delta.
 
 ## State, caches, and undo symmetry
 
-- Check whether a witness-malleated or mutated block can poison block failure
-  status for a valid block hash or its descendants.
+- Check whether a witness-malleated or mutated block can persist invalid block
+  failure status for a valid block hash or its descendants.
 - Check signature and script validation cache keys over txid or sighash,
   pubkey, signature, verification flags, and chain context; cache hits must
   satisfy every check the caller requires.

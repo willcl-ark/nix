@@ -1,6 +1,6 @@
 Wallet funds and privacy profile: apply only to changed funds, privacy, signing,
 descriptors, keys, coin selection, fees, change, backup, restore, rescan, or
-persistence paths. Report leads in the same adversarial discovery object.
+persistence paths. Report leads in the same discovery object.
 
 ## Authorization and signing
 
@@ -17,7 +17,7 @@ key-origin, and gap-limit mismatches.
 Derive ownership and spendability from scripts and keys; never trust labels or
 derivation paths as proof of change. Check dust thresholds and
 change-dropped-to-fee burning value, weight and effective-value miscalculation,
-coin-control lock bypasses during selection or fee bumping/RBF, and unconfirmed
+coin-control lock-check omissions during selection or fee bumping/RBF, and unconfirmed
 conflict, trust, and spend tracking. Distinguish explicit rejection, an unusable
 transaction, and an unintended payment.
 

@@ -1,6 +1,6 @@
-P2P and resource-abuse profile: apply only to changed peer-controlled inputs,
+P2P and resource-bounds profile: apply only to changed peer-controlled inputs,
 relay, request tracking, admission policy, eviction, resource limits, and
-repeated work. Report leads in the same adversarial discovery object.
+repeated work. Report leads in the same discovery object.
 
 ## Protocol and keying
 
@@ -10,7 +10,7 @@ block-hash, and peer keying, and peer-local vs shared state, including shared
 rejection filters where witness-malleated or feerate-dependent rejections could
 suppress later valid variants.
 
-## Mempool, orphanage, and relay DoS
+## Mempool, orphanage, and relay resource bounds
 
 Check orphan eviction and reconsideration, and package, RBF, TRUC,
 ephemeral-anchor, or cluster pinning and eviction while holding major locks.
