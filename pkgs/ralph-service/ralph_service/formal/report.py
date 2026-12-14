@@ -3,6 +3,7 @@
 import html
 import json
 import logging
+import re
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,6 +18,75 @@ FORMAL_SECTION_START = "<!-- ralph-formal:start -->"
 FORMAL_SECTION_END = "<!-- ralph-formal:end -->"
 
 
+_CHECK_FIELDS = (
+    ("check_all", "check-all"),
+    ("link", "link"),
+    ("bfs_link", "bfs-link"),
+    ("fuzz_tlac", "fuzz-tlac"),
+    ("dos", "dos"),
+)
+_STATUS_RE = re.compile(r"\b(PASS|FAIL(?:ED)?|VIOLATED)\b")
+_STATUS_CLASS = {"PASS": "ok", "FAIL": "fail", "FAILED": "fail", "VIOLATED": "warn"}
+
+
+def _mark_status(text):
+    """Escape text and colour the PASS/FAIL/VIOLATED results Pass 1 reports."""
+    return _STATUS_RE.sub(
+        lambda m: f"<b class='{_STATUS_CLASS[m.group(1)]}'>{m.group(1)}</b>",
+        html.escape(text),
+    )
+
+
+def _check_result(text):
+    text = text.strip()
+    if not text or text.lower().startswith("not applicable"):
+        return f"<dd class='na'>{html.escape(text or 'not reported')}</dd>"
+    parts = [part.strip() for part in text.split("; ") if part.strip()]
+    if len(parts) == 1:
+        return f"<dd>{_mark_status(parts[0])}</dd>"
+    items = "".join(f"<li>{_mark_status(part)}</li>" for part in parts)
+    return f"<dd><ul>{items}</ul></dd>"
+
+
+def _verification_cards(rows):
+    if not rows:
+        return "<p>No verification rows reported.</p>"
+    cards = []
+    for row in rows:
+        checks = "".join(
+            f"<dt>{label}</dt>{_check_result(row.get(key, ''))}"
+            for key, label in _CHECK_FIELDS
+        )
+        notes = row.get("notes", "").strip()
+        cards.append(
+            "<section class='card'>"
+            f"<h3>{html.escape(row.get('model', ''))}</h3>"
+            + (f"<p>{html.escape(notes)}</p>" if notes else "")
+            + f"<dl class='fields'>{checks}</dl></section>"
+        )
+    return "\n".join(cards)
+
+
+def _patch_html(model_patch):
+    lines = []
+    for line in model_patch.splitlines():
+        if line.startswith("diff --git"):
+            cls = "file"
+        elif line.startswith(("+++", "---", "index ")):
+            cls = "hdr"
+        elif line.startswith("@@"):
+            cls = "hunk"
+        elif line.startswith("+"):
+            cls = "add"
+        elif line.startswith("-"):
+            cls = "del"
+        else:
+            lines.append(html.escape(line))
+            continue
+        lines.append(f"<span class='{cls}'>{html.escape(line)}</span>")
+    return "\n".join(lines)
+
+
 def render_formal_report_html(trace_data, model_patch):
     verdict = trace_data["verdict"]
     badge_cls = "bug" if verdict == "BUGS FOUND" else "clean"
@@ -26,54 +96,68 @@ def render_formal_report_html(trace_data, model_patch):
     base = html.escape(trace_data["base_sha"][:12])
     surviving = trace_data["surviving_findings"]
     dropped = trace_data["dropped_candidates"]
-    verification = trace_data["pass1"]["output"].get("verification_summary") or []
+    pass1, pass2 = trace_data["pass1"], trace_data["pass2"]
+    verification = pass1["output"].get("verification_summary") or []
+    pass1_notes = (pass1["output"].get("notes") or "").strip()
+    titles = {
+        cand["id"]: cand.get("title") or ""
+        for cand in pass1["output"].get("candidates") or []
+        if isinstance(cand, dict) and cand.get("id")
+    }
 
-    def _finding_cards(items, *, show_disposition=True):
+    def _codes(names):
+        return ", ".join(f"<code>{html.escape(n)}</code>" for n in names) or "none"
+
+    def _finding_cards(items):
         if not items:
             return "<p>None.</p>"
         blocks = []
         for item in items:
-            disp = html.escape(item.get("disposition", ""))
-            prov = html.escape(item.get("provenance", ""))
-            loc = html.escape(f"{item.get('path', '')}:{item.get('line', '')}")
-            header = (
-                f"[{disp}] [{prov}] {loc}" if show_disposition else f"[{prov}] {loc}"
+            cid = item.get("candidate_id", "")
+            heading = titles.get(cid) or cid or "Formal finding"
+            loc = item.get("path", "")
+            if loc and item.get("line"):
+                loc = f"{loc}:{item['line']}"
+            tags = " · ".join(
+                f"<code>{html.escape(v)}</code>"
+                for v in (item.get("disposition"), item.get("provenance"), cid, loc)
+                if v
+            )
+            fields = "".join(
+                f"<dt>{key}</dt><dd class='prose'>{html.escape(item[key].strip())}</dd>"
+                for key in ("reason", "trigger", "impact", "fix")
+                if (item.get(key) or "").strip()
             )
             blocks.append(
                 "<article class='card'>"
-                f"<h3>{header}</h3>"
-                f"<p><strong>Reason:</strong> {html.escape(item.get('reason', ''))}</p>"
-                f"<p><strong>Trigger:</strong> {html.escape(item.get('trigger', ''))}</p>"
-                f"<p><strong>Impact:</strong> {html.escape(item.get('impact', ''))}</p>"
-                f"<p><strong>Fix:</strong> {html.escape(item.get('fix', ''))}</p>"
+                f"<h3>{html.escape(heading)}</h3>"
+                f"<p class='tags'>{tags}</p>"
+                f"<dl class='fields'>{fields}</dl>"
                 "</article>"
             )
         return "\n".join(blocks)
 
-    ver_rows = "\n".join(
-        "<tr>"
-        f"<td><code>{html.escape(row.get('model', ''))}</code></td>"
-        f"<td>{html.escape(row.get('check_all', ''))}</td>"
-        f"<td>{html.escape(row.get('link', ''))}</td>"
-        f"<td>{html.escape(row.get('bfs_link', ''))}</td>"
-        f"<td>{html.escape(row.get('fuzz_tlac', ''))}</td>"
-        f"<td>{html.escape(row.get('dos', ''))}</td>"
-        f"<td>{html.escape(row.get('notes', ''))}</td>"
-        "</tr>"
-        for row in verification
+    pass2_run = (
+        "skipped (no candidates)"
+        if pass2.get("skipped")
+        else f"{pass2['elapsed_seconds']}s"
     )
-    ver_table = (
-        "<table><thead><tr><th>Model</th><th>check-all</th><th>link</th>"
-        "<th>bfs-link</th><th>fuzz-tlac</th><th>dos</th><th>Notes</th></tr></thead>"
-        f"<tbody>{ver_rows}</tbody></table>"
-        if ver_rows
-        else "<p>No verification rows reported.</p>"
+    meta = (
+        "<dl class='fields meta'>"
+        f"<dt>range</dt><dd><code>{base}..{head}</code></dd>"
+        f"<dt>matched</dt><dd>{_codes(trace_data.get('matched_models') or [])}</dd>"
+        f"<dt>updated</dt><dd>{_codes(pass1['output'].get('models_updated') or [])}</dd>"
+        f"<dt>pass 1</dt><dd><code>{html.escape(trace_data['pass1_model'])}</code>"
+        f" · {pass1['elapsed_seconds']}s · {pass1['tool_calls']} tool calls</dd>"
+        f"<dt>pass 2</dt><dd><code>{html.escape(trace_data['pass2_model'])}</code>"
+        f" · {pass2_run}</dd>"
+        "</dl>"
     )
 
     patch_section = (
         "<details><summary>Show model.patch "
         f"({len(model_patch.splitlines())} lines)</summary>"
-        f"<pre>{html.escape(model_patch)}</pre></details>"
+        f"<pre class='diff'>{_patch_html(model_patch)}</pre></details>"
         if model_patch.strip()
         else "<p>No model files modified.</p>"
     )
@@ -92,15 +176,18 @@ def render_formal_report_html(trace_data, model_patch):
   {theme.BUTTON}
   <p><a href="../">All formal verification runs</a> · <a href="model.patch">Download model.patch</a> · <a href="trace.json">trace.json</a></p>
   <h1>PR #{pr}: {title}</h1>
-  <p><span class="badge {badge_cls}">{html.escape(verdict)}</span> · <code>{base}..{head}</code> · Pass 1: <code>{html.escape(trace_data["pass1_model"])}</code> ({trace_data["pass1"]["elapsed_seconds"]}s, {trace_data["pass1"]["tool_calls"]} tools) · Pass 2: <code>{html.escape(trace_data["pass2_model"])}</code> ({trace_data["pass2"]["elapsed_seconds"]}s)</p>
+  <p><span class="badge {badge_cls}">{html.escape(verdict)}</span></p>
+  {meta}
+  <h2>Summary</h2>
+  <p class="prose">{html.escape(pass1_notes) or "No summary reported."}</p>
   <h2>Surviving findings ({len(surviving)})</h2>
   {_finding_cards(surviving)}
   <h2>Hostile audit summary</h2>
-  <p>{html.escape(trace_data["pass2"]["output"].get("summary", ""))}</p>
+  <p class="prose">{html.escape(pass2["output"].get("summary", ""))}</p>
   <h2>Discarded candidates ({len(dropped)})</h2>
   {_finding_cards(dropped)}
-  <h2>Verification matrix</h2>
-  {ver_table}
+  <h2>Verification by model</h2>
+  {_verification_cards(verification)}
   <h2>Model patch</h2>
   {patch_section}
 </body>
@@ -108,13 +195,31 @@ def render_formal_report_html(trace_data, model_patch):
 """
 
 
-_FORMAL_CSS = """body { margin: 2rem auto; max-width: 72rem; padding: 0 1rem; font-size: 16px; overflow-wrap: anywhere; }
+_FORMAL_CSS = """body { margin: 2rem auto; max-width: 72rem; padding: 0 1rem; font-size: 16px; overflow-wrap: break-word; }
 .badge { display: inline-block; padding: .15rem .55rem; font-weight: 700; border: 1px solid var(--border); }
 .bug { color: var(--bg); background: var(--red); border-color: var(--red); }
 .clean { color: var(--bg); background: var(--accent); border-color: var(--accent); }
 .card { border: 1px solid var(--border); background: var(--raised); padding: .9rem 1rem; margin: .8rem 0; }
+.card h3 { margin: 0 0 .5rem; color: var(--accent); }
+.tags { margin: 0; font-size: .875rem; }
+.prose { white-space: pre-wrap; }
+.fields { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: .4rem 1rem; margin: .75rem 0 0; }
+.fields dt { color: var(--muted); }
+.fields dd { margin: 0; }
+.fields ul { margin: 0; padding-left: 1.2rem; }
+.fields .na { color: var(--muted); }
+.meta { font-size: .875rem; margin-bottom: 1.5rem; }
+.ok { color: var(--accent); }
+.fail { color: var(--red); }
+.warn { color: var(--amber); }
+@media (max-width: 750px) { .fields { grid-template-columns: 1fr; gap: 0; } .fields dd { margin-bottom: .5rem; } }
 th, td { vertical-align: top; }
 pre { overflow-x: auto; background: var(--raised); border: 1px solid var(--border); padding: 1rem; font-size: .85rem; }
+.diff .add { color: var(--accent); }
+.diff .del { color: var(--red); }
+.diff .hunk { color: var(--cyan); }
+.diff .file { color: var(--amber); font-weight: 700; }
+.diff .hdr { color: var(--muted); }
 """
 
 
