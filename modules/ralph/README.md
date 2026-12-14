@@ -320,6 +320,11 @@ paths and management keys are excluded. Failures are shown as unavailable, never
 as unused capacity. Snapshot time is visible. Provider credit balances are not
 converted into dollars, and subscription fees are not supplied by these endpoints.
 
+When `agyPackage` is also set, stats adds the Gemini models' 5-hour and weekly
+quotas by running `agy usage --json` as the Ralph user. Unlike the proxy reading,
+this asks Google for current quota on every run. The stats service can then write
+to `stateDir/.gemini`, where agy keeps its logs and login.
+
 ## Review status images
 
 The HTTP listener serves `GET /assets/<owner>/<repo>/<pr>.png` for the

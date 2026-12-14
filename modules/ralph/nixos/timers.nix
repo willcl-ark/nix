@@ -59,6 +59,10 @@ in
               "--proxy-management-key-file"
               "%d/proxy-management-key"
             ]
+            ++ lib.optionals (cfg.subscriptionUsage.enable && cfg.agyPackage != null) [
+              "--agy-executable"
+              (lib.getExe cfg.agyPackage)
+            ]
           )
         }";
         LoadCredential = lib.optionals cfg.subscriptionUsage.enable [
@@ -69,7 +73,9 @@ in
         ReadWritePaths = [
           cfg.reportDir
           "${cfg.stateDir}/stats"
-        ];
+        ]
+        # agy writes logs and refreshed credentials under its home directory.
+        ++ lib.optional (cfg.subscriptionUsage.enable && cfg.agyPackage != null) "${cfg.stateDir}/.gemini";
         NoNewPrivileges = true;
         PrivateTmp = true;
       };

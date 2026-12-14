@@ -100,6 +100,63 @@ class StatsCliTests(unittest.TestCase):
             saved = json.loads((reports / "stats/stats.json").read_text())
             self.assertEqual(saved["subscriptions"]["status"], "unavailable")
 
+    def test_stats_adds_gemini_account_and_combines_status(self):
+        gemini = {"provider": "gemini", "status": "ok", "windows": []}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            key = root / "management-key"
+            key.write_text("key\n")
+            reports = root / "public"
+            args = [
+                "--state-dir",
+                str(root / "state"),
+                "--report-dir",
+                str(reports),
+                "--report-base-url",
+                "https://review.example.org/report",
+                "--archive-base-url",
+                "https://review.example.org/traces",
+                "--agy-executable",
+                "/bin/agy",
+            ]
+            proxy = ["--proxy-management-url", "http://127.0.0.1:8317"]
+            proxy += ["--proxy-management-key-file", str(key)]
+            for proxy_status, gemini_status, arguments, expected in (
+                (None, "ok", args, "ok"),
+                (None, "unavailable", args, "unavailable"),
+                ("ok", "ok", args + proxy, "ok"),
+                ("ok", "unavailable", args + proxy, "partial"),
+                ("unavailable", "ok", args + proxy, "partial"),
+                ("unavailable", "unavailable", args + proxy, "unavailable"),
+            ):
+                with self.subTest(proxy=proxy_status, gemini=gemini_status):
+                    snapshot = {
+                        "checked_at": "2026-10-26T12:00:00Z",
+                        "status": proxy_status,
+                        "accounts": [],
+                    }
+                    with (
+                        patch.object(
+                            stats_cli.proxy_usage,
+                            "collect_usage",
+                            return_value=snapshot,
+                        ),
+                        patch.object(
+                            stats_cli.agy_usage,
+                            "collect_usage",
+                            return_value={**gemini, "status": gemini_status},
+                        ) as collect,
+                    ):
+                        self.assertEqual(stats_cli.main(arguments), 0)
+                    collect.assert_called_once_with("/bin/agy")
+                    saved = json.loads((reports / "stats/stats.json").read_text())
+                    subscriptions = saved["subscriptions"]
+                    self.assertEqual(subscriptions["status"], expected)
+                    self.assertEqual(
+                        subscriptions["accounts"][-1]["provider"], "gemini"
+                    )
+                    self.assertIn("checked_at", subscriptions)
+
 
 class CaptureCliTests(unittest.TestCase):
     def test_capture_uses_selected_repository_and_dependency_configuration(self):

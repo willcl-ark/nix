@@ -234,7 +234,7 @@ in
     };
 
     subscriptionUsage = {
-      enable = lib.mkEnableOption "passive Codex and Claude subscription quota reporting";
+      enable = lib.mkEnableOption "Codex, Claude and, with agyPackage, Gemini subscription quota reporting";
 
       managementUrl = lib.mkOption {
         type = lib.types.str;

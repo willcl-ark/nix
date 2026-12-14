@@ -1627,6 +1627,7 @@ meter::-moz-meter-bar { background: repeating-linear-gradient(to right, var(--me
 .quota-timeline-bar { --bar: var(--accent); position: absolute; top: 1.15rem; height: 1.4rem; border: 1px solid var(--bar); background: var(--bg); overflow: hidden; }
 .quota-timeline-bar i { display: block; height: 100%; background: repeating-linear-gradient(135deg, var(--bar) 0 2px, transparent 2px 5px); }
 .quota-timeline-bar.codex { --bar: var(--violet); }
+.quota-timeline-bar.gemini { --bar: var(--cyan); }
 .quota-timeline-marker { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--amber); box-shadow: 0 0 4px var(--amber); }
 .sort-button { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-transform: inherit; }
 td code { color: var(--muted); }
@@ -2180,7 +2181,9 @@ def _quota_timeline(subscriptions):
             label = f"{account.get('provider', 'Unknown').title()} · {window.get('name', 'Unknown')}"
             reset_text = reset.strftime("%b %d %H:%M UTC")
             tooltip = f"{label}: {remaining:.1f}% remaining. Inferred start {start.isoformat()}; resets {reset.isoformat()}"
-            color = " codex" if account.get("provider") == "codex" else ""
+            color = {"codex": " codex", "gemini": " gemini"}.get(
+                account.get("provider"), ""
+            )
             rows.append(
                 '<div class="quota-timeline-row"><div class="quota-timeline-label">'
                 f"{_escape(label)}<small>{remaining:.1f}% remaining · resets {_escape(reset_text)}</small></div>"
@@ -2293,7 +2296,8 @@ def _subscriptions_section(summary):
         + body
         + _quota_timeline(subscriptions)
         + _section_note(
-            "Quota is read from CLIProxy observations of provider responses; checking it does not refresh the provider data. "
+            "Codex and Claude quota is read from CLIProxy observations of provider responses; checking it does not refresh the provider data. "
+            "Gemini quota is queried from the Antigravity CLI on each check. "
             "Observations older than 15 minutes are marked stale. Quota includes all clients using the account. "
             "Unknown capacity is not unused capacity. Token totals below measure Ralph usage, not subscription capacity."
         )

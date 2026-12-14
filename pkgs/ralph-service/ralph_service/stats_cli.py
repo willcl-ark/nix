@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from . import config, history, proxy_usage, stats, stats_cache, stats_page
+from . import agy_usage, config, history, proxy_usage, stats, stats_cache, stats_page
 
 
 def add_arguments(parser):
@@ -18,6 +18,7 @@ def add_arguments(parser):
     )
     parser.add_argument("--proxy-management-url")
     parser.add_argument("--proxy-management-key-file", type=Path)
+    parser.add_argument("--agy-executable")
     return parser
 
 
@@ -47,6 +48,20 @@ def run(args, parser):
                 }
         else:
             summary["subscriptions"] = {"status": "not_configured", "accounts": []}
+        if args.agy_executable:
+            subscriptions = summary["subscriptions"]
+            gemini = agy_usage.collect_usage(args.agy_executable)
+            subscriptions["accounts"].append(gemini)
+            subscriptions.setdefault("checked_at", summary["generated_at"])
+            statuses = [gemini["status"]]
+            if subscriptions["status"] != "not_configured":
+                statuses.append(subscriptions["status"])
+            if all(status == "ok" for status in statuses):
+                subscriptions["status"] = "ok"
+            elif any(status in ("ok", "partial") for status in statuses):
+                subscriptions["status"] = "partial"
+            else:
+                subscriptions["status"] = "unavailable"
         history.save_history(
             args.report_dir,
             cache_dir=cache.directory,

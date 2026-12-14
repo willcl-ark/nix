@@ -212,6 +212,10 @@ separate by window, and show reset times and collection time. Missing readings
 are unavailable, never zero. No inference requests or usage-queue reads are made.
 The bundled proxy UI does not need a separate frontend deployment.
 
+`--agy-executable` adds the Gemini models' quota by running `agy usage --json`
+as the stats user on each run. Only the Gemini model group is reported, because
+Ralph uses agy only for Gemini models.
+
 See [reports and statistics](operations.md#reports-and-statistics) for report
 history, attribution, limits and backfill, and
 [cache recovery](operations.md#rebuilding-statistics) after restoring state.
