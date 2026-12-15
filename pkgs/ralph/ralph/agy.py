@@ -43,11 +43,11 @@ def _truncate(text, limit=240):
     return compact[: limit - 1] + "…"
 
 
-def _export_tree(snapshot, sha, destination):
+def _export_checkout_tree(checkout, sha, destination):
     """Extract a single immutable Git tree into destination without a .git dir."""
     destination.mkdir(parents=True, exist_ok=True)
     with repository.object_git_command(
-        snapshot.checkout, ["archive", "--format=tar", sha], attr_source=None
+        checkout, ["archive", "--format=tar", sha], attr_source=None
     ) as (command, env):
         process = subprocess.Popen(
             command,
@@ -74,6 +74,15 @@ def _export_tree(snapshot, sha, destination):
                 process.stdout.close()
             if process.stderr is not None:
                 process.stderr.close()
+
+
+def _export_tree(snapshot, sha, destination, *, side="head"):
+    """Extract snapshot tree and configured submodule pins without any .git dirs."""
+    _export_checkout_tree(snapshot.checkout, sha, destination)
+    for dep in getattr(snapshot, "dependencies", ()):
+        dep_sha = dep.base_sha if side == "base" else dep.head_sha
+        if dep_sha:
+            _export_checkout_tree(dep.checkout, dep_sha, destination / dep.path)
 
 
 def _workspace_note(base_only):
@@ -620,14 +629,14 @@ def agy_review(
     with tempfile.TemporaryDirectory(prefix="ralph-agy-") as tmpdir:
         root = Path(tmpdir)
         base_dir = root / "base"
-        _export_tree(snapshot, snapshot.base_sha, base_dir)
+        _export_tree(snapshot, snapshot.base_sha, base_dir, side="base")
         if base_only:
             head_dir = None
             cwd = base_dir
             add_dirs = ()
         else:
             head_dir = root / "head"
-            _export_tree(snapshot, snapshot.head_sha, head_dir)
+            _export_tree(snapshot, snapshot.head_sha, head_dir, side="head")
             cwd = head_dir
             add_dirs = (base_dir,)
 
