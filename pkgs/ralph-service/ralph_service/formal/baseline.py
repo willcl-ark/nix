@@ -151,41 +151,55 @@ def run_baseline_check(
             "TMPDIR": str(work_tmp_dir),
             "CMAKE_BUILD_PARALLEL_LEVEL": "6",
         }
-        core_res = _run_shell_cmd(
-            formal_shell, ["just", "core"], cwd=fm_worktree, env=env, timeout=1200
-        )
-        if core_res.returncode != 0:
-            core_build_error = _last_error_line(core_res.stderr, core_res.stdout)
-        else:
-            prepare_lean_package_caches(
-                formal_dir,
-                fm_worktree,
-                formal_shell=formal_shell,
-                env=env,
+        try:
+            core_res = _run_shell_cmd(
+                formal_shell, ["just", "core"], cwd=fm_worktree, env=env, timeout=1200
             )
-            checked_models = discover_link_models(fm_worktree)
-            for model_name in checked_models:
-                res = _run_shell_cmd(
-                    formal_shell,
-                    ["bash", f"models/{model_name}/link/build.sh"],
-                    cwd=fm_worktree,
+        except subprocess.TimeoutExpired:
+            core_build_error = "just core timed out after 1200s"
+        else:
+            if core_res.returncode != 0:
+                core_build_error = _last_error_line(core_res.stderr, core_res.stdout)
+            else:
+                prepare_lean_package_caches(
+                    formal_dir,
+                    fm_worktree,
+                    formal_shell=formal_shell,
                     env=env,
-                    timeout=300,
                 )
-                if res.returncode != 0:
-                    failed_models[model_name] = _last_error_line(res.stderr, res.stdout)
-            if (fm_worktree / "tools" / "dos" / "check_manifest.py").is_file():
-                dos_res = _run_shell_cmd(
-                    formal_shell,
-                    ["just", "dos-manifest"],
-                    cwd=fm_worktree,
-                    env=env,
-                    timeout=60,
-                )
-                if dos_res.returncode != 0:
-                    dos_manifest_error = _last_error_line(
-                        dos_res.stderr, dos_res.stdout
-                    )
+                checked_models = discover_link_models(fm_worktree)
+                for model_name in checked_models:
+                    try:
+                        res = _run_shell_cmd(
+                            formal_shell,
+                            ["bash", f"models/{model_name}/link/build.sh"],
+                            cwd=fm_worktree,
+                            env=env,
+                            timeout=900,
+                        )
+                    except subprocess.TimeoutExpired:
+                        failed_models[model_name] = "timed out after 900s"
+                        continue
+                    if res.returncode != 0:
+                        failed_models[model_name] = _last_error_line(
+                            res.stderr, res.stdout
+                        )
+                if (fm_worktree / "tools" / "dos" / "check_manifest.py").is_file():
+                    try:
+                        dos_res = _run_shell_cmd(
+                            formal_shell,
+                            ["just", "dos-manifest"],
+                            cwd=fm_worktree,
+                            env=env,
+                            timeout=60,
+                        )
+                    except subprocess.TimeoutExpired:
+                        dos_manifest_error = "just dos-manifest timed out after 60s"
+                    else:
+                        if dos_res.returncode != 0:
+                            dos_manifest_error = _last_error_line(
+                                dos_res.stderr, dos_res.stdout
+                            )
     finally:
         shutil.rmtree(run_root, ignore_errors=True)
 
