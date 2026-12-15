@@ -678,6 +678,7 @@ def openai_review(
         research_captured_at=research_captured_at,
         debug=debug,
     )
+    evidence_nudged = False
     # Allow one inspection per turn, plus a final answer without tools.
     for turn in range(max_tool_calls + 1):
         input_data = json.dumps(inputs).encode()
@@ -848,6 +849,24 @@ def openai_review(
             and max_tool_calls > 0
             and dispatcher.calls_used == 0
         ):
+            if (
+                provider_for_model(model) == "claude_messages"
+                and not evidence_nudged
+                and turn + 1 < max_tool_calls
+            ):
+                evidence_nudged = True
+                inputs.extend(output)
+                inputs.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "Inspect the repository with at least one read-only "
+                            "tool call to verify your claims before returning "
+                            "your final review."
+                        ),
+                    }
+                )
+                continue
             raise ValueError("Review returned without inspecting repository evidence")
         if check_answer is not None:
             text = _correct_answer(

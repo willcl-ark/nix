@@ -958,6 +958,23 @@ class ModelUsageTests(unittest.TestCase):
             model.openai_review("proxy-key", "patch", self.snapshot, **options)
         send.assert_called_once()
 
+        # With room for a follow-up turn, Claude is nudged once to inspect code.
+        nudge_options = {**options, "max_tool_calls": 2}
+        with (
+            patch.object(
+                model.transport,
+                "request",
+                side_effect=[final, first, final],
+            ) as send,
+            patch.object(tools, "cite_range", return_value="1: evidence") as read,
+        ):
+            answer = model.openai_review(
+                "proxy-key", "patch", self.snapshot, **nudge_options
+            )
+        self.assertEqual(json.loads(answer), {"findings": []})
+        read.assert_called_once()
+        self.assertEqual(send.call_count, 3)
+
     def test_audit_output_limit_preserves_partial_usage(self):
         result = {
             "status": "incomplete",
