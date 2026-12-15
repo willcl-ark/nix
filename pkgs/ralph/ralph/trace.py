@@ -334,6 +334,12 @@ def request_metrics(records):
         "total_cache_write_tokens": "cache_write_tokens",
         "total_reasoning_tokens": "reasoning_tokens",
     }
+    required_token_fields = (
+        "input_tokens",
+        "output_tokens",
+        "cached_tokens",
+        "cache_write_tokens",
+    )
     totals = dict.fromkeys(token_fields, 0)
     known_usage = unknown_usage = incomplete_usage = 0
     total_seconds = 0.0
@@ -343,7 +349,7 @@ def request_metrics(records):
         )
         if known:
             known_usage += 1
-            if any(turn.get(field) is None for field in token_fields.values()):
+            if any(turn.get(field) is None for field in required_token_fields):
                 incomplete_usage += 1
         else:
             unknown_usage += 1

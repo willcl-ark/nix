@@ -172,6 +172,28 @@ class UsageTests(unittest.TestCase):
             self.ledger.summary(month="2000-01", review_id="pr-2")["request_count"], 0
         )
 
+    def test_absent_reasoning_tokens_is_still_complete_usage(self):
+        self.requests.complete(
+            self.start(),
+            {
+                "id": "claude-resp",
+                "output": [],
+                "usage": {
+                    "input_tokens": 100,
+                    "output_tokens": 50,
+                    "input_tokens_details": {
+                        "cached_tokens": 20,
+                        "cache_write_tokens": 10,
+                    },
+                    "output_tokens_details": {"reasoning_tokens": None},
+                },
+            },
+        )
+        summary = self.requests.summary()
+        self.assertEqual(summary["incomplete_usage_count"], 0)
+        self.assertTrue(summary["usage_complete"])
+        self.assertIsNone(summary["tokens"]["reasoning_tokens"])
+
 
 if __name__ == "__main__":
     unittest.main()

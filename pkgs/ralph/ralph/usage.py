@@ -18,6 +18,15 @@ TOKEN_FIELDS = (
     "cache_write_tokens",
     "reasoning_tokens",
 )
+# Providers such as Anthropic fold thinking tokens into output_tokens and do
+# not report reasoning_tokens separately, so its absence is not incomplete usage.
+REQUIRED_USAGE_FIELDS = (
+    "input_tokens",
+    "output_tokens",
+    "cached_tokens",
+    "cache_write_tokens",
+    "web_search_calls",
+)
 
 
 def web_search_calls(response):
@@ -195,7 +204,8 @@ class Ledger:
             totals[field] = sum(known) if known else None
         unknown = statuses["pending"] + statuses["uncertain"]
         incomplete = sum(
-            any(usage[field] is None for field in totals) for usage in usages
+            any(usage[field] is None for field in REQUIRED_USAGE_FIELDS)
+            for usage in usages
         )
         return {
             "month": month,

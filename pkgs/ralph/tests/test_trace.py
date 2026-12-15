@@ -188,6 +188,25 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(metrics["unknown_usage_count"], 0)
         self.assertTrue(metrics["usage_complete"])
 
+    def test_absent_reasoning_tokens_does_not_mark_usage_incomplete(self):
+        metrics = request_metrics(
+            [
+                {
+                    "turns": [
+                        {
+                            "input_tokens": 100,
+                            "output_tokens": 40,
+                            "cached_tokens": 10,
+                            "cache_write_tokens": 5,
+                            "reasoning_tokens": None,
+                        }
+                    ]
+                }
+            ]
+        )
+        self.assertEqual(metrics["incomplete_usage_count"], 0)
+        self.assertTrue(metrics["usage_complete"])
+
 
 if __name__ == "__main__":
     unittest.main()
