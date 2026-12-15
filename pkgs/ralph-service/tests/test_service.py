@@ -1062,7 +1062,12 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(reviewed.call_args.args[3], "enabled")
         saved = self.jobs.latest_completed_result(42)
         self.assertEqual(saved["content"], "Updated review")
-        self.assertEqual(saved["engine"], self.review_engine.identity)
+        self.assertEqual(saved["engine"]["name"], self.review_engine.identity["name"])
+        self.assertEqual(
+            saved["engine"]["config_sha256"],
+            self.review_engine.identity["config_sha256"],
+        )
+        self.assertNotIn("prompts", saved["engine"]["config"])
         with closing(sqlite3.connect(self.state_dir / "jobs.sqlite3")) as db:
             stored = json.loads(
                 db.execute(

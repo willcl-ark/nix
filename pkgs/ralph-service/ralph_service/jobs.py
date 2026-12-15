@@ -44,6 +44,65 @@ def _result_metadata(result):
     return review_status, json.dumps(counts, sort_keys=True)
 
 
+_STAGE_COMPACT_DROP_KEYS = (
+    "instructions",
+    "challenges",
+    "decisions",
+    "verifier_decisions",
+    "stage_outputs",
+    "historical_context",
+)
+_DATA_COMPACT_DROP_KEYS = (
+    "judge_decisions",
+    "verifier_decisions",
+    "stage_outputs",
+    "historical_context",
+)
+
+
+def compact_review_result(result):
+    """Drop duplicated and trace-only blobs already archived in report files."""
+    if not isinstance(result, dict):
+        return result
+    compact = dict(result)
+    run = compact.get("run")
+    if isinstance(run, dict) and "review_feedback" in run:
+        run_copy = dict(run)
+        run_copy.pop("review_feedback", None)
+        compact["run"] = run_copy
+    engine = compact.get("engine")
+    if isinstance(engine, dict) and isinstance(engine.get("config"), dict):
+        config = engine["config"]
+        if "prompts" in config:
+            config_copy = dict(config)
+            config_copy.pop("prompts", None)
+            compact["engine"] = {**engine, "config": config_copy}
+    output = compact.get("output")
+    if isinstance(output, dict) and isinstance(output.get("data"), dict):
+        exports = output.get("exports")
+        data = dict(output["data"])
+        if isinstance(exports, dict) and "review_memory" in exports:
+            data.pop("review_memory", None)
+        for key in _DATA_COMPACT_DROP_KEYS:
+            data.pop(key, None)
+        stages = data.get("stages")
+        if isinstance(stages, dict):
+            compact_stages = {}
+            for name, stage in stages.items():
+                if isinstance(stage, dict):
+                    stage_copy = {
+                        key: value
+                        for key, value in stage.items()
+                        if key not in _STAGE_COMPACT_DROP_KEYS
+                    }
+                    compact_stages[name] = stage_copy
+                else:
+                    compact_stages[name] = stage
+            data["stages"] = compact_stages
+        compact["output"] = {**output, "data": data}
+    return compact
+
+
 SCHEMA_VERSION = 2
 DELIVERY_RETRY_SECONDS = (60, 300, 900, 3600)
 MAX_DELIVERY_ATTEMPTS = 28
@@ -684,7 +743,68 @@ class JobStore:
             return True
 
     def complete(self, job):
-        return self._finish(job, "complete")
+        self._check_job(job)
+        with self._connection(write=True) as db:
+            row = db.execute(
+                """
+                SELECT review_result FROM jobs
+                WHERE id = ? AND token = ? AND status = 'running'
+                """,
+                (job["id"], job["token"]),
+            ).fetchone()
+            if row is None:
+                return False
+            review_result = row["review_result"]
+            if review_result is not None:
+                try:
+                    parsed = json.loads(review_result)
+                except (TypeError, ValueError):
+                    pass
+                else:
+                    review_result = json.dumps(compact_review_result(parsed))
+            cursor = db.execute(
+                """
+                UPDATE jobs SET status = 'complete', token = NULL, error = NULL,
+                    next_attempt = 0, completed_at = ?, review_result = ?
+                WHERE id = ? AND token = ? AND status = 'running'
+                """,
+                (int(time.time()), review_result, job["id"], job["token"]),
+            )
+            return cursor.rowcount == 1
+
+    def compact_completed_results(self):
+        """Compact stored review_result JSON for all completed jobs."""
+        updated = 0
+        saved_bytes = 0
+        with self._connection() as db:
+            ids = [
+                row["id"]
+                for row in db.execute(
+                    "SELECT id FROM jobs WHERE status = 'complete' AND review_result IS NOT NULL ORDER BY id"
+                ).fetchall()
+            ]
+        for job_id in ids:
+            with self._connection(write=True) as db:
+                row = db.execute(
+                    "SELECT review_result FROM jobs WHERE id = ? AND status = 'complete' AND review_result IS NOT NULL",
+                    (job_id,),
+                ).fetchone()
+                if row is None:
+                    continue
+                raw = row["review_result"]
+                try:
+                    parsed = json.loads(raw)
+                except (TypeError, ValueError):
+                    continue
+                compacted = json.dumps(compact_review_result(parsed))
+                if len(compacted) < len(raw):
+                    db.execute(
+                        "UPDATE jobs SET review_result = ? WHERE id = ?",
+                        (compacted, job_id),
+                    )
+                    updated += 1
+                    saved_bytes += len(raw) - len(compacted)
+        return updated, saved_bytes
 
     def latest_completed_result(self, number):
         """Return the latest generation's result only after publication."""

@@ -474,6 +474,72 @@ class MultiRepositoryTests(unittest.TestCase):
         self.assertEqual(row[2], "completed")
         self.assertEqual(json.loads(row[3]), {"major": 2, "minor": 1})
 
+    def test_complete_compacts_duplicate_and_trace_only_fields(self):
+        self.core.enqueue(12, "main", "a" * 40, "opened", engine_identity=None)
+        claimed = self.core.claim()
+        result = {
+            "head_sha": "a" * 40,
+            "run": {
+                "status": "completed",
+                "review_feedback": [{"huge": "x" * 1000}],
+                "review_feedback_fingerprint": "abc",
+            },
+            "engine": {
+                "name": "current",
+                "config_sha256": "deadbeef",
+                "config": {
+                    "profile": {"name": "default", "stages": {}},
+                    "prompts": {"adversarial": "p" * 1000},
+                },
+            },
+            "output": {
+                "exports": {
+                    "findings": [{"severity": "minor"}],
+                    "review_memory": [{"id": "m1"}],
+                },
+                "data": {
+                    "review_memory": [{"id": "m1"}],
+                    "decisions": [{"disposition": "publish"}],
+                    "judge_decisions": [{"disposition": "publish"}],
+                    "verifier_decisions": [{"disposition": "supported"}],
+                    "stage_outputs": {"independent": "big"},
+                    "historical_context": {"notes": "big"},
+                    "challenges": [{"candidate_id": "c1"}],
+                    "stages": {
+                        "challenger": {
+                            "model": "claude-opus-5-5",
+                            "status": "completed",
+                            "instructions": "prompt text",
+                            "challenges": [{"candidate_id": "c1"}],
+                            "turns": [{"elapsed_seconds": 1.2}],
+                            "tools": [{"name": "read_file"}],
+                        }
+                    },
+                },
+            },
+        }
+        self.assertTrue(self.core.save_result(claimed, result))
+        self.assertTrue(self.core.complete(claimed))
+        stored = self.core.latest_completed_result(12)
+        self.assertNotIn("review_feedback", stored["run"])
+        self.assertEqual(stored["run"]["review_feedback_fingerprint"], "abc")
+        self.assertNotIn("prompts", stored["engine"]["config"])
+        self.assertIn("profile", stored["engine"]["config"])
+        self.assertEqual(stored["output"]["exports"]["review_memory"], [{"id": "m1"}])
+        data = stored["output"]["data"]
+        self.assertNotIn("review_memory", data)
+        self.assertNotIn("judge_decisions", data)
+        self.assertNotIn("verifier_decisions", data)
+        self.assertNotIn("stage_outputs", data)
+        self.assertNotIn("historical_context", data)
+        self.assertEqual(data["decisions"], [{"disposition": "publish"}])
+        self.assertEqual(data["challenges"], [{"candidate_id": "c1"}])
+        stage = data["stages"]["challenger"]
+        self.assertNotIn("instructions", stage)
+        self.assertNotIn("challenges", stage)
+        self.assertEqual(stage["turns"], [{"elapsed_seconds": 1.2}])
+        self.assertEqual(stage["tools"], [{"name": "read_file"}])
+
 
 if __name__ == "__main__":
     unittest.main()
