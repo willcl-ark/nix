@@ -37,6 +37,10 @@ def _mark_status(text):
     )
 
 
+# Model prose marks code with backticks, as in the review report.
+_prose = review_report._escape_with_code
+
+
 def _check_result(text):
     text = text.strip()
     if not text or text.lower().startswith("not applicable"):
@@ -61,7 +65,7 @@ def _verification_cards(rows):
         cards.append(
             "<section class='card'>"
             f"<h3>{html.escape(row.get('model', ''))}</h3>"
-            + (f"<p>{html.escape(notes)}</p>" if notes else "")
+            + (f"<p>{_prose(notes)}</p>" if notes else "")
             + f"<dl class='fields'>{checks}</dl></section>"
         )
     return "\n".join(cards)
@@ -124,13 +128,13 @@ def render_formal_report_html(trace_data, model_patch):
                 if v
             )
             fields = "".join(
-                f"<dt>{key}</dt><dd class='prose'>{html.escape(item[key].strip())}</dd>"
+                f"<dt>{key}</dt><dd class='prose'>{_prose(item[key].strip())}</dd>"
                 for key in ("reason", "trigger", "impact", "fix")
                 if (item.get(key) or "").strip()
             )
             blocks.append(
                 "<article class='card'>"
-                f"<h3>{html.escape(heading)}</h3>"
+                f"<h3>{_prose(heading)}</h3>"
                 f"<p class='tags'>{tags}</p>"
                 f"<dl class='fields'>{fields}</dl>"
                 "</article>"
@@ -179,11 +183,11 @@ def render_formal_report_html(trace_data, model_patch):
   <p><span class="badge {badge_cls}">{html.escape(verdict)}</span></p>
   {meta}
   <h2>Summary</h2>
-  <p class="prose">{html.escape(pass1_notes) or "No summary reported."}</p>
+  <p class="prose">{_prose(pass1_notes) or "No summary reported."}</p>
   <h2>Surviving findings ({len(surviving)})</h2>
   {_finding_cards(surviving)}
   <h2>Hostile audit summary</h2>
-  <p class="prose">{html.escape(pass2["output"].get("summary", ""))}</p>
+  <p class="prose">{_prose(pass2["output"].get("summary", ""))}</p>
   <h2>Discarded candidates ({len(dropped)})</h2>
   {_finding_cards(dropped)}
   <h2>Verification by model</h2>
@@ -195,7 +199,7 @@ def render_formal_report_html(trace_data, model_patch):
 """
 
 
-_FORMAL_CSS = """body { margin: 2rem auto; max-width: 72rem; padding: 0 1rem; font-size: 16px; overflow-wrap: break-word; }
+_FORMAL_CSS = """body { margin: 2rem auto; max-width: 72rem; padding: 0 1rem; font-size: 16px; overflow-wrap: anywhere; }
 .badge { display: inline-block; padding: .15rem .55rem; font-weight: 700; border: 1px solid var(--border); }
 .bug { color: var(--bg); background: var(--red); border-color: var(--red); }
 .clean { color: var(--bg); background: var(--accent); border-color: var(--accent); }
@@ -212,7 +216,9 @@ _FORMAL_CSS = """body { margin: 2rem auto; max-width: 72rem; padding: 0 1rem; fo
 .ok { color: var(--accent); }
 .fail { color: var(--red); }
 .warn { color: var(--amber); }
-@media (max-width: 750px) { .fields { grid-template-columns: 1fr; gap: 0; } .fields dd { margin-bottom: .5rem; } }
+@media (max-width: 750px) { .fields { grid-template-columns: minmax(0, 1fr); gap: 0; } .fields dd { margin-bottom: .5rem; } }
+:not(pre, a) > code { background: var(--raised); border: 1px solid var(--border); padding: 0 .35ch; }
+.card :not(pre, a) > code { border-color: var(--rule); }
 th, td { vertical-align: top; }
 pre { overflow-x: auto; background: var(--raised); border: 1px solid var(--border); padding: 1rem; font-size: .85rem; }
 .diff .add { color: var(--accent); }
