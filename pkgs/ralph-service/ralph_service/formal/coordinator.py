@@ -147,6 +147,7 @@ def run_coordinator(
                                 report_dir,
                                 report_base_url,
                                 review_urls=review_urls,
+                                state_dir=state_dir,
                             )
                             _notify_finished_job(state_dir, finished, report_base_url)
                 if not adopted_jobs:
@@ -263,6 +264,7 @@ def run_coordinator(
                         report_dir,
                         report_base_url,
                         review_urls=review_urls,
+                        state_dir=state_dir,
                     )
                     _notify_finished_job(state_dir, finished, report_base_url)
                 cleanup_finished_attempts(formal_dir, queue, use_systemd=use_systemd)

@@ -386,7 +386,7 @@ def render_formal_completed_section(
         title = titles.get(cid) or cid or "Formal finding"
         disp = finding.get("disposition") or "should_fix"
         prov = finding.get("provenance") or "MODEL-FOUND"
-        path = (finding.get("path") or "").lstrip("./")
+        path = (finding.get("path") or "").removeprefix("./")
         line_no = finding.get("line")
         loc = ""
         if path and isinstance(line_no, int) and line_no >= 1:
