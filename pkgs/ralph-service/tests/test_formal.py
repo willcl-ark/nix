@@ -503,6 +503,7 @@ class FormalVerificationTests(unittest.TestCase):
             html_text = page.read_text()
             self.assertNotIn("In progress", html_text)
             self.assertIn("<h2>Formal verification (TLA+): Clean</h2>", html_text)
+            self.assertIn('href="#formal-verification"', html_text)
             self.assertIn("https://review.fish.foo/traces/36149/", html_text)
             report.save_report(reports, 36149, {}, report_id, refresh=True)
             self.assertIn("Formal verification (TLA+): Clean", page.read_text())

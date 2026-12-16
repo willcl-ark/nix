@@ -1509,7 +1509,15 @@ def _html_report(
     if formal_section:
         # The section is written for the PR comment; it is a top-level
         # section on this page.
-        review += "\n\n" + formal_section.strip().removeprefix("#")
+        review += (
+            finding_marker(
+                '<section id="formal-verification" class="report-finding">'
+                '<a class="finding-permalink" href="#formal-verification" '
+                'aria-label="Link to this section">Link</a>'
+            )
+            + formal_section.strip().removeprefix("#")
+            + finding_marker("</section>")
+        )
     content = nh3.clean(
         MarkdownIt("commonmark")
         .enable(["table", "strikethrough"])

@@ -395,17 +395,25 @@ def render_formal_completed_section(
         elif path:
             loc = f"Location: `{path}`"
         header = (
-            f"- **{title}** (`{disp}`, `{prov}`" + (f", `{cid}`" if cid else "") + ")"
+            f"**{title}** (`{disp}`, `{prov}`" + (f", `{cid}`" if cid else "") + ")"
         )
-        lines.append(header)
-        if loc:
-            lines.append(f"  {loc}")
-        if finding.get("reason"):
-            lines.append(f"  {finding['reason'].strip()}")
-        if finding.get("trigger"):
-            lines.append(f"  Trigger: {finding['trigger'].strip()}")
-        if finding.get("fix"):
-            lines.append(f"  Suggested fix: {finding['fix'].strip()}")
+        reason = (finding.get("reason") or "").strip()
+        trigger = (finding.get("trigger") or "").strip()
+        fix = (finding.get("fix") or "").strip()
+        # Show what goes wrong and the fix; the audit's reasoning and the
+        # reproduction stay one click away, as in review findings.
+        summary = (finding.get("impact") or "").strip() or reason
+        details = [reason] if summary != reason else []
+        if trigger:
+            details.append(f"Trigger: {trigger}")
+        lines.extend([header, ""])
+        for paragraph in (loc, summary, fix and f"Suggested fix: {fix}"):
+            if paragraph:
+                lines.extend([paragraph, ""])
+        if details:
+            lines.extend(["<details>", "<summary>Details</summary>", ""])
+            lines.extend(f"{paragraph}\n" for paragraph in details)
+            lines.extend(["</details>", ""])
 
     if not surviving:
         summary = (
