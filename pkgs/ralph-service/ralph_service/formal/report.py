@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from .. import config, db as db_util, delivery, forgejo, theme
+from .. import config, db as db_util, delivery, forgejo, history, theme
 from .. import report as review_report
 
 LOGGER = logging.getLogger(__name__)
@@ -91,6 +91,11 @@ def _patch_html(model_patch):
     return "\n".join(lines)
 
 
+def finding_anchor(candidate_id):
+    """Fragment id of a candidate's card on the formal report page."""
+    return f"finding-{candidate_id}"
+
+
 def render_formal_report_html(trace_data, model_patch):
     verdict = trace_data["verdict"]
     badge_cls = "bug" if verdict == "BUGS FOUND" else "clean"
@@ -132,12 +137,24 @@ def render_formal_report_html(trace_data, model_patch):
                 for key in ("reason", "trigger", "impact", "fix")
                 if (item.get(key) or "").strip()
             )
+            anchor = html.escape(finding_anchor(cid), quote=True)
+            link = (
+                f"<a class='finding-permalink' href='#{quote(finding_anchor(cid))}' "
+                "aria-label='Link to this finding'>Link</a>"
+                if cid
+                else ""
+            )
             blocks.append(
-                "<article class='card'>"
-                f"<h3>{_prose(heading)}</h3>"
-                f"<p class='tags'>{tags}</p>"
-                f"<dl class='fields'>{fields}</dl>"
-                "</article>"
+                (
+                    f"<article class='card' id='{anchor}'>"
+                    if cid
+                    else "<article class='card'>"
+                )
+                + link
+                + f"<h3>{_prose(heading)}</h3>"
+                + f"<p class='tags'>{tags}</p>"
+                + f"<dl class='fields'>{fields}</dl>"
+                + "</article>"
             )
         return "\n".join(blocks)
 
@@ -204,7 +221,9 @@ _FORMAL_CSS = """body { margin: 2rem auto; max-width: 72rem; padding: 0 1rem; fo
 .bug { color: var(--bg); background: var(--red); border-color: var(--red); }
 .clean { color: var(--bg); background: var(--accent); border-color: var(--accent); }
 .card { border: 1px solid var(--border); background: var(--raised); padding: .9rem 1rem; margin: .8rem 0; }
+.card { scroll-margin-top: 1rem; }
 .card h3 { margin: 0 0 .5rem; color: var(--accent); }
+.finding-permalink { float: right; margin-left: 1rem; font-size: .875rem; }
 .tags { margin: 0; font-size: .875rem; }
 .prose { white-space: pre-wrap; }
 .fields { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: .4rem 1rem; margin: .75rem 0 0; }
@@ -394,6 +413,9 @@ def render_formal_completed_section(
             loc = f"Location: [`{path}:{line_no}`](<{loc_url}>)"
         elif path:
             loc = f"Location: `{path}`"
+        if report_url and cid:
+            text = title.replace("[", "\\[").replace("]", "\\]")
+            title = f"[{text}](<{report_url}#{quote(finding_anchor(cid))}>)"
         header = (
             f"**{title}** (`{disp}`, `{prov}`" + (f", `{cid}`" if cid else "") + ")"
         )
@@ -517,6 +539,16 @@ def _publish_formal_section(
             job["number"],
             exc_info=True,
         )
+    if (review_urls or {}).get("report_base_url"):
+        try:
+            history.save_history(report_dir, job["number"], **review_urls)
+        except OSError:
+            LOGGER.warning(
+                "Could not refresh review history for %s#%s",
+                job["repo_id"],
+                job["number"],
+                exc_info=True,
+            )
     return update_forgejo_formal_section(
         repo_entry,
         job["repo_id"],

@@ -133,6 +133,7 @@ def _save_history(
         record["archive_url"] = (
             f"{archive_base_url.rstrip('/')}/{quote(name, safe='/._-')}"
         )
+        record["formal"] = _formal_status(report_dir, record)
         records[relative] = {"signature": signature, "record": record}
         if number is None or record["pr"] == number:
             groups[(record["repository_id"], record["pr"])].append(
@@ -234,6 +235,18 @@ def _save_history(
     return len(groups)
 
 
+def _formal_status(report_dir, record):
+    """Formal verification outcome for a head, from its saved section heading."""
+    path = report.formal_section_path(
+        report_dir, record["repository_id"], record["pr"], record["head"]
+    )
+    try:
+        heading = path.read_text(encoding="utf-8").partition("\n")[0]
+    except OSError:
+        return None
+    return heading.partition("): ")[2].strip() or None
+
+
 def _page(number, records):
     rows = []
     repository = records[0][2]["repository"]
@@ -255,12 +268,19 @@ def _page(number, records):
             else "Review report unavailable"
         )
         archive_link = f'<a href="{html.escape(record["archive_url"], quote=True)}">Run archive</a>'
+        formal = html.escape(record.get("formal") or "–")
+        if record.get("formal") and record["report_url"]:
+            formal = (
+                f'<a href="{html.escape(record["report_url"], quote=True)}'
+                f'#formal-verification">{formal}</a>'
+            )
         rows.append(
             f'<tr data-commit="{escaped_head}"><td>{date}</td>'
             f'<td><a href="?commit={quote(head, safe="")}"><code>'
             f"{escaped_head}</code></a></td>"
             f"<td>{html.escape(str(record.get('status') or 'unknown'))}</td>"
-            f"<td>{count}</td><td>{review_link} · {archive_link}</td></tr>"
+            f"<td>{count}</td><td>{formal}</td>"
+            f"<td>{review_link} · {archive_link}</td></tr>"
         )
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -276,7 +296,7 @@ A saved report does not necessarily mean its review was posted.</p>
 <button type="submit">Filter</button> <a href="./">All reports</a></form>
 <p id="filter-status" role="status"></p>
 <div class="table-scroll"><table><thead><tr><th>Reviewed</th><th>Commit</th>
-<th>Outcome</th><th>Findings</th><th>Report</th></tr></thead>
+<th>Outcome</th><th>Findings</th><th>Formal</th><th>Report</th></tr></thead>
 <tbody>{"".join(rows)}</tbody></table></div>
 <noscript>Commit filtering requires JavaScript. All reports are listed above.</noscript>
 </body></html>

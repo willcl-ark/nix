@@ -406,6 +406,10 @@ class FormalVerificationTests(unittest.TestCase):
             "https://review.fish.foo/formal/36149-532ffaa26d05-3/model.patch",
             with_final,
         )
+        self.assertIn(
+            "https://review.fish.foo/formal/36149-532ffaa26d05-3/report.html#finding-CS-1",
+            with_final,
+        )
         self.assertEqual(with_final.count(formal.FORMAL_SECTION_START), 1)
         self.assertEqual(with_final.count("\n---\n"), 2)
 
@@ -504,6 +508,10 @@ class FormalVerificationTests(unittest.TestCase):
             self.assertNotIn("In progress", html_text)
             self.assertIn("<h2>Formal verification (TLA+): Clean</h2>", html_text)
             self.assertIn('href="#formal-verification"', html_text)
+            self.assertIn(
+                f'{report_id}.html#formal-verification">Clean</a>',
+                (reports / "36149" / "index.html").read_text(),
+            )
             self.assertIn("https://review.fish.foo/traces/36149/", html_text)
             report.save_report(reports, 36149, {}, report_id, refresh=True)
             self.assertIn("Formal verification (TLA+): Clean", page.read_text())

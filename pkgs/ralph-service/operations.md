@@ -81,7 +81,9 @@ When formal verification is queued for a reviewed head, the Review reports for
 that head and Ralph's Forgejo comment show it as in progress, then show the
 result once it finishes or is cancelled by a newer push. The formal daemon
 keeps this status in `reportDir/formal/sections/` and re-renders the head's
-Review reports from their saved JSON, so offline refresh keeps it.
+Review reports from their saved JSON, so offline refresh keeps it. The PR's
+history page shows each head's formal outcome, linked to that section, and
+each formal finding links to its card on the formal report.
 
 Set `reportBaseUrl` to the URL serving `reportDir/reports` and `archiveBaseUrl`
 to the URL serving `reportDir`. Each run has matching HTML paths beneath these
