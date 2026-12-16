@@ -17,6 +17,7 @@ from ralph_service import (
     forgejo,
     formal,
     monitor,
+    report,
     stats,
     stats_page,
     status,
@@ -460,6 +461,51 @@ class FormalVerificationTests(unittest.TestCase):
                     )
                 )
             self.assertEqual(patched, [])
+
+            # The review page for the head shows the same status, and keeps it
+            # when re-rendered.
+            reports = Path(tmp) / "reports"
+            report_id = f"36149-{head_sha}-7-1"
+            report.save_report(
+                reports,
+                36149,
+                {
+                    "head_sha": head_sha,
+                    "content": "No issues found.",
+                    "engine": {"name": "current"},
+                    "output": {"exports": {"findings": []}},
+                    "run": {"status": "completed", "attempt": {}},
+                },
+                report_id,
+            )
+            page = reports / "reports" / f"{report_id}.html"
+            urls = {
+                "report_base_url": "https://review.fish.foo/report",
+                "archive_base_url": "https://review.fish.foo/traces",
+            }
+            repositories = {"core": repo_entry}
+            with patch.object(
+                formal.report, "update_forgejo_formal_section", return_value=True
+            ):
+                formal.report._publish_formal_pending(
+                    repositories, job, reports, review_urls=urls
+                )
+                self.assertIn(
+                    "Formal verification (TLA+): In progress", page.read_text()
+                )
+                formal.report._publish_formal_finished(
+                    repositories,
+                    {**job, "verdict": "CLEAN"},
+                    reports,
+                    "https://review.fish.foo/formal",
+                    review_urls=urls,
+                )
+            html_text = page.read_text()
+            self.assertNotIn("In progress", html_text)
+            self.assertIn("<h2>Formal verification (TLA+): Clean</h2>", html_text)
+            self.assertIn("https://review.fish.foo/traces/36149/", html_text)
+            report.save_report(reports, 36149, {}, report_id, refresh=True)
+            self.assertIn("Formal verification (TLA+): Clean", page.read_text())
 
     def test_baseline_check_alerts_on_drift_dedups_and_notifies_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:

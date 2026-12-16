@@ -35,6 +35,8 @@ def main():
     daemon_p.add_argument("--pass1-model", default=formal.DEFAULT_PASS1_MODEL)
     daemon_p.add_argument("--pass2-model", default=formal.DEFAULT_PASS2_MODEL)
     daemon_p.add_argument("--report-base-url", default="")
+    daemon_p.add_argument("--review-report-base-url", default="")
+    daemon_p.add_argument("--archive-base-url", default="")
     daemon_p.add_argument("--no-auto-enqueue", action="store_true")
     daemon_p.add_argument("--inline", action="store_true")
 
@@ -79,6 +81,8 @@ def main():
             pass1_model=args.pass1_model,
             pass2_model=args.pass2_model,
             report_base_url=args.report_base_url,
+            review_report_base_url=args.review_report_base_url,
+            archive_base_url=args.archive_base_url,
             auto_enqueue=not args.no_auto_enqueue,
             use_systemd=not args.inline,
         )

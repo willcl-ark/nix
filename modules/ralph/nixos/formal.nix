@@ -110,6 +110,10 @@ in
               cfg.formal.pass1Model
               "--pass2-model"
               cfg.formal.pass2Model
+              "--review-report-base-url"
+              cfg.reportBaseUrl
+              "--archive-base-url"
+              cfg.archiveBaseUrl
             ]
             ++ lib.optionals (cfg.formal.formalMethodsTokenFile != null) [
               "--formal-repo-token-file"
@@ -135,6 +139,8 @@ in
         ReadWritePaths = [
           "${cfg.stateDir}/formal"
           cfg.stateDir
+          # Formal status is shown on review pages.
+          cfg.reportDir
         ];
         ReadOnlyPaths = [
           "-${cfg.stateDir}/jobs.sqlite3"

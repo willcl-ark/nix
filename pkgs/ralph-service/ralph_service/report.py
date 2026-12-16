@@ -1420,7 +1420,9 @@ def _feedback_form(finding, index):
 </form>"""
 
 
-def _html_report(record, archive_url, history_url, *, github_repository=None):
+def _html_report(
+    record, archive_url, history_url, *, github_repository=None, formal_section=None
+):
     if github_repository and not record.get("github_repository"):
         record = {**record, "github_repository": github_repository}
     status = record.get("status", "unknown")
@@ -1504,6 +1506,10 @@ def _html_report(record, archive_url, history_url, *, github_repository=None):
                 head_sha=record["head"],
             )
         )
+    if formal_section:
+        # The section is written for the PR comment; it is a top-level
+        # section on this page.
+        review += "\n\n" + formal_section.strip().removeprefix("#")
     content = nh3.clean(
         MarkdownIt("commonmark")
         .enable(["table", "strikethrough"])
@@ -1644,6 +1650,52 @@ def _write_public_file(path, content, *, replace=True, skip_unchanged=False):
         raise
 
 
+def formal_section_path(report_root, repository_id, number, head_sha):
+    """Path of the formal verification status shown on a head's review pages."""
+    return (
+        Path(report_root)
+        / "formal"
+        / "sections"
+        / repository_id
+        / f"{int(number)}-{head_sha}.md"
+    )
+
+
+def save_formal_section(
+    report_root,
+    repository_id,
+    number,
+    head_sha,
+    markdown,
+    *,
+    github_repository=None,
+    report_base_url=None,
+    archive_base_url=None,
+):
+    """Record formal verification status and re-render the head's review pages."""
+    if not re.fullmatch(r"[0-9a-f]{40}", head_sha):
+        raise ValueError("head_sha must be a full commit id")
+    path = formal_section_path(report_root, repository_id, number, head_sha)
+    path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    _write_public_file(path, markdown.strip() + "\n", skip_unchanged=True)
+    if not report_base_url or not archive_base_url:
+        return
+    subdir = config.RepositoryPaths(Path("."), repository_id).report_subdir(report_root)
+    for json_path in sorted(subdir.glob(f"{int(number)}-{head_sha}-*.json")):
+        if REPORT_ID.fullmatch(json_path.stem):
+            save_report(
+                report_root,
+                number,
+                {},
+                json_path.stem,
+                repository_id=repository_id,
+                github_repository=github_repository,
+                report_base_url=report_base_url,
+                archive_base_url=archive_base_url,
+                refresh=True,
+            )
+
+
 def save_report(
     report_dir,
     number,
@@ -1701,6 +1753,12 @@ def save_report(
     # A retry, including recovery after writing JSON alone, must render the
     # saved snapshot rather than a potentially changed result or projection.
     record = json.loads(json_path.read_text(encoding="utf-8"))
+    try:
+        formal_section = formal_section_path(
+            root, repository_id, record["pr"], record["head"]
+        ).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        formal_section = None
     name = paths.report_relpath(html_name)
     report_url = report_base_url.rstrip("/") + "/" + name
     archive_url = archive_base_url.rstrip("/") + "/" + name
@@ -1719,7 +1777,11 @@ def save_report(
     _write_public_file(
         review_path,
         _html_report(
-            record, archive_url, history_url, github_repository=github_repository
+            record,
+            archive_url,
+            history_url,
+            github_repository=github_repository,
+            formal_section=formal_section,
         ),
         replace=refresh,
         skip_unchanged=refresh,

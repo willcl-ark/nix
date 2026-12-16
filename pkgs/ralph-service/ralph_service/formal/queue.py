@@ -366,6 +366,15 @@ class FormalQueue:
             "completed_at": row[10],
         }
 
+    def superseded(self, repo_id, number):
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                "SELECT id FROM formal_jobs WHERE repo_id = ? AND number = ? "
+                "AND status = 'superseded' ORDER BY id",
+                (repo_id, int(number)),
+            ).fetchall()
+        return [self.get(row[0]) for row in rows]
+
     def recent_completed(self, limit=100):
         with closing(self._connect()) as db:
             rows = db.execute(

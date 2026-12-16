@@ -77,6 +77,12 @@ New public snapshots retain this separate list, so offline report refresh needs
 no model calls. Older snapshots lack it; recovering an older run requires its
 saved private result with validated verifier decisions, not parsing raw replies.
 
+When formal verification is queued for a reviewed head, the Review reports for
+that head and Ralph's Forgejo comment show it as in progress, then show the
+result once it finishes or is cancelled by a newer push. The formal daemon
+keeps this status in `reportDir/formal/sections/` and re-renders the head's
+Review reports from their saved JSON, so offline refresh keeps it.
+
 Set `reportBaseUrl` to the URL serving `reportDir/reports` and `archiveBaseUrl`
 to the URL serving `reportDir`. Each run has matching HTML paths beneath these
 bases. Publication retries recover missing pages from the saved JSON without

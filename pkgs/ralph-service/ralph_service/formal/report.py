@@ -308,7 +308,7 @@ def render_formal_pending_section(bot_config, head_sha):
     code_url, _ = _code_base_url(bot_config)
     commit_link = f"[`{head_sha[:12]}`](<{code_url}/commit/{head_sha}>)"
     return (
-        "### Formal verification (TLA+)\n\n"
+        "### Formal verification (TLA+): In progress\n\n"
         f"This run has triggered a formal verification round for {commit_link}; "
         "results will be published here upon completion."
     )
@@ -321,6 +321,12 @@ def render_formal_completed_section(
     head_sha = job["head_sha"]
     commit_link = f"[`{head_sha[:12]}`](<{code_url}/commit/{head_sha}>)"
 
+    if job.get("status") == "superseded":
+        return (
+            "### Formal verification (TLA+): Cancelled\n\n"
+            f"Formal verification for {commit_link} was cancelled because a newer "
+            "commit was pushed; the review above is unaffected."
+        )
     if job.get("status") != "complete":
         return (
             "### Formal verification (TLA+): Incomplete\n\n"
@@ -482,12 +488,27 @@ def update_forgejo_formal_section(
         return False
 
 
-def _publish_formal_pending(repositories, job, *, state_dir=None):
-    repo_entry = repositories.get(job["repo_id"])
-    if not repo_entry:
-        return False
-    bot_config = config.repository_config({**repo_entry, "repo_id": job["repo_id"]})
-    section = render_formal_pending_section(bot_config, job["head_sha"])
+def _publish_formal_section(
+    repo_entry, bot_config, job, section, *, report_dir, review_urls, state_dir
+):
+    """Show formal status on the head's review pages and in Ralph's PR comment."""
+    try:
+        review_report.save_formal_section(
+            report_dir,
+            job["repo_id"],
+            job["number"],
+            job["head_sha"],
+            section,
+            github_repository=bot_config.github_repository,
+            **(review_urls or {}),
+        )
+    except (OSError, ValueError):
+        LOGGER.warning(
+            "Could not update review pages with formal status for %s#%s",
+            job["repo_id"],
+            job["number"],
+            exc_info=True,
+        )
     return update_forgejo_formal_section(
         repo_entry,
         job["repo_id"],
@@ -498,8 +519,33 @@ def _publish_formal_pending(repositories, job, *, state_dir=None):
     )
 
 
+def _publish_formal_pending(
+    repositories, job, report_dir, *, review_urls=None, state_dir=None
+):
+    repo_entry = repositories.get(job["repo_id"])
+    if not repo_entry:
+        return False
+    bot_config = config.repository_config({**repo_entry, "repo_id": job["repo_id"]})
+    section = render_formal_pending_section(bot_config, job["head_sha"])
+    return _publish_formal_section(
+        repo_entry,
+        bot_config,
+        job,
+        section,
+        report_dir=report_dir,
+        review_urls=review_urls,
+        state_dir=state_dir,
+    )
+
+
 def _publish_formal_finished(
-    repositories, job, report_dir, report_base_url, *, state_dir=None
+    repositories,
+    job,
+    report_dir,
+    report_base_url,
+    *,
+    review_urls=None,
+    state_dir=None,
 ):
     repo_entry = repositories.get(job["repo_id"])
     if not repo_entry:
@@ -529,12 +575,13 @@ def _publish_formal_finished(
         report_base_url=report_base_url,
         has_patch=has_patch,
     )
-    return update_forgejo_formal_section(
+    return _publish_formal_section(
         repo_entry,
-        job["repo_id"],
-        job["number"],
-        job["head_sha"],
+        bot_config,
+        job,
         section,
+        report_dir=report_dir,
+        review_urls=review_urls,
         state_dir=state_dir,
     )
 

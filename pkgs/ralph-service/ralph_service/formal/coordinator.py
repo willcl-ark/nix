@@ -47,12 +47,18 @@ def run_coordinator(
     pass1_model=DEFAULT_PASS1_MODEL,
     pass2_model=DEFAULT_PASS2_MODEL,
     report_base_url="",
+    review_report_base_url="",
+    archive_base_url="",
     auto_enqueue=True,
     use_systemd=True,
     poll_interval=15.0,
 ):
     """Single-worker coordinator that queues and dispatches formal jobs."""
     state_dir = Path(state_dir)
+    review_urls = {
+        "report_base_url": review_report_base_url,
+        "archive_base_url": archive_base_url,
+    }
     formal_dir = state_dir / "formal"
     (formal_dir / "attempts").mkdir(parents=True, exist_ok=True)
     (formal_dir / "runs").mkdir(parents=True, exist_ok=True)
@@ -72,6 +78,7 @@ def run_coordinator(
                     finished,
                     report_dir,
                     report_base_url,
+                    review_urls=review_urls,
                     state_dir=state_dir,
                 )
                 _notify_finished_job(state_dir, finished, report_base_url)
@@ -109,7 +116,24 @@ def run_coordinator(
                     )
                 )
             for queued_job in newly_queued:
-                _publish_formal_pending(repositories, queued_job, state_dir=state_dir)
+                _publish_formal_pending(
+                    repositories,
+                    queued_job,
+                    report_dir,
+                    review_urls=review_urls,
+                    state_dir=state_dir,
+                )
+                for superseded in queue.superseded(
+                    queued_job["repo_id"], queued_job["number"]
+                ):
+                    _publish_formal_finished(
+                        repositories,
+                        superseded,
+                        report_dir,
+                        report_base_url,
+                        review_urls=review_urls,
+                        state_dir=state_dir,
+                    )
             if adopted_jobs:
                 reconcile_running_jobs(formal_dir, queue, use_systemd=use_systemd)
                 for job_id in list(adopted_jobs):
@@ -118,7 +142,11 @@ def run_coordinator(
                         adopted_jobs.discard(job_id)
                         if finished is not None:
                             _publish_formal_finished(
-                                repositories, finished, report_dir, report_base_url
+                                repositories,
+                                finished,
+                                report_dir,
+                                report_base_url,
+                                review_urls=review_urls,
                             )
                             _notify_finished_job(state_dir, finished, report_base_url)
                 if not adopted_jobs:
@@ -230,7 +258,11 @@ def run_coordinator(
                 finished = queue.get(job["id"])
                 if finished is not None:
                     _publish_formal_finished(
-                        repositories, finished, report_dir, report_base_url
+                        repositories,
+                        finished,
+                        report_dir,
+                        report_base_url,
+                        review_urls=review_urls,
                     )
                     _notify_finished_job(state_dir, finished, report_base_url)
                 cleanup_finished_attempts(formal_dir, queue, use_systemd=use_systemd)
