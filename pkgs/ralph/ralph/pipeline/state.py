@@ -378,6 +378,7 @@ class PipelineRun:
                 profile=self.prompt_config.profile.with_stages(
                     {
                         "archaeologist": {
+                            "backend": research_stage.backend,
                             "model": research_stage.model,
                             "reasoning_effort": research_stage.reasoning_effort,
                             "max_output_tokens": research_stage.max_output_tokens,

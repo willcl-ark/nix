@@ -336,7 +336,7 @@ in
       };
       pass2Model = lib.mkOption {
         type = lib.types.str;
-        default = "claude-opus-5-5";
+        default = "claude-opus-5-6";
         description = "Model used for Pass 2 hostile adversarial reachability audit.";
       };
       autoEnqueue = lib.mkOption {

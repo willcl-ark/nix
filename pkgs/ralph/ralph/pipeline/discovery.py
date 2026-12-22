@@ -216,6 +216,22 @@ def _discover(run, name, required_test_paths=None):
 
 def _run_archaeologist(run):
     prompt_config, _ = run.snapshot_config()
+    stage_settings = prompt_config.profile.stages["archaeologist"]
+    if stage_settings.backend == "agy" and not getattr(
+        run.runtime, "agy_executable", None
+    ):
+        reason = "Antigravity CLI is not configured."
+        with run._lock:
+            run.stages["archaeologist"] = {
+                "model": stage_settings.model,
+                "backend": "agy",
+                "status": "skipped",
+                "reason": reason,
+                "turns": [],
+                "tools": [],
+            }
+            run.debug["concept_assessment"] = {"status": "skipped", "reason": reason}
+        return None
     prompt = prompt_config.audit_prompts["archaeologist"]
     input_text = (
         f"Current PR: {run.case.source['url']}\n"

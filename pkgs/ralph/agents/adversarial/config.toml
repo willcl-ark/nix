@@ -17,7 +17,7 @@ refusal_max_output_tokens = 25000
 
 [runners.adversarial_claude]
 tool_set = "full"
-model = "claude-opus-5-5"
+model = "claude-opus-5-6"
 reasoning_effort = "xhigh"
 max_output_tokens = 64000
 max_tool_calls = { routine = 128, standard = 128, sensitive = 128 }

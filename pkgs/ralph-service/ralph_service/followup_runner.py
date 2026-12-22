@@ -16,7 +16,7 @@ from . import config, db as db_util, followup
 DEFAULT_PROMPT_FILE = (
     Path(__file__).resolve().parent.parent / "audits/addressed_findings.md"
 )
-DEFAULT_MODEL = "gpt-6-luna"
+DEFAULT_MODEL = "claude-sonnet-5-6"
 DEFAULT_BATCH_SIZE = 5
 FOLLOWUP_DIR = "followup"
 ASSESSMENTS_DB = "assessments.sqlite3"

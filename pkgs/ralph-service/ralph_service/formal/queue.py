@@ -17,7 +17,7 @@ LOGGER = logging.getLogger(__name__)
 
 DEFAULT_FORMAL_REPO = "https://github.com/sedited/bitcoin-core-formal-methods.git"
 DEFAULT_PASS1_MODEL = "gemini-4-neon-high"
-DEFAULT_PASS2_MODEL = "claude-opus-5-5"
+DEFAULT_PASS2_MODEL = "claude-opus-5-6"
 PASS1_TIMEOUT_SECONDS = 2400
 PASS2_TIMEOUT_SECONDS = 900
 MAX_PATCH_BYTES = 1024 * 1024

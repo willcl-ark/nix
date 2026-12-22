@@ -324,7 +324,7 @@ class FollowupIntegrationTests(unittest.TestCase):
             }
             response = {
                 "id": "followup-response",
-                "model": "gpt-6-luna",
+                "model": "claude-sonnet-5-6",
                 "status": "completed",
                 "usage": {
                     "input_tokens": 100,
@@ -343,7 +343,7 @@ class FollowupIntegrationTests(unittest.TestCase):
             captured = {}
 
             def respond(_url, payload, *_args, **_kwargs):
-                packet = json.loads(json.loads(payload)["input"][0]["content"])
+                packet = json.loads(json.loads(payload)["messages"][0]["content"])
                 captured.update(packet)
                 evidence = packet["findings"][0]["evidence"]
                 answer["findings"][0]["evidence_ids"] = [
@@ -379,7 +379,7 @@ class FollowupIntegrationTests(unittest.TestCase):
                 send.assert_called_once()
                 self.assertEqual(decode.call_count, 2)
                 self.assertEqual(
-                    send.call_args.args[0], "http://127.0.0.1:8317/v1/responses"
+                    send.call_args.args[0], "http://127.0.0.1:8317/v1/messages"
                 )
                 self.assertEqual(send.call_args.args[2], "proxy-key")
                 self.assertIn(finding["summary"], send.call_args.args[1].decode())

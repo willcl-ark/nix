@@ -1,8 +1,8 @@
 prompt = "prompt.md"
 tool_set = "base"
-model = "gpt-6-luna"
+model = "claude-sonnet-5-6"
 reasoning_effort = "low"
-max_output_tokens = 4000
+max_output_tokens = 8000
 max_tool_calls = { routine = 12, standard = 12, sensitive = 12 }
 max_context_calls = 8
 max_history_calls = 8

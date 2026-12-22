@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 from ralph import final_comment
 from ralph import (
+    agy,
     config,
     coverage,
     engine,
@@ -1035,6 +1036,7 @@ class PipelineTests(unittest.TestCase):
         with (
             patch.object(pipeline.routing, "plan_review", side_effect=self.plan),
             patch.object(model, "openai_review", side_effect=review_with_experiments),
+            patch.object(agy, "agy_review", side_effect=review_with_experiments),
             patch.object(
                 model,
                 "run_audit",
@@ -1058,6 +1060,7 @@ class PipelineTests(unittest.TestCase):
                 discussion_lookup=lambda name, args: "Discussion",
                 attempt=self.debug,
             )
+            runtime.agy_executable = "fake-agy"
             if api_base is not None:
                 runtime.openai_api_base = api_base
             self.result = pipeline.review_with_independent_passes(
@@ -2557,7 +2560,14 @@ class PipelineTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            set(calls), {"archaeologist", "alternatives", "concept_verifier", "judge"}
+            set(calls),
+            {
+                "archaeologist",
+                "alternatives",
+                "alternatives_agy",
+                "concept_verifier",
+                "judge",
+            },
         )
         archaeologist = calls["archaeologist"]
         self.assertEqual(archaeologist["model"], research.model)

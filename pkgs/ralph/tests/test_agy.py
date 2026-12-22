@@ -407,6 +407,25 @@ if stage == "alternatives_agy":
             "citations": [],
         }}],
     }}
+elif stage == "archaeologist":
+    output = {{
+        "coverage": {{"status": "complete", "limitations": []}},
+        "assessment": {{
+            "goal": "Simplify app",
+            "problem": "Complex state",
+            "baseline": "x = 1",
+            "delivered_benefit": "Smaller diff",
+            "relevant_history": "None",
+            "recommendation": "Proceed",
+            "assessment": "worth_pursuing",
+            "proposed_review": "continue",
+            "review_reason": "Clear",
+            "decisive_question": "None",
+            "technical_assumptions": [],
+            "citations": [],
+            "alternatives": [],
+        }},
+    }}
 else:
     output = {{
         "coverage": {{"status": "complete", "limitations": []}},

@@ -1,8 +1,9 @@
 prompt = "prompt.md"
+backend = "agy"
 tool_set = "full"
-model = "gpt-6-luna"
-reasoning_effort = "low"
-max_output_tokens = 4000
+model = "gemini-helium-medium"
+reasoning_effort = "medium"
+max_output_tokens = 12000
 max_tool_calls = { routine = 24, standard = 24, sensitive = 24 }
 max_context_calls = 16
 max_history_calls = 8
