@@ -27,6 +27,9 @@ let
     MemoryMax = "24G";
     MemorySwapMax = "0";
     OOMPolicy = "continue";
+    # Keep individual Lean 4 invocations below MemoryMax so runaway proofs
+    # fail with a Lean memory error instead of triggering cgroup OOM kills.
+    Environment = [ "RALPH_LEAN_MEMORY_MB=16384" ];
     TasksMax = 256;
     # Differential link harnesses intentionally abort on C++ assertions;
     # disable core dumps to avoid systemd-coredump disk/CPU churn.

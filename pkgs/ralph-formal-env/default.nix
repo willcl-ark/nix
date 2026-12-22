@@ -75,6 +75,26 @@ let
       exec -a ld.lld "$out/libexec/lean4/bin/.ld.lld-unwrapped" "\$@" "\''${extra[@]}"
       EOF
             chmod +x "$out/libexec/lean4/bin/ld.lld"
+            # Allow systemd units to cap per-process Lean heap memory via
+            # RALPH_LEAN_MEMORY_MB so large proofs abort cleanly instead of
+            # hitting the cgroup OOM killer.
+            mv "$out/libexec/lean4/bin/lean" "$out/libexec/lean4/bin/.lean-unwrapped"
+            cat > "$out/libexec/lean4/bin/lean" <<EOF
+      #!${pkgs.bash}/bin/bash
+      if [ -n "\''${RALPH_LEAN_MEMORY_MB:-}" ]; then
+        has_mem=0
+        for arg in "\$@"; do
+          case "\$arg" in
+            -M|-M*|--memory|--memory=*) has_mem=1; break ;;
+          esac
+        done
+        if [ "\$has_mem" -eq 0 ]; then
+          exec -a lean "$out/libexec/lean4/bin/.lean-unwrapped" --memory="\$RALPH_LEAN_MEMORY_MB" "\$@"
+        fi
+      fi
+      exec -a lean "$out/libexec/lean4/bin/.lean-unwrapped" "\$@"
+      EOF
+            chmod +x "$out/libexec/lean4/bin/lean"
             for tool in lean lake leanc leanmake leanchecker leanir leantar leanexport; do
               if [ -e "$out/libexec/lean4/bin/$tool" ]; then
                 ln -s "../libexec/lean4/bin/$tool" "$out/bin/$tool"
@@ -84,6 +104,7 @@ let
     doInstallCheck = true;
     installCheckPhase = ''
             "$out/bin/lean" --version | grep -q "4.36.0"
+            RALPH_LEAN_MEMORY_MB=4096 "$out/bin/lean" --version | grep -q "4.36.0"
             "$out/bin/lake" --version | grep -q "4.36.0"
             test "$("$out/bin/lean" --print-prefix)" = "$out/libexec/lean4"
             tmp="$(mktemp -d)"
@@ -95,7 +116,7 @@ let
       root = "Main"
       EOF
             printf 'def main : IO Unit := IO.println "LEAN4_WORKS"\n' > "$tmp/Main.lean"
-            (cd "$tmp" && "$out/bin/lake" build hello && "$tmp/.lake/build/bin/hello" | grep -qx "LEAN4_WORKS")
+            (cd "$tmp" && RALPH_LEAN_MEMORY_MB=4096 "$out/bin/lake" build hello && "$tmp/.lake/build/bin/hello" | grep -qx "LEAN4_WORKS")
             rm -rf "$tmp"
     '';
   };
