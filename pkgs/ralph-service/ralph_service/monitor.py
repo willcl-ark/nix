@@ -25,6 +25,7 @@ LOGIN_MESSAGES = {
 WEEK = timedelta(days=7)
 # A rate taken over the first hours of a window mostly reflects one review burst.
 QUOTA_MIN_ELAPSED = timedelta(days=1)
+QUOTA_THRESHOLD_PERCENT = 85
 
 
 def _readonly(path):
@@ -382,7 +383,7 @@ class NotificationStore:
                 )
 
     def observe_quotas(self, report_dir, *, now=None):
-        """Warn once per weekly window whose average rate exhausts it before reset."""
+        """Warn once per window on high usage or when weekly pace exhausts before reset."""
         now = time.time() if now is None else now
         summary = _fresh_stats(report_dir, now)
         if summary is None:
@@ -392,23 +393,35 @@ class NotificationStore:
                 for window in account.get("windows", []):
                     exhausted = _quota_exhaustion(account, window)
                     # A stale observation can project a time that has already passed.
-                    if exhausted is None or exhausted.timestamp() <= now:
-                        continue
-                    reset = datetime.fromisoformat(window["resets_at"])
-                    hours = (reset - exhausted) / timedelta(hours=1)
-                    db.execute(
-                        "INSERT OR IGNORE INTO outbox (key, text) VALUES (?, ?)",
-                        (
-                            f"quota:{account['provider']}:{window['name']}:"
-                            f"{window['resets_at']}",
-                            f"Ralph: {account['provider'].title()} {window['name']} "
-                            "quota will run out before it resets\n"
-                            f"{window['used_percent']:.0f}% used. At this window's "
-                            f"average rate it runs out around "
-                            f"{exhausted:%a %H:%M} UTC, {hours:.0f} hours before "
-                            f"the reset at {reset:%a %H:%M} UTC.",
-                        ),
-                    )
+                    if exhausted is not None and exhausted.timestamp() > now:
+                        reset = datetime.fromisoformat(window["resets_at"])
+                        hours = (reset - exhausted) / timedelta(hours=1)
+                        db.execute(
+                            "INSERT OR IGNORE INTO outbox (key, text) VALUES (?, ?)",
+                            (
+                                f"quota:{account['provider']}:{window['name']}:"
+                                f"{window['resets_at']}",
+                                f"Ralph: {account['provider'].title()} {window['name']} "
+                                "quota will run out before it resets\n"
+                                f"{window['used_percent']:.0f}% used. At this window's "
+                                f"average rate it runs out around "
+                                f"{exhausted:%a %H:%M} UTC, {hours:.0f} hours before "
+                                f"the reset at {reset:%a %H:%M} UTC.",
+                            ),
+                        )
+                    threshold = _quota_threshold_reached(window, now)
+                    if threshold is not None:
+                        used, reset = threshold
+                        db.execute(
+                            "INSERT OR IGNORE INTO outbox (key, text) VALUES (?, ?)",
+                            (
+                                f"quota-threshold:{account['provider']}:{window['name']}:"
+                                f"{QUOTA_THRESHOLD_PERCENT}:{window['resets_at']}",
+                                f"Ralph: {account['provider'].title()} {window['name']} "
+                                f"quota reached {used:.0f}%\n"
+                                f"Resets at {reset:%a %H:%M} UTC.",
+                            ),
+                        )
 
     def deliver(self, token, chat_id, *, now=None, commands_only=False):
         """Prioritize command replies while honoring backoff across all messages."""
@@ -470,6 +483,18 @@ def _quota_exhaustion(account, window):
         return None
     exhausted = observed + elapsed * (100 - used) / used
     return exhausted if exhausted < reset else None
+
+
+def _quota_threshold_reached(window, now):
+    """Return (used_percent, reset) when a window meets the alert threshold before reset."""
+    try:
+        reset = datetime.fromisoformat(window["resets_at"])
+        used = float(window["used_percent"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if used < QUOTA_THRESHOLD_PERCENT or reset.timestamp() <= now:
+        return None
+    return used, reset
 
 
 def _fresh_health(report_dir, now):

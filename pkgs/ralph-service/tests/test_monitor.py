@@ -296,7 +296,7 @@ class MonitorTests(unittest.TestCase):
 
         self.assertEqual(observe(40, 3), [])
         self.assertEqual(observe(50, 6.6), [])
-        self.assertEqual(observe(100, 1, window_seconds=18000), [])
+        self.assertEqual(observe(80, 1, window_seconds=18000), [])
         alert = (
             "Ralph: Claude Weekly quota will run out before it resets\n"
             "80% used. At this window's average rate it runs out around "
@@ -304,8 +304,66 @@ class MonitorTests(unittest.TestCase):
         )
         self.assertEqual(observe(80, 3, days_later=1.5), [])
         self.assertEqual(observe(80, 3), [alert])
-        self.assertEqual(observe(90, 3), [alert])
-        self.assertEqual(len(observe(90, 4)), 2)
+        self.assertEqual(observe(84, 3), [alert])
+        self.assertEqual(len(observe(84, 4)), 2)
+
+    def test_quota_threshold_alerts_once_per_window_for_short_and_weekly_windows(self):
+        stats = self.root / "stats/stats.json"
+        stats.parent.mkdir()
+        observed = datetime(2026, 11, 26, 2, tzinfo=UTC)
+
+        def observe(
+            provider, name, used, hours_to_reset, *, window_seconds, hours_later=0
+        ):
+            now = (observed + timedelta(hours=hours_later)).timestamp()
+            reset = observed + timedelta(hours=hours_to_reset)
+            stats.write_text(
+                json.dumps(
+                    {
+                        "generated_at": datetime.fromtimestamp(now, UTC).isoformat(),
+                        "subscriptions": {
+                            "accounts": [
+                                {
+                                    "provider": provider,
+                                    "observed_at": observed.isoformat(),
+                                    "windows": [
+                                        {
+                                            "name": name,
+                                            "used_percent": used,
+                                            "resets_at": reset.isoformat(),
+                                            "window_seconds": window_seconds,
+                                        }
+                                    ],
+                                }
+                            ]
+                        },
+                    }
+                )
+            )
+            self.store.observe_quotas(self.root, now=now)
+            return list(self.messages().values())
+
+        self.assertEqual(observe("gemini", "5-hour", 84, 3, window_seconds=18000), [])
+        self.assertEqual(
+            observe("gemini", "5-hour", 90, 3, window_seconds=18000, hours_later=4),
+            [],
+        )
+        short_alert = "Ralph: Gemini 5-hour quota reached 85%\nResets at Thu 05:00 UTC."
+        self.assertEqual(
+            observe("gemini", "5-hour", 85, 3, window_seconds=18000),
+            [short_alert],
+        )
+        self.assertEqual(
+            observe("gemini", "5-hour", 95, 3, window_seconds=18000),
+            [short_alert],
+        )
+        weekly_alert = (
+            "Ralph: Claude Weekly quota reached 88%\nResets at Wed 14:00 UTC."
+        )
+        self.assertEqual(
+            observe("claude", "Weekly", 88, 156, window_seconds=604800),
+            [short_alert, weekly_alert],
+        )
 
     def test_digest_counts_recorded_usage_between_utc_21_hour_boundaries(self):
         path = self.root / "followup/usage.sqlite3"
