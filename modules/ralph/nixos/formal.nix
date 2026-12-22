@@ -24,8 +24,9 @@ let
     CPUWeight = 20;
     Nice = 19;
     IOSchedulingClass = "idle";
-    MemoryMax = "16G";
+    MemoryMax = "24G";
     MemorySwapMax = "0";
+    OOMPolicy = "continue";
     TasksMax = 256;
     # Differential link harnesses intentionally abort on C++ assertions;
     # disable core dumps to avoid systemd-coredump disk/CPU churn.
