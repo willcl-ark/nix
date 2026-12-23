@@ -102,8 +102,9 @@ secret-material zeroization, constant-time/declassification boundaries,
 multi-precision arithmetic, and protocol/RNG hygiene. Production crypto paths
 add it automatically (including on oversized or fallback plans), and the router
 selects it semantically when secret handling or encryption changes elsewhere.
-If the primary provider refuses the stage, it retries once on `refusal_model`,
-and a double refusal stays nonfatal with an explicit coverage caveat.
+If a provider refuses a stage, Ralph asks `agy` to rephrase the stage prompt in
+defensive PR-review terms and retries once on the same model; a second refusal
+stays nonfatal with an explicit coverage caveat.
 
 The [symbol-usage audit](symbol_usage/prompt.md) checks new unused code and
 references orphaned by removals or renames, including in unchanged files.
@@ -182,8 +183,8 @@ findings, resurrect ineligible candidates, or change kind, severity, security,
 or location. It may also approve and summarize an eligible concept objection.
 No model edits its approved wording afterward.
 
-If the provider refuses the judge, it runs once more on the `refusal_model` in its
-config. Failed verification withholds unsupported findings. A failed or invalid judge
+If the provider refuses the judge, Ralph asks `agy` to rephrase the prompt and
+retries once on the same model. Failed verification withholds unsupported findings. A failed or invalid judge
 response withholds pending findings; there is no wording fallback. The
 [comment templates](../final_comment/README.md) render approved output and
 coverage limitations. The shared [finding format](shared/finding-format.md)

@@ -5,6 +5,7 @@ import threading
 from dataclasses import dataclass, replace
 
 from .. import (
+    agy,
     experiments,
     feedback,
     model,
@@ -117,16 +118,14 @@ def _run_stage(
             "concept_verifier": "verifier",
         }.get(name, name)
     ]
-    if refused_attempt is not None:
-        settings = replace(
-            settings,
-            model=settings.refusal_model,
-            max_output_tokens=settings.refusal_max_output_tokens,
-        )
     stage_model = settings.model
     record = {"model": stage_model, "status": "running", "turns": [], "tools": []}
     if refused_attempt is not None:
         record["refused_attempt"] = refused_attempt
+        record["refusal_retries"] = 1
+        record["prompt_rephrased"] = True
+        record["rephrase_model"] = agy.REPHRASE_MODEL
+        record["prompt"] = prompt
     if lock is not None:
         with lock:
             stages[name] = record
@@ -214,6 +213,15 @@ def _run_stage(
             outputs[name] = answer
             record["raw_output"] = answer
             record["status"] = "completed"
+        if refused_attempt is not None:
+            progress.emit(
+                "refusal_retry_result",
+                context=getattr(runtime, "log_context", None),
+                stage=name,
+                model=stage_model,
+                outcome="completed",
+                refusal_retries=1,
+            )
         return answer
     except StaleReview:
         record["status"] = "stale"
@@ -221,25 +229,71 @@ def _run_stage(
     except Exception as exc:
         record["status"] = "failed"
         record["error_type"] = type(exc).__name__
+        kind = refusals.failure_kind(record)
+        if kind:
+            record["prompt"] = prompt
+        if refused_attempt is not None:
+            progress.emit(
+                "refusal_retry_result",
+                context=getattr(runtime, "log_context", None),
+                stage=name,
+                model=stage_model,
+                outcome="failed",
+                refusal_retries=1,
+                failure_kind=kind,
+            )
+        agy_executable = getattr(runtime, "agy_executable", None)
         if (
             refused_attempt is None
-            and settings.refusal_model is not None
-            and refusals.failure_kind(record)
+            and settings.backend != "agy"
+            and kind
+            and agy_executable
         ):
-            return _run_stage(
-                runtime,
-                prompt_config,
-                plan,
-                name,
-                input_text,
-                prompt,
-                schema,
-                tools=tools,
-                experiment_session=experiment_session,
-                check_answer=check_answer,
-                refused_attempt=record,
-                lock=lock,
+            progress.emit(
+                "refusal_rephrase",
+                context=getattr(runtime, "log_context", None),
+                stage=name,
+                model=agy.REPHRASE_MODEL,
+                failure_kind=kind,
+                refusal_retries=1,
             )
+            rephrased_prompt = None
+            try:
+                rephrased_prompt = agy.rephrase_refused_prompt(
+                    agy_executable,
+                    prompt,
+                    stage_name=name,
+                    failure_kind=kind,
+                    error_message=record.get("error_message"),
+                    usage=getattr(runtime, "usage", None),
+                    is_current=getattr(runtime, "is_current", None),
+                    is_cancelled=getattr(runtime, "is_cancelled", None),
+                )
+            except StaleReview:
+                record["status"] = "stale"
+                raise
+            except Exception as rephrase_exc:
+                record["rephrase_error"] = str(rephrase_exc)
+            if rephrased_prompt:
+                if lock is not None:
+                    with lock:
+                        debug["refusal_retries"] = debug.get("refusal_retries", 0) + 1
+                else:
+                    debug["refusal_retries"] = debug.get("refusal_retries", 0) + 1
+                return _run_stage(
+                    runtime,
+                    prompt_config,
+                    plan,
+                    name,
+                    input_text,
+                    rephrased_prompt,
+                    schema,
+                    tools=tools,
+                    experiment_session=experiment_session,
+                    check_answer=check_answer,
+                    refused_attempt=record,
+                    lock=lock,
+                )
         if record.get("raw_output"):
             if lock is not None:
                 with lock:

@@ -12,8 +12,6 @@ final_timeout = 1800
 
 [profiles.high]
 model = "gpt-6.2-astra"
-refusal_model = "gpt-6.2-sol"
-refusal_max_output_tokens = 25000
 
 [runners.adversarial_claude]
 tool_set = "full"

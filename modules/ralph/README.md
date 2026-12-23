@@ -284,8 +284,9 @@ stages refused, including optional stages on otherwise completed reviews. Generi
 refusals have distinct wording in diagnostics and notices; they do not enter
 the cyber-refusal count. Reports, monitoring and Telegram notices identify
 refused stages and the work
-left incomplete. Explicit refusals are not automatically retried, except that the
-judge runs once more on its configured `refusal_model`; approved finding counts and verification gates are unchanged.
+left incomplete. Explicit refusals are not blindly retried; when `agy` is
+configured, Ralph asks `agy` to rephrase the refused stage prompt and retries
+once on the same model; approved finding counts and verification gates are unchanged.
 
 To refresh statistics immediately:
 

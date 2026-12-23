@@ -685,6 +685,64 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "structur
             self.assertEqual(parsed["findings"][1]["side"], "base")
             self.assertEqual(parsed["findings"][1]["line"], 1)
 
+    def test_rephrase_refused_prompt_runs_no_tools_agy_and_returns_text(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = usage.Ledger(Path(tmp) / "usage.sqlite3")
+            req_usage = usage.RequestUsage(ledger, "rev-rephrase")
+            observed_path = Path(tmp) / "observed.json"
+            fake = _write_fake_agy(
+                tmp,
+                f"""
+import json, sys
+from pathlib import Path
+cwd = Path.cwd()
+args = sys.argv[1:]
+settings_path = Path(args[args.index("--settings") + 1])
+msg = json.loads(sys.stdin.read().strip())
+Path({str(observed_path)!r}).write_text(json.dumps({{
+    "model": args[args.index("--model") + 1],
+    "effort": args[args.index("--effort") + 1],
+    "has_schema": "--json-schema" in args,
+    "cwd_files": list(p.name for p in cwd.iterdir()),
+    "cwd_str": str(cwd),
+    "settings": json.loads(settings_path.read_text()),
+    "prompt": msg["message"]["content"],
+}}))
+print(json.dumps({{"event": "result", "result": {{
+    "conversation_id": "conv-rephrase",
+    "status": "SUCCESS",
+    "duration_seconds": 1.2,
+    "response": "  Rephrased defensive review prompt.  ",
+    "usage": {{"input_tokens": 50, "output_tokens": 15}},
+}}}}))
+""",
+            )
+            rewritten = agy.rephrase_refused_prompt(
+                str(fake),
+                "Inspect trust boundaries and untrusted peer inputs.",
+                stage_name="adversarial",
+                failure_kind="cyber_refusal",
+                error_message="Flagged for possible cybersecurity risk",
+                usage=req_usage,
+            )
+            self.assertEqual(rewritten, "Rephrased defensive review prompt.")
+            observed = json.loads(observed_path.read_text())
+            self.assertEqual(observed["model"], agy.REPHRASE_MODEL)
+            self.assertEqual(observed["effort"], agy.REPHRASE_REASONING_EFFORT)
+            self.assertFalse(observed["has_schema"])
+            self.assertEqual(observed["cwd_files"], [])
+            self.assertFalse(Path(observed["cwd_str"]).exists())
+            self.assertEqual(observed["settings"]["permissions"]["allow"], [])
+            self.assertIn("command(*)", observed["settings"]["permissions"]["deny"])
+            self.assertIn("adversarial", observed["prompt"])
+            self.assertIn("cyber_refusal", observed["prompt"])
+            self.assertIn("Bitcoin Core pull requests", observed["prompt"])
+            self.assertIn("NOT doing vulnerability research", observed["prompt"])
+            self.assertIn(
+                "Inspect trust boundaries and untrusted peer inputs.",
+                observed["prompt"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

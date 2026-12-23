@@ -757,46 +757,127 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(self.debug["stages"]["write_verifier"]["status"], "stale")
         self.assertNotIn("judge", self.debug["stages"])
 
-    def test_refused_judge_is_retried_once_on_its_refusal_model(self):
+    def test_refused_stage_is_rephrased_via_agy_and_retried_once_on_same_model(self):
         self.tier, self.audits = "routine", []
         settings = self.prompts.profile.stages["judge"]
-        fallback = (settings.refusal_model, settings.refusal_max_output_tokens)
-        for failure, recovers, expected in (
-            (refuse_review, True, [settings.model, fallback[0]]),
-            (refuse_review, False, [settings.model, fallback[0]]),
-            (TimeoutError("Judge unavailable"), False, [settings.model]),
+        for failure, recovers, expected_calls in (
+            (refuse_review, True, 2),
+            (refuse_review, False, 2),
+            (TimeoutError("Judge unavailable"), False, 1),
         ):
             with self.subTest(failure=failure, recovers=recovers):
                 self.debug = {}
                 calls = []
+                rephrase_calls = []
+
+                def rephrase(executable, prompt, **kwargs):
+                    rephrase_calls.append((executable, prompt, kwargs))
+                    return "Rephrased PR review prompt:\n" + prompt
 
                 def judge(
                     *args, calls=calls, failure=failure, recovers=recovers, **kwargs
                 ):
-                    calls.append((kwargs["model"], kwargs["max_output_tokens"]))
+                    calls.append(
+                        (
+                            kwargs["model"],
+                            kwargs["max_output_tokens"],
+                            kwargs["prompt"],
+                        )
+                    )
                     if len(calls) == 2 and recovers:
                         return self.judge(*args, **kwargs)
                     if isinstance(failure, Exception):
                         raise failure
                     return failure(*args, **kwargs)
 
-                self.run_review(self.major_review, judge=judge)
+                self.run_review(self.major_review, judge=judge, rephrase=rephrase)
                 stage = self.debug["stages"]["judge"]
-                self.assertEqual([name for name, _ in calls], expected)
-                self.assertEqual(stage["model"], expected[-1])
-                if len(calls) == 2:
-                    self.assertEqual(calls[1], fallback)
+                self.assertEqual(len(calls), expected_calls)
+                self.assertEqual(stage["model"], settings.model)
+                if expected_calls == 2:
+                    self.assertEqual(len(rephrase_calls), 1)
+                    self.assertEqual(rephrase_calls[0][0], "fake-agy")
+                    self.assertEqual(rephrase_calls[0][2]["stage_name"], "judge")
+                    self.assertEqual(
+                        rephrase_calls[0][2]["failure_kind"], "cyber_refusal"
+                    )
+                    self.assertEqual(
+                        calls[1][:2],
+                        (settings.model, settings.max_output_tokens),
+                    )
+                    self.assertTrue(
+                        calls[1][2].startswith("Rephrased PR review prompt:\n")
+                    )
+                    self.assertTrue(stage["prompt_rephrased"])
+                    self.assertEqual(stage["refusal_retries"], 1)
+                    self.assertEqual(self.debug["refusal_retries"], 1)
+                    self.assertEqual(stage["rephrase_model"], agy.REPHRASE_MODEL)
+                    self.assertEqual(stage["prompt"], calls[1][2])
                     self.assertEqual(stage["refused_attempt"]["model"], settings.model)
+                    self.assertEqual(stage["refused_attempt"]["prompt"], calls[0][2])
                     self.assertEqual(
                         stage["refused_attempt"]["failure_kind"], "cyber_refusal"
                     )
+                else:
+                    self.assertEqual(rephrase_calls, [])
                 if recovers:
                     self.assertEqual(
-                        self.result.findings[0]["judged_by_model"], fallback[0]
+                        self.result.findings[0]["judged_by_model"], settings.model
                     )
                     self.assertEqual(self.debug["coverage"]["status"], "complete")
                 else:
                     self.assertEqual(self.result.findings, [])
+
+    def test_refused_discovery_stage_recovers_via_agy_rephrase_and_handles_rephrase_error(
+        self,
+    ):
+        self.tier, self.audits = "routine", []
+        settings = self.prompts.profile.stages["independent"]
+
+        # 1. Recovery on a discovery stage that previously had no refusal_model.
+        self.debug = {}
+        prompts_seen = []
+
+        def review(*args, **kwargs):
+            if kwargs["stage_name"] == "independent":
+                prompts_seen.append(kwargs["prompt"])
+                if len(prompts_seen) == 1:
+                    return refuse_review(*args, **kwargs)
+                return discovery()
+            return discovery()
+
+        self.run_review(
+            review,
+            rephrase=lambda _exe, prompt, **_kw: "Defensive PR review: " + prompt,
+        )
+        self.assertEqual(len(prompts_seen), 2)
+        self.assertTrue(prompts_seen[1].startswith("Defensive PR review: "))
+        stage = self.debug["stages"]["independent"]
+        self.assertEqual(stage["status"], "completed")
+        self.assertEqual(stage["model"], settings.model)
+        self.assertTrue(stage["prompt_rephrased"])
+        self.assertEqual(stage["refusal_retries"], 1)
+        self.assertEqual(self.debug["refusal_retries"], 1)
+        self.assertEqual(stage["prompt"], prompts_seen[1])
+        self.assertEqual(stage["refused_attempt"]["prompt"], prompts_seen[0])
+        self.assertEqual(stage["refused_attempt"]["failure_kind"], "cyber_refusal")
+        self.assertEqual(self.debug["coverage"]["status"], "complete")
+
+        # 2. Rephrase failure preserves the original refusal error on the stage.
+        self.debug = {}
+        prompts_seen.clear()
+        self.run_review(
+            review,
+            rephrase=Mock(side_effect=agy.AgyError("agy unavailable")),
+        )
+        self.assertEqual(len(prompts_seen), 1)
+        stage = self.debug["stages"]["independent"]
+        self.assertEqual(stage["status"], "failed")
+        self.assertEqual(stage["failure_kind"], "cyber_refusal")
+        self.assertEqual(stage["prompt"], prompts_seen[0])
+        self.assertNotIn("refusal_retries", self.debug)
+        self.assertIn("agy unavailable", stage["rephrase_error"])
+        self.assertEqual(self.debug["coverage"]["status"], "partial")
 
     def test_judge_failure_withholds_all_supported_findings(self):
         self.tier, self.audits = "routine", []
@@ -981,6 +1062,7 @@ class PipelineTests(unittest.TestCase):
         writer=None,
         judge=None,
         historian=None,
+        rephrase=None,
     ):
         def review_with_experiments(*args, **kwargs):
             if kwargs["stage_name"] == "historical_context":
@@ -1037,6 +1119,13 @@ class PipelineTests(unittest.TestCase):
             patch.object(pipeline.routing, "plan_review", side_effect=self.plan),
             patch.object(model, "openai_review", side_effect=review_with_experiments),
             patch.object(agy, "agy_review", side_effect=review_with_experiments),
+            patch.object(
+                agy,
+                "rephrase_refused_prompt",
+                side_effect=rephrase
+                if rephrase is not None
+                else (lambda *args, **kwargs: None),
+            ),
             patch.object(
                 model,
                 "run_audit",
