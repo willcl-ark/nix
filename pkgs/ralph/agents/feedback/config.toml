@@ -2,7 +2,7 @@ prompt = "prompt.md"
 tool_set = "none"
 model = "claude-sonnet-5-6"
 reasoning_effort = "low"
-max_output_tokens = 4000
+max_output_tokens = 16000
 max_tool_calls = { routine = 0, standard = 0, sensitive = 0 }
 max_context_calls = 8
 max_history_calls = 8

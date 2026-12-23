@@ -3,6 +3,25 @@
 import json
 
 
+def _sanitize_schema(node):
+    """Drop JSON Schema keywords rejected by Anthropic structured outputs."""
+    if isinstance(node, list):
+        return [_sanitize_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    cleaned = {}
+    empty_array = node.get("type") == "array" and node.get("maxItems") == 0
+    for key, value in node.items():
+        if key == "maxItems":
+            continue
+        cleaned[key] = _sanitize_schema(value)
+    if empty_array:
+        desc = cleaned.get("description", "")
+        note = "Must be empty."
+        cleaned["description"] = f"{desc} {note}".strip() if desc else note
+    return cleaned
+
+
 def request(data):
     messages = []
     for item in data.get("input", []):
@@ -42,7 +61,10 @@ def request(data):
         output_config["effort"] = effort
     format_ = data.get("text", {}).get("format")
     if format_ and format_.get("type") == "json_schema":
-        output_config["format"] = {"type": "json_schema", "schema": format_["schema"]}
+        output_config["format"] = {
+            "type": "json_schema",
+            "schema": _sanitize_schema(format_["schema"]),
+        }
     if output_config:
         payload["output_config"] = output_config
     if data.get("tools"):

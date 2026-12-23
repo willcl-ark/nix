@@ -36,6 +36,58 @@ class ClaudeTests(unittest.TestCase):
         )
         self.assertEqual(payload["messages"], data["input"])
 
+    def test_native_request_strips_unsupported_max_items_from_schema(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                "mappings": {
+                    "type": "array",
+                    "maxItems": 0,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "comment_ids": {
+                                "type": "array",
+                                "maxItems": 0,
+                                "items": {"type": "string"},
+                            }
+                        },
+                    },
+                }
+            },
+            "additionalProperties": False,
+        }
+        data = {
+            "model": "claude-sonnet-5-6",
+            "instructions": "Map feedback",
+            "input": [{"role": "user", "content": "{}"}],
+            "max_output_tokens": 16000,
+            "text": {
+                "format": {
+                    "type": "json_schema",
+                    "name": "feedback",
+                    "strict": True,
+                    "schema": schema,
+                }
+            },
+        }
+        with patch.object(transport, "request", return_value={}) as send:
+            model.request_response("key", data, "feedback", api_base="http://proxy/v1")
+        sent_schema = json.loads(send.call_args.args[1])["output_config"]["format"][
+            "schema"
+        ]
+        self.assertNotIn("maxItems", sent_schema["properties"]["mappings"])
+        self.assertEqual(
+            sent_schema["properties"]["mappings"]["description"], "Must be empty."
+        )
+        comment_ids = sent_schema["properties"]["mappings"]["items"]["properties"][
+            "comment_ids"
+        ]
+        self.assertNotIn("maxItems", comment_ids)
+        self.assertEqual(comment_ids["description"], "Must be empty.")
+        # Original caller schema is not mutated.
+        self.assertEqual(schema["properties"]["mappings"]["maxItems"], 0)
+
     def test_native_stream_preserves_thinking_tools_and_usage(self):
         def respond(handler):
             self.assertEqual(handler.headers["x-api-key"], "key")

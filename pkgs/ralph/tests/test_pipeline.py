@@ -1360,7 +1360,10 @@ class PipelineTests(unittest.TestCase):
             calls.append(name)
             mapper_inputs.append(json.loads(input_text))
             self.assertEqual(name, "feedback")
-            self.assertLessEqual(kwargs["max_output_tokens"], 4000)
+            self.assertEqual(
+                kwargs["max_output_tokens"],
+                self.prompts.profile.stages["feedback"].max_output_tokens,
+            )
             return json.dumps(
                 {
                     "mappings": [
