@@ -18,8 +18,8 @@ from pathlib import Path
 from . import refusals, repository
 from .errors import AgyError, StaleReview
 
-REPHRASE_MODEL = "gemini-helium-medium"
-REPHRASE_REASONING_EFFORT = "low"
+REPHRASE_MODEL = "gemini-4-neon-medium"
+REPHRASE_REASONING_EFFORT = "medium"
 REPHRASE_TIMEOUT = 120
 
 _NON_TOOL_STEPS = frozenset({"user_input", "agent_response", "finish", "thinking"})

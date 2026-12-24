@@ -729,6 +729,8 @@ print(json.dumps({{"event": "result", "result": {{
             observed = json.loads(observed_path.read_text())
             self.assertEqual(observed["model"], agy.REPHRASE_MODEL)
             self.assertEqual(observed["effort"], agy.REPHRASE_REASONING_EFFORT)
+            self.assertEqual(observed["model"], "gemini-4-neon-medium")
+            self.assertEqual(observed["effort"], "medium")
             self.assertFalse(observed["has_schema"])
             self.assertEqual(observed["cwd_files"], [])
             self.assertFalse(Path(observed["cwd_str"]).exists())
