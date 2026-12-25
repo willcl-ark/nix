@@ -1098,6 +1098,7 @@ class ModelUsageTests(unittest.TestCase):
                 prompt="Review.",
                 model="claude-opus-5-6",
                 max_output_tokens=100,
+                first_tool_required=False,
                 usage=usage,
             )
         self.assertEqual(answer, '{"findings":[]}')
