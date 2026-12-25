@@ -1059,6 +1059,68 @@ class ModelUsageTests(unittest.TestCase):
         self.assertIn("stage deadline expired", direct["error_message"])
         self.assertNotIn("tok123", direct["error_message"])
 
+    def test_schema_enforcement_failed_retries_discarding_partial_response(self):
+        failed = claude.response(
+            {
+                "id": "msg_partial",
+                "model": "claude-opus-5-6",
+                "stop_reason": "schema_enforcement_failed",
+                "content": [{"type": "text", "text": '{"findings":[{"title":"x"'}],
+                "usage": {"input_tokens": 50, "output_tokens": 12},
+            }
+        )
+        succeeded = claude.response(
+            {
+                "id": "msg_ok",
+                "model": "claude-opus-5-6",
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": '{"findings":[]}'}],
+                "usage": {"input_tokens": 50, "output_tokens": 8},
+            }
+        )
+        usage = FakeUsage()
+        debug = {}
+        payloads = []
+
+        def fake_request(url, payload, api_key, timeout, is_cancelled=None):
+            payloads.append(payload)
+            return failed if len(payloads) == 1 else succeeded
+
+        with (
+            patch.object(model.transport, "request", side_effect=fake_request),
+            patch.object(model.time, "sleep") as sleep,
+        ):
+            answer = model.openai_review(
+                "secret",
+                "patch",
+                self.snapshot,
+                debug,
+                prompt="Review.",
+                model="claude-opus-5-6",
+                max_output_tokens=100,
+                usage=usage,
+            )
+        self.assertEqual(answer, '{"findings":[]}')
+        self.assertEqual(len(payloads), 2)
+        self.assertEqual(payloads[0], payloads[1])
+        sleep.assert_called_once_with(1)
+        self.assertEqual(
+            usage.events,
+            [
+                ("start", "independent", "claude-opus-5-6"),
+                ("complete", "token", "msg_partial"),
+                ("start", "independent", "claude-opus-5-6"),
+                ("complete", "token", "msg_ok"),
+            ],
+        )
+        self.assertEqual(debug["status"], "completed")
+        self.assertEqual(len(debug["turns"]), 2)
+        self.assertTrue(debug["turns"][0]["retry"])
+        self.assertEqual(
+            debug["turns"][0]["incomplete_reason"], "schema_enforcement_failed"
+        )
+        self.assertEqual(debug["turns"][1]["response_id"], "msg_ok")
+
 
 if __name__ == "__main__":
     unittest.main()

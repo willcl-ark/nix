@@ -113,6 +113,20 @@ _TRANSPORT_ERRORS = (
 )
 
 
+def _wait_retry(delay, is_cancelled):
+    if is_cancelled is None:
+        time.sleep(delay)
+        return
+    retry_at = time.monotonic() + delay
+    while True:
+        if is_cancelled():
+            raise StaleReview("review cancelled during retry wait")
+        remaining = retry_at - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(0.1, remaining))
+
+
 def request_response(
     api_key,
     data,
@@ -216,24 +230,41 @@ def request_response(
             )
             if on_retry_failure is not None:
                 on_retry_failure(failure)
-            if is_cancelled is None:
-                time.sleep(delay)
-            else:
-                retry_at = time.monotonic() + delay
-                while True:
-                    if is_cancelled():
-                        raise StaleReview("review cancelled during retry wait")
-                    remaining = retry_at - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    time.sleep(min(0.1, remaining))
+            _wait_retry(delay, is_cancelled)
         else:
+            elapsed = round(time.monotonic() - attempt_started, 2)
+            if usage is not None:
+                usage.complete(token, result)
+            if on_response is not None:
+                on_response(stage_name, payload, result)
+            incomplete_reason = (result.get("incomplete_details") or {}).get("reason")
+            if (
+                result.get("status") == "incomplete"
+                and incomplete_reason == "schema_enforcement_failed"
+                and attempt + 1 < MAX_REQUEST_ATTEMPTS
+            ):
+                delay = attempt + 1
+                if deadline is not None and delay >= deadline - time.monotonic():
+                    break
+                failure = response_record(result, payload, elapsed)
+                failure.update(
+                    incomplete_reason=incomplete_reason,
+                    retry=True,
+                    retry_delay_seconds=delay,
+                )
+                progress.emit(
+                    "request_retry",
+                    stage=stage_name,
+                    request_attempt=attempt + 1,
+                    delay_seconds=delay,
+                    error_type=incomplete_reason,
+                    http_status=None,
+                )
+                if on_retry_failure is not None:
+                    on_retry_failure(failure)
+                _wait_retry(delay, is_cancelled)
+                continue
             break
-    elapsed = round(time.monotonic() - attempt_started, 2)
-    if usage is not None:
-        usage.complete(token, result)
-    if on_response is not None:
-        on_response(stage_name, payload, result)
     kind = refusals.failure_kind(result)
     if kind:
         result = {
