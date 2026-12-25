@@ -203,6 +203,8 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "structur
                 'import sys; sys.stderr.write("OAuth token expired\\n"); sys.exit(1)',
             )
             record = {"model": "gemini-4-neon-high", "turns": [], "tools": []}
+            ledger = usage.Ledger(Path(tmp) / "usage.sqlite3")
+            req_usage = usage.RequestUsage(ledger, "rev-cli-fail")
             with self.assertRaises(agy.AgyError) as ctx:
                 agy.agy_review(
                     str(fake),
@@ -211,10 +213,12 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "structur
                     record,
                     prompt="Review",
                     model="gemini-4-neon-high",
+                    usage=req_usage,
                     timeout=30,
                 )
             self.assertEqual(ctx.exception.exit_code, 1)
             self.assertIn("OAuth token expired", ctx.exception.detail)
+            self.assertEqual(req_usage.summary()["status_counts"], {"failed": 1})
             record["status"] = "failed"
             record["error_type"] = "AgyError"
             summary = coverage.summarize({"stages": {"adversarial_agy": record}})

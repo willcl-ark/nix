@@ -523,7 +523,10 @@ def run_cli(
             debug["error_detail"] = detail
             debug["exit_code"] = exit_code
         if usage is not None and usage_token is not None:
-            usage.fail(usage_token, usage_unknown=True)
+            started_remote = bool(
+                conversation_id or result_event is not None or tools or stream_error
+            )
+            usage.fail(usage_token, usage_unknown=started_remote)
         raise AgyError(
             f"agy exited with status {exit_code}: {detail}",
             exit_code=exit_code,
