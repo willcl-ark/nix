@@ -209,6 +209,8 @@ class JobStore:
             if "engine_identity" not in columns:
                 raise RuntimeError("unsupported legacy job database schema")
             for column, definition in (
+                ("base_sha", "TEXT"),
+                ("merge_sha", "TEXT"),
                 ("created_at", "INTEGER"),
                 ("completed_at", "INTEGER"),
                 ("review_status", "TEXT"),
@@ -329,9 +331,13 @@ class JobStore:
             "SELECT * FROM jobs WHERE repo_id = ? AND number = ? ORDER BY generation DESC LIMIT 1",
             (self.repo_id, number),
         ).fetchone()
-        # Ordinary hints only schedule work when the authoritative head changes.
-        # Engine upgrades and base changes require an explicit forced rerun.
-        if latest and latest["head"] == head and not force:
+        # Retargeting changes the review, ordinary movement of the branch does not.
+        if (
+            latest
+            and latest["head"] == head
+            and latest["base_ref"] == base_ref
+            and not force
+        ):
             return False
         # An ordinary update must retain an explicitly requested high review.
         active = pending or latest
@@ -707,6 +713,20 @@ class JobStore:
                     (job["id"], job["token"]),
                 ).fetchone()
             )
+
+    def pin_merge(self, job, base_sha, merge_sha):
+        """Preserve the first resolved target and merge across worker retries."""
+        self._check_job(job)
+        with self._connection(write=True) as db:
+            cursor = db.execute(
+                """
+                UPDATE jobs SET base_sha = ?, merge_sha = ?
+                WHERE id = ? AND token = ? AND status = 'running'
+                    AND merge_sha IS NULL
+                """,
+                (base_sha, merge_sha, job["id"], job["token"]),
+            )
+            return cursor.rowcount == 1
 
     def save_result(self, job, result):
         """Commit the review payload before attempting to publish it."""

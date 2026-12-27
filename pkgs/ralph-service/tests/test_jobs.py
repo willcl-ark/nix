@@ -51,9 +51,6 @@ class JobStoreTests(unittest.TestCase):
                 42, "master", "a" * 40, "synchronize", engine_identity=alternate
             )
         )
-        self.assertFalse(
-            reopened.enqueue(42, "other", "a" * 40, "edited", engine_identity=alternate)
-        )
         self.assertIsNone(reopened.claim())
         self.assertTrue(
             reopened.enqueue(
@@ -71,16 +68,42 @@ class JobStoreTests(unittest.TestCase):
             (2, alternate),
         )
 
+    def test_retarget_supersedes_same_head(self):
+        self.enqueue()
+        job = self.store.claim()
+        self.assertTrue(
+            self.store.enqueue(
+                42, "release", job["head"], "edited", engine_identity=ENGINE
+            )
+        )
+        self.assertFalse(self.store.is_current(job))
+
+    def test_retry_reuses_merge_but_forced_review_starts_fresh(self):
+        self.store.retry_base_seconds = 0
+        self.enqueue()
+        job = self.store.claim()
+        self.assertTrue(self.store.pin_merge(job, "b" * 40, "d" * 40))
+        self.assertEqual(self.store.retry(job, TimeoutError()), "retry")
+        self.store.release_attempt(job["id"], job["token"])
+        retry = self.store.claim()
+        self.assertEqual((retry["base_sha"], retry["merge_sha"]), ("b" * 40, "d" * 40))
+        self.store.complete(retry)
+        self.store.release_attempt(retry["id"], retry["token"])
+        self.enqueue(force=True)
+        fresh = self.store.claim()
+        self.assertIsNone(fresh["merge_sha"])
+        self.assertIsNone(fresh["base_sha"])
+
     def test_same_head_hints_preserve_pending_running_and_retry_work(self):
         self.enqueue()
         alternate = {**ENGINE, "config_sha256": "c" * 64}
 
         def reconcile():
             self.store.reconcile_hint(
-                42, "other", "synchronized", engine_identity=alternate
+                42, "master", "synchronized", engine_identity=alternate
             )
             hint = self.store.claim_reconciliation()
-            self.assertTrue(self.store.finish_reconciliation(hint, "other", "a" * 40))
+            self.assertTrue(self.store.finish_reconciliation(hint, "master", "a" * 40))
 
         reconcile()
         job = self.store.claim()
