@@ -66,7 +66,7 @@ class ConceptToolTests(unittest.TestCase):
         read.assert_called_once_with(
             "checkout",
             "base-sha",
-            "head-sha",
+            "pr-head-sha",
             "c" * 40,
             "new.cpp",
             25,
@@ -85,6 +85,7 @@ class ConceptToolTests(unittest.TestCase):
             merge_base="other",
             diff_base_sha="base-sha",
             head_sha="head-sha",
+            commit_head_sha="pr-head-sha",
         )
 
     def run_tools(self, calls, **kwargs):

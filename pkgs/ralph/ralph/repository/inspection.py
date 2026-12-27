@@ -544,7 +544,11 @@ def cite_file(
         )
     if side == "commit":
         revision = pr_commit_revision(
-            snapshot.checkout, snapshot.diff_base_sha, snapshot.head_sha, commit, parent
+            snapshot.checkout,
+            snapshot.diff_base_sha,
+            snapshot.commit_head_sha,
+            commit,
+            parent,
         )
         files = tracked_file_at(snapshot.checkout, revision, path)
     elif side in {"head", "base"}:

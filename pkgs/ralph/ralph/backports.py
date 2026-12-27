@@ -34,7 +34,7 @@ def _commits(snapshot):
         snapshot.checkout,
         "rev-list",
         "--reverse",
-        f"{snapshot.base_sha}..{snapshot.head_sha}",
+        f"{snapshot.base_sha}..{snapshot.commit_head_sha}",
     ).splitlines()
     rows = []
     for sha in shas[:MAX_COMMITS]:
@@ -76,7 +76,7 @@ def classify(snapshot, metadata=None):
         "--format=%H",
         "--regexp-ignore-case",
         "--grep=^Rebased-From:",
-        f"{snapshot.base_sha}..{snapshot.head_sha}",
+        f"{snapshot.base_sha}..{snapshot.commit_head_sha}",
     ).strip()
     labels = [
         item.get("name", "") if isinstance(item, dict) else item
@@ -139,7 +139,8 @@ def collect(snapshot, metadata=None, origins=None):
     evidence = {
         "classification": classification,
         "base_sha": snapshot.base_sha,
-        "head_sha": snapshot.head_sha,
+        "head_sha": snapshot.commit_head_sha,
+        **({"merge_sha": snapshot.head_sha} if snapshot.pr_head_sha else {}),
         "commits": [],
         "sources": {},
         "untagged": [],

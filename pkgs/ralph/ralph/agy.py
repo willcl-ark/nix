@@ -111,7 +111,7 @@ def _workspace_note(base_only):
             "run_command to inspect it; do not modify files."
         )
     return (
-        "Workspace note: your current working directory is the pinned PR head "
+        "Workspace note: your current working directory is the pinned review "
         "tree, and the sibling directory ../base contains the pinned comparison-"
         "base tree (neither has a .git directory). The PR diff is included in "
         "the review input below. Use your file-reading tool and read-only shell "
@@ -213,7 +213,7 @@ def _agy_schema(response_schema):
     target_props["side"] = {
         "type": "string",
         "enum": ["head", "base"],
-        "description": "Whether line refers to the PR head file or the comparison base file.",
+        "description": "Whether line refers to the reviewed file or the comparison base file.",
     }
     target_props["line"] = {
         "type": "integer",

@@ -153,6 +153,12 @@ over 150 lines or 12,000 UTF-8 bytes returns up to three consecutive parts in on
 call. Each part has its own citation, so evidence stays within the limit in
 [findings and publication](#findings-and-publication).
 
+For service reviews, the base is the pinned target tip and the head seen by
+file tools, citations and experiments is Ralph's test merge. The commit inventory
+and backport analysis cover the author's commits in `target..PR_HEAD`, excluding
+the test merge. Results store the author tip in `head_sha` and the reviewed tree
+in `merge_sha`. Local CLI comparisons use the [requested range](usage.md).
+
 Code tools find paths, read head/base files, read diffs and search code.
 `read_pr_commit` pages through a changed file in a commit from the pinned review
 range, including intermediate changes absent from the final net diff. A merge

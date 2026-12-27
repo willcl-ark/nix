@@ -194,6 +194,7 @@ class RepositorySnapshot:
     changed_paths: frozenset[str]
     dependencies: tuple[DependencySnapshot, ...] = ()
     experiment_shell: str | None = None
+    pr_head_sha: str | None = None
     citations: dict = field(default_factory=dict, compare=False, repr=False)
     anchors: dict = field(default_factory=dict, compare=False, repr=False)
     citations_lock: threading.Lock = field(
@@ -203,6 +204,11 @@ class RepositorySnapshot:
         default_factory=threading.Lock, compare=False, repr=False
     )
 
+    @property
+    def commit_head_sha(self):
+        """The commit inventory ends at the author tip, before any test merge."""
+        return self.pr_head_sha or self.head_sha
+
 
 def snapshot_repository(
     checkout,
@@ -210,6 +216,7 @@ def snapshot_repository(
     head_sha,
     *,
     exact_endpoints=False,
+    pr_head_sha=None,
     submodules=None,
     experiment_shell=None,
 ):
@@ -218,8 +225,15 @@ def snapshot_repository(
     base_sha = resolve_commit(checkout, base_sha)
     head_sha = resolve_commit(checkout, head_sha)
     verify_local_objects(checkout, base_sha, head_sha)
+    if pr_head_sha is not None:
+        pr_head_sha = resolve_commit(checkout, pr_head_sha)
+        parents = git(checkout, "show", "-s", "--format=%P", head_sha).split()
+        if parents != [base_sha, pr_head_sha]:
+            raise ValueError("Test merge parents must be the target tip and PR head")
     try:
-        bases = git(checkout, "merge-base", "--all", base_sha, head_sha).splitlines()
+        bases = git(
+            checkout, "merge-base", "--all", base_sha, pr_head_sha or head_sha
+        ).splitlines()
     except subprocess.CalledProcessError as exc:
         if exc.returncode != 1:
             raise
@@ -227,7 +241,7 @@ def snapshot_repository(
     merge_base = bases[0] if len(bases) == 1 else None
     if not exact_endpoints and merge_base is None:
         raise ValueError("Branch comparison requires a unique merge base")
-    diff_base = base_sha if exact_endpoints else merge_base
+    diff_base = base_sha if exact_endpoints or pr_head_sha else merge_base
     head_files = tracked_files_at(checkout, head_sha)
     base_files = tracked_files_at(checkout, diff_base)
     dependencies = (
@@ -260,6 +274,7 @@ def snapshot_repository(
         frozenset(path for path in changed.split("\x00") if path),
         dependencies,
         experiment_shell,
+        pr_head_sha=pr_head_sha,
     )
 
 
@@ -333,10 +348,17 @@ def build_review_input(snapshot, title="", description=""):
         "--format=%H%n%B%n%x00",
         "--name-status",
         "--no-renames",
-        f"{base}..{head}",
+        f"{base}..{snapshot.commit_head_sha}",
         max_bytes=MAX_REVIEW_BYTES,
     ).decode(errors="replace")
-    prelude = f"Title: {title}\nDescription:\n{description}\nCommits:\n{commits}\n"
+    prelude = f"Title: {title}\nDescription:\n{description}\n"
+    if snapshot.pr_head_sha:
+        prelude += (
+            f"PR commits end at {snapshot.pr_head_sha}. The patch compares the "
+            f"target tip (base) {base} with the test merge (head) {head}. "
+            "Use the merged tree for final code and line references.\n"
+        )
+    prelude += f"Commits:\n{commits}\n"
     for dependency in snapshot.dependencies:
         prelude += (
             f"\nPinned dependency {dependency.path} from {dependency.remote}: "

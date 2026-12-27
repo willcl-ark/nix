@@ -8,8 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from ralph import final_comment
-from ralph import repository, protocol, feedback
+from ralph import backports, feedback, final_comment, protocol, repository
 
 
 class LocalRepositoryTests(unittest.TestCase):
@@ -43,6 +42,35 @@ class LocalRepositoryTests(unittest.TestCase):
         return self.git(
             "for-each-ref", "--format=%(refname)", "refs/ralph/local"
         ).splitlines()
+
+    def test_merge_review_separates_the_integrated_patch_from_pr_commits(self):
+        self.git("merge", "--no-ff", "-qm", "synthetic merge", "topic")
+        merge = self.git("rev-parse", "HEAD").strip()
+        snapshot = repository.snapshot_repository(
+            self.repo, self.base, merge, pr_head_sha=self.head
+        )
+        self.assertEqual(snapshot.head_sha, merge)
+        self.assertEqual(snapshot.pr_head_sha, self.head)
+        self.assertEqual(snapshot.merge_base, self.ancestor)
+        self.assertEqual(snapshot.diff_base_sha, self.base)
+        self.assertEqual(snapshot.changed_paths, {"code.txt"})
+        self.assertIn("target.txt", snapshot.head_files)
+        review, reason = repository.build_review_input(snapshot)
+        self.assertIsNone(reason)
+        self.assertIn(self.head, review)
+        self.assertNotIn("synthetic merge", review)
+        self.assertNotIn("target.txt", review)
+        evidence = backports.collect(snapshot, {"labels": ["Backport"]})
+        self.assertEqual(evidence["head_sha"], self.head)
+        self.assertEqual(evidence["merge_sha"], merge)
+        self.assertEqual([row["commit"] for row in evidence["commits"]], [self.head])
+        repository.cite_file(snapshot, "commit", "code.txt", 1, commit=self.head)
+        with self.assertRaises(repository.ToolFailure):
+            repository.cite_file(snapshot, "commit", "code.txt", 1, commit=merge)
+        with self.assertRaisesRegex(ValueError, "parents"):
+            repository.snapshot_repository(
+                self.repo, self.head, merge, pr_head_sha=self.base
+            )
 
     def test_diff_anchors_follow_paging_and_literal_paths(self):
         self.git("checkout", "-q", "topic")

@@ -102,14 +102,14 @@ BACKPORT_TOOLS = [
 _CORE_TOOLS = [
     _function_tool(
         "find_paths",
-        "Find tracked file paths at the PR head containing a case-insensitive "
+        "Find tracked file paths in the reviewed tree containing a case-insensitive "
         "substring. Use when you do not know a file's exact path.",
         {"query": {"type": "string", "description": "Filename or path substring"}},
         ["query"],
     ),
     _cited_file_tool(
         "read_file",
-        "Read numbered lines from a tracked text file at the PR head. "
+        "Read numbered lines from a tracked text file in the reviewed tree. "
         "Set end_line to read beyond 150 lines in one call.",
         {
             "path": {
@@ -158,7 +158,7 @@ _CORE_TOOLS = [
     ),
     _function_tool(
         "search_code",
-        "Search tracked text files at the PR head for a literal string. "
+        "Search tracked text files in the reviewed tree for a literal string. "
         "Use to find definitions, callers, tests, and conventions.",
         {"query": {"type": "string", "description": "Literal code or path fragment"}},
         ["query"],
@@ -290,7 +290,7 @@ PR_COMMIT_TOOL = _diff_tool(
     "read_pr_commit",
     "Read a numbered, paginated patch for one file in a commit "
     "from the pinned PR range. Use the commit inventory to inspect related "
-    "changes separately, then check their combined behavior at the PR head.",
+    "changes separately, then check their combined behavior in the reviewed tree.",
     {
         "commit": {"type": "string", "description": "Full commit SHA in the PR"},
         "path": {"type": "string", "description": "Path changed by this commit"},
@@ -456,7 +456,7 @@ class ToolDispatcher:
             "read_pr_commit": lambda args: read_pr_commit(
                 self.checkout,
                 self.snapshot.diff_base_sha,
-                self.snapshot.head_sha,
+                self.snapshot.commit_head_sha,
                 args.get("commit"),
                 args.get("path"),
                 args.get("start_line"),
