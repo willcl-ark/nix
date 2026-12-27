@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
+from unittest.mock import patch
 
 from ralph import repository
 
@@ -143,6 +144,20 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Review time 2m 3s", footer)
         self.assertIn("1,200 input / 300 output", footer)
 
+    def test_report_stylesheet_url_changes_with_styles(self):
+        result = self.review_result("Example")
+        record = report._public_record(123, result, "styles")
+
+        def stylesheet():
+            html = report._html_report(record, "/archive", "/history")
+            return html.split('href="report.css', 1)[1].split('"', 1)[0]
+
+        original = stylesheet()
+        with patch.object(
+            report, "_report_style", return_value="header { color: red; }"
+        ):
+            self.assertNotEqual(original, stylesheet())
+
     def test_formal_bugs_precede_minor_findings_and_suggestions(self):
         result = self.review_result("Approved explanation.")
         findings = result["output"]["exports"]["findings"]
@@ -168,6 +183,13 @@ class ReportTests(unittest.TestCase):
             ),
         )
         summary, details = rendered.split("1 critical finding", 1)
+        text = []
+        parser = HTMLParser()
+        parser.handle_data = text.append
+        parser.feed(summary)
+        self.assertIn(
+            "Bugs found View formal findings ↓ Full verification report", "".join(text)
+        )
         self.assertIn("Bugs found", summary)
         self.assertIn('href="#formal-verification"', summary)
         self.assertIn(f'href="{url}"', summary)

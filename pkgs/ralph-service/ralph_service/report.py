@@ -1,5 +1,6 @@
 """Static public review reports."""
 
+import hashlib
 import html
 import json
 import os
@@ -1281,7 +1282,7 @@ def _html_archive(record, json_name, report_url):
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Run archive PR #{_escape(record["pr"])}</title>
 <link rel="stylesheet" href="theme.css">
-<link rel="stylesheet" href="report.css">
+<link rel="stylesheet" href="{_report_stylesheet_url()}">
 <script src="theme.js" defer></script>
 </head>
 <body>
@@ -1447,13 +1448,13 @@ def _formal_banner(verdict, section):
     if verdict == "Bugs found":
         links = (
             "<strong>Formal verification (TLA+) · Bugs found</strong>"
-            '<a href="#formal-verification">View formal findings ↓</a>'
+            ' <a href="#formal-verification">View formal findings ↓</a>'
         )
         # Only the generated footer supplies a report URL, never finding prose.
         footer = section.rstrip().rpartition("\n")[2]
         match = re.search(r"\[Formal verification report\]\(<([^>]+)>\)", footer)
         if match and (url := _safe_http_url(match[1])):
-            links += f'<a href="{_escape(url)}">Full verification report</a>'
+            links += f' <a href="{_escape(url)}">Full verification report</a>'
     return f'<div class="formal-verdict {styles[verdict]}">{links}</div>'
 
 
@@ -1617,7 +1618,7 @@ def _html_report(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Review report PR #{_escape(record["pr"])}</title>
 <link rel="stylesheet" href="theme.css">
-<link rel="stylesheet" href="report.css">
+<link rel="stylesheet" href="{_report_stylesheet_url()}">
 <link rel="stylesheet" href="finding-feedback.css">
 <script src="theme.js" defer></script>
 <script src="finding-feedback.js" defer></script>
@@ -1667,6 +1668,11 @@ def _export_findings_html(record):
     if not entries:
         return "<p>The supported findings export contained no readable items.</p>"
     return "".join(entries)
+
+
+def _report_stylesheet_url():
+    version = hashlib.sha256(_report_style().encode()).hexdigest()[:12]
+    return f"report.css?v={version}"
 
 
 def _report_style():
