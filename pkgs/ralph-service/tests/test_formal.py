@@ -83,9 +83,10 @@ def _make_formal_repo(root):
     (repo / "models" / "mempool" / "specs" / "Mempool.tla").write_text(
         "---- MODULE Mempool ----\n====\n"
     )
-    # Lean-only model without specs/ is also matched once Lean 4 is enabled.
-    (repo / "models" / "leanonly" / "lean").mkdir(parents=True)
-    (repo / "models" / "leanonly" / "scope").write_text("lean txmempool.cpp Foo\n")
+    (repo / "components" / "mempool" / "specs").mkdir(parents=True)
+    (repo / "components" / "mempool" / "scope").write_text("linked txmempool.cpp Other\n")
+    (repo / "lean" / "leanonly" / "lean").mkdir(parents=True)
+    (repo / "lean" / "leanonly" / "scope").write_text("lean txmempool.cpp Foo\n")
     _git(repo, "add", ".")
     _git(repo, "commit", "-q", "-m", "initial models")
     return repo
@@ -96,7 +97,8 @@ class FormalVerificationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fm = _make_formal_repo(tmp)
             self.assertEqual(
-                formal.match_models(fm, ["src/txmempool.cpp"]), ["leanonly", "mempool"]
+                formal.match_models(fm, ["src/txmempool.cpp"]),
+                ["components/mempool", "lean/leanonly", "models/mempool"],
             )
             self.assertEqual(formal.match_models(fm, ["src/unrelated.cpp"]), [])
 
@@ -234,6 +236,7 @@ class FormalVerificationTests(unittest.TestCase):
                 "assert (Path(os.environ['BITCOIN_CORE']) / 'target').is_file()\n"
                 "assert msg['event'] == 'user'\n"
                 "assert os.environ['ALLOW_CORE_REV_MISMATCH'] == '1'\n"
+                "Path('components/mempool/new.tla').touch()\n"
                 "assert os.environ['TLAC_THREADS'] == '4'\n"
                 "assert os.environ['NIX_ENFORCE_PURITY'] == '0'\n"
                 "assert os.environ['TLAC_BFS_MAX_STATES'] == '50000'\n"
@@ -341,6 +344,7 @@ class FormalVerificationTests(unittest.TestCase):
             self.assertTrue((bundle / "trace.json").is_file())
             patch_text = (bundle / "model.patch").read_text(encoding="utf-8")
             self.assertIn("Mempool.tla", patch_text)
+            self.assertIn("components/mempool/new.tla", patch_text)
             self.assertIn("+\\* updated", patch_text)
             self.assertTrue((report_dir / "formal" / "index.html").is_file())
 
@@ -908,7 +912,9 @@ class FormalVerificationTests(unittest.TestCase):
                 "@@ -1 +1 @@ void CTxMemPool::Apply()\n"
                 "+return 2;\n"
             )
-            self.assertEqual(formal.match_models_for_diff(fm, scoped_fn), ["mempool"])
+            self.assertEqual(
+                formal.match_models_for_diff(fm, scoped_fn), ["models/mempool"]
+            )
 
     def test_queue_prioritizes_telegram_and_cleanup_sweeps_orphaned_runs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1028,7 +1034,7 @@ class FormalVerificationTests(unittest.TestCase):
             stale = formal_dir / "lean-cache" / "secp256k1-oldhash"
             stale.mkdir(parents=True)
             fm1 = root / "fm1"
-            lean1 = fm1 / "models" / "secp256k1" / "lean"
+            lean1 = fm1 / "lean" / "secp256k1" / "lean"
             lean1.mkdir(parents=True)
             manifest = json.dumps({"packages": [{"name": "mathlib", "rev": "abc"}]})
             (lean1 / "lake-manifest.json").write_text(manifest, encoding="utf-8")
@@ -1051,7 +1057,7 @@ class FormalVerificationTests(unittest.TestCase):
 
                 # Second worktree reuses warm cache without invoking lake again.
                 fm2 = root / "fm2"
-                lean2 = fm2 / "models" / "secp256k1" / "lean"
+                lean2 = fm2 / "lean" / "secp256k1" / "lean"
                 lean2.mkdir(parents=True)
                 (lean2 / "lake-manifest.json").write_text(manifest, encoding="utf-8")
                 (lean2 / "lean-toolchain").write_text(

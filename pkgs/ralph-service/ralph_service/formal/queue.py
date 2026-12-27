@@ -61,23 +61,25 @@ def _parse_diff_touched(diff_text):
     }
 
 
+MODEL_TREES = ("components", "lean", "models")
+
+
+def _model_scopes(formal_repo):
+    root = Path(formal_repo)
+    for tree in MODEL_TREES:
+        for scope in sorted((root / tree).glob("*/scope")):
+            if scope.is_file():
+                yield str(scope.parent.relative_to(root)), scope
+
+
 def match_models_for_diff(formal_repo, diff_text):
     """Return sorted TLA+/Lean model names whose scoped symbols/headers are touched by diff_text."""
-    models_dir = Path(formal_repo) / "models"
-    if not models_dir.is_dir():
-        return []
     touched = _parse_diff_touched(diff_text)
     code_files = {path for path, (has_code, _) in touched.items() if has_code}
     if not code_files:
         return []
     matched = []
-    for model_dir in sorted(models_dir.iterdir()):
-        if not model_dir.is_dir():
-            continue
-        scope_file = model_dir / "scope"
-        has_model = (model_dir / "specs").is_dir() or (model_dir / "lean").is_dir()
-        if not scope_file.is_file() or not has_model:
-            continue
+    for name, scope_file in _model_scopes(formal_repo):
         hit = False
         for raw_line in scope_file.read_text(
             encoding="utf-8", errors="replace"
@@ -107,15 +109,12 @@ def match_models_for_diff(formal_repo, diff_text):
                 hit = True
                 break
         if hit:
-            matched.append(model_dir.name)
+            matched.append(name)
     return matched
 
 
 def match_models(formal_repo, changed_paths):
     """Return sorted TLA+/Lean model names whose scope covers any changed path."""
-    models_dir = Path(formal_repo) / "models"
-    if not models_dir.is_dir():
-        return []
     normalized = {
         path.strip().lstrip("./")
         for path in changed_paths
@@ -124,13 +123,7 @@ def match_models(formal_repo, changed_paths):
     if not normalized:
         return []
     matched = []
-    for model_dir in sorted(models_dir.iterdir()):
-        if not model_dir.is_dir():
-            continue
-        scope_file = model_dir / "scope"
-        has_model = (model_dir / "specs").is_dir() or (model_dir / "lean").is_dir()
-        if not scope_file.is_file() or not has_model:
-            continue
+    for name, scope_file in _model_scopes(formal_repo):
         for raw_line in scope_file.read_text(
             encoding="utf-8", errors="replace"
         ).splitlines():
@@ -143,7 +136,7 @@ def match_models(formal_repo, changed_paths):
             rel = parts[1].lstrip("./")
             candidates = {rel, f"src/{rel}"} if not rel.startswith("src/") else {rel}
             if candidates & normalized:
-                matched.append(model_dir.name)
+                matched.append(name)
                 break
     return matched
 

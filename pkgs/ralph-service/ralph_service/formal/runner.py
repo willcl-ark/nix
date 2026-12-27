@@ -22,6 +22,7 @@ from .queue import (
     DEFAULT_PASS1_MODEL,
     DEFAULT_PASS2_MODEL,
     MAX_PATCH_BYTES,
+    MODEL_TREES,
     PASS1_TIMEOUT_SECONDS,
     PASS2_TIMEOUT_SECONDS,
     FormalQueue,
@@ -232,7 +233,7 @@ def prepare_lean_package_caches(
     fetch_models=None,
 ):
     """Symlink persistent .lake/packages caches for Lean models with external deps."""
-    models_dir = Path(fm_worktree) / "models"
+    models_dir = Path(fm_worktree) / "lean"
     if not models_dir.is_dir():
         return {}
     cache_root = Path(formal_dir) / "lean-cache"
@@ -265,7 +266,7 @@ def prepare_lean_package_caches(
         packages_dir = cache_dir / "packages"
         ready_marker = cache_dir / ".ready"
         lock_path = cache_root / f"{model_name}-{digest}.lock"
-        allow_fetch = fetch_models is None or model_name in fetch_models
+        allow_fetch = fetch_models is None or f"lean/{model_name}" in fetch_models
         if not ready_marker.exists() and not allow_fetch:
             continue
         with lock_path.open("a", encoding="utf-8") as lock_file:
@@ -456,7 +457,9 @@ Account for every candidate ID exactly once.
 
 
 def _capture_model_patch(fm_worktree):
-    _git(fm_worktree, "add", "-N", "models", check=False)
+    trees = [tree for tree in MODEL_TREES if (Path(fm_worktree) / tree).is_dir()]
+    if trees:
+        _git(fm_worktree, "add", "-N", "--", *trees)
     diff = _git(fm_worktree, "diff", timeout=120, check=False).stdout
     encoded = diff.encode("utf-8", errors="replace")
     if len(encoded) > MAX_PATCH_BYTES:
