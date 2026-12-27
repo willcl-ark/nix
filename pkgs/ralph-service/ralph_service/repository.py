@@ -29,18 +29,7 @@ def prepare_checkout(checkout, bot_config):
         raise ValueError("checkout origin does not match configured repository")
 
 
-def collect_review(
-    checkout,
-    number,
-    base_ref,
-    expected_head,
-    title,
-    description,
-    bot_config,
-    *,
-    ref_prefix="refs/ralph",
-):
-    prepare_checkout(checkout, bot_config)
+def _fetch_review(checkout, number, base_ref, ref_prefix):
     base_fetch_ref = f"{ref_prefix}/base"
     head_fetch_ref = f"{ref_prefix}/head"
     local.git(checkout, "check-ref-format", base_fetch_ref)
@@ -53,8 +42,6 @@ def collect_review(
         if not local.BRANCH.fullmatch(base_ref):
             raise ValueError("invalid base branch")
         base_source = f"refs/heads/{base_ref}"
-    if type(number) is not int or number < 1:
-        raise ValueError("invalid pull request number")
     # Refetch also fills blobs absent from repositories created by the old service.
     args = ["fetch", "--refetch", "--no-tags", "--no-filter"]
     if local.git(checkout, "rev-parse", "--is-shallow-repository").strip() == "true":
@@ -72,16 +59,107 @@ def collect_review(
         raise FetchError(
             f"git fetch failed (exit {exc.returncode}): {detail}"
         ) from None
-    actual_head = local.resolve_commit(checkout, head_fetch_ref)
-    base_sha = local.resolve_commit(checkout, base_fetch_ref)
+    return (
+        local.resolve_commit(checkout, base_fetch_ref),
+        local.resolve_commit(checkout, head_fetch_ref),
+    )
+
+
+def _create_merge(checkout, base, head):
+    """Build and retain a two-parent commit without touching the shared worktree."""
+    try:
+        tree = local.git(
+            checkout,
+            f"--attr-source={base}",
+            "merge-tree",
+            "--write-tree",
+            "--no-messages",
+            base,
+            head,
+        ).strip()
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode == 1:
+            return None
+        raise
+
+    # Fixed metadata makes repeated reviews of the same inputs reproducible.
+    times = local.git(checkout, "log", "--no-walk", "--format=%ct", base, head)
+    timestamp = max(map(int, times.splitlines()))
+    env = local.git_environment()
+    for role in ("AUTHOR", "COMMITTER"):
+        env[f"GIT_{role}_NAME"] = "Ralph"
+        env[f"GIT_{role}_EMAIL"] = "ralph@localhost"
+        env[f"GIT_{role}_DATE"] = f"@{timestamp} +0000"
+    merge = subprocess.run(
+        local.git_command(
+            checkout,
+            "commit-tree",
+            tree,
+            "-p",
+            base,
+            "-p",
+            head,
+            "-m",
+            "Ralph review merge",
+        ),
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        env=env,
+    ).stdout.strip()
+    local.git(checkout, "update-ref", f"refs/ralph/merges/{merge}", merge)
+    return merge
+
+
+def collect_review(
+    checkout,
+    number,
+    base_ref,
+    expected_head,
+    title,
+    description,
+    bot_config,
+    *,
+    ref_prefix="refs/ralph",
+    pinned_merge=None,
+):
+    prepare_checkout(checkout, bot_config)
+    if type(number) is not int or number < 1:
+        raise ValueError("invalid pull request number")
+    if pinned_merge is None:
+        base_sha, actual_head = _fetch_review(checkout, number, base_ref, ref_prefix)
+    else:
+        base_sha, merge_sha = pinned_merge
+        actual_head = current_head(bot_config, number)
     if actual_head != expected_head:
-        return base_sha, actual_head, None, "PR head changed before review"
+        return base_sha, actual_head, None, None, "PR head changed before review"
+    if actual_head == base_sha:
+        return base_sha, actual_head, None, None, "No changes against target branch"
     submodules = getattr(bot_config, "submodules", None)
-    local.prepare_submodules(checkout, (base_sha, actual_head), submodules)
+    if pinned_merge is None:
+        local.prepare_submodules(checkout, (base_sha, actual_head), submodules)
+        merge_sha = _create_merge(checkout, base_sha, actual_head)
+        if merge_sha is None:
+            return (
+                base_sha,
+                actual_head,
+                None,
+                None,
+                "Merge conflict with target branch",
+            )
+    else:
+        ref = f"refs/ralph/merges/{merge_sha}"
+        if (
+            not local.SHA.fullmatch(merge_sha)
+            or local.resolve_commit(checkout, ref) != merge_sha
+        ):
+            raise ValueError("Pinned merge is unavailable")
     snapshot = local.snapshot_repository(
         checkout,
         base_sha,
-        actual_head,
+        merge_sha,
+        pr_head_sha=actual_head,
         submodules=submodules,
         experiment_shell=getattr(bot_config, "experiment_shell", None),
     )
@@ -92,7 +170,7 @@ def collect_review(
         )
         if len(review.encode()) > local.MAX_REVIEW_BYTES:
             review, skip = None, f"Review input exceeds {local.MAX_REVIEW_BYTES} bytes"
-    return base_sha, actual_head, review, skip
+    return base_sha, actual_head, merge_sha, review, skip
 
 
 def current_head(bot_config, number):
