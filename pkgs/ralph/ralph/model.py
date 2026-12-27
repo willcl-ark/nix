@@ -7,6 +7,7 @@ import re
 import subprocess
 import time
 import urllib.error
+import uuid
 from email.utils import parsedate_to_datetime
 
 from . import claude, progress, refusals, transport
@@ -144,6 +145,7 @@ def request_response(
     payload = _request_payload(data, provider=provider)
     endpoint = "messages" if provider == "claude_messages" else "responses"
     url = f"{api_base.rstrip('/')}/{endpoint}"
+    call_id = str(uuid.uuid4())
     for attempt in range(MAX_REQUEST_ATTEMPTS):
         if is_cancelled is not None and is_cancelled():
             raise StaleReview("review cancelled before model request")
@@ -155,7 +157,11 @@ def request_response(
             if remaining <= 0:
                 raise TimeoutError("write-verifier stage deadline expired")
             request_timeout = min(timeout, remaining)
-        token = usage.start(stage_name, data) if usage is not None else None
+        token = (
+            usage.start(stage_name, data, call_id=call_id)
+            if usage is not None
+            else None
+        )
         attempt_started = time.monotonic()
         try:
             try:

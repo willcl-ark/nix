@@ -380,7 +380,10 @@ def run_cli(
 
     usage_token = None
     if usage is not None:
-        usage_token = usage.start(stage_name or "agy", {"model": model})
+        usage_token = usage.start(
+            stage_name or "agy",
+            {"model": model, "prompt": prompt, "reasoning_effort": reasoning_effort},
+        )
 
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="ralph-agy-cfg-") as cfg_dir:
@@ -573,6 +576,9 @@ def run_cli(
             {
                 "id": conversation_id,
                 "model": model,
+                "status": "completed",
+                "answer": answer,
+                "tools": tools,
                 "output": [],
                 "usage": {
                     "input_tokens": token_usage["input_tokens"],

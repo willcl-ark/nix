@@ -8,7 +8,18 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from ralph import agy, config, coverage, engine, model, pipeline, protocol, trace, usage
+from ralph import (
+    agy,
+    artifacts,
+    config,
+    coverage,
+    engine,
+    model,
+    pipeline,
+    protocol,
+    trace,
+    usage,
+)
 from ralph.repository import snapshot_repository
 
 
@@ -59,7 +70,7 @@ class AgyBackendTests(unittest.TestCase):
             repo, base_sha, head_sha = _make_repo(tmp)
             snapshot = snapshot_repository(repo, base_sha, head_sha)
             ledger = usage.Ledger(Path(tmp) / "usage.sqlite3")
-            req_usage = usage.RequestUsage(ledger, "rev-1")
+            req_usage = usage.RequestUsage(ledger, "rev-1", capture=True)
             observed_path = Path(tmp) / "observed.json"
 
             fake = _write_fake_agy(
@@ -154,6 +165,19 @@ print(json.dumps({{"event": "result", "result": {{
             self.assertEqual(metrics["total_cached_tokens"], 10)
             self.assertEqual(metrics["total_reasoning_tokens"], 5)
             self.assertEqual(req_usage.summary()["request_count"], 1)
+            with ledger._connection() as db:
+                request, response = db.execute(
+                    "SELECT request_sha256,response_sha256 FROM request_evidence"
+                ).fetchone()
+            objects = Path(tmp) / "evidence" / "objects"
+            prompt = artifacts.get(objects, request)["prompt"]
+            self.assertTrue(prompt.startswith("Review this PR"))
+            self.assertTrue(prompt.endswith("PR DIFF"))
+            captured = artifacts.get(objects, response)
+            self.assertEqual(captured["answer"], answer)
+            self.assertEqual(
+                captured["tools"], [{"name": "read_file", "outcome": "ok"}]
+            )
 
     def test_base_only_export_hides_pr_head_and_git(self):
         with tempfile.TemporaryDirectory() as tmp:

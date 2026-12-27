@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import stats_changes
+from . import capture, stats_changes
 
 TOKEN_FIELDS = (
     "input_tokens",
@@ -86,6 +86,16 @@ class Ledger:
                 completed_at INTEGER,
                 http_status INTEGER
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS request_evidence (
+                token TEXT PRIMARY KEY REFERENCES requests(token),
+                attempt_id TEXT NOT NULL,
+                call_id TEXT NOT NULL,
+                request_sha256 TEXT,
+                response_sha256 TEXT
+            )""")
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS evidence_attempt ON request_evidence(attempt_id)"
+            )
             stats_changes.install(db, "requests", "token")
             db.execute("CREATE INDEX IF NOT EXISTS requests_month ON requests(month)")
             db.execute(
@@ -100,14 +110,16 @@ class Ledger:
     def _connection(self):
         db = sqlite3.connect(self.path, timeout=30, isolation_level=None)
         try:
+            db.execute("PRAGMA foreign_keys=ON")
             yield db
         finally:
             db.close()
 
-    def start(self, stage, model, review_id):
+    def start(self, stage, model, review_id, *, evidence=None):
         token = str(uuid.uuid4())
         now = datetime.now(timezone.utc)
         with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute(
                 "INSERT INTO requests "
                 "(token,review_id,stage,model,month,status,requested_at) "
@@ -121,9 +133,16 @@ class Ledger:
                     int(now.timestamp()),
                 ),
             )
+            if evidence is not None:
+                db.execute(
+                    "INSERT INTO request_evidence (token,attempt_id,call_id,request_sha256) "
+                    "VALUES (?,?,?,?)",
+                    (token, *evidence),
+                )
+            db.commit()
         return token
 
-    def complete(self, token, response):
+    def complete(self, token, response, *, response_sha256=None):
         """Record a response once, retaining duplicate attempts for diagnostics."""
         response_id = response.get("id")
         if response_id is not None:
@@ -158,6 +177,11 @@ class Ledger:
                     token,
                 ),
             )
+            if response_sha256 is not None:
+                db.execute(
+                    "UPDATE request_evidence SET response_sha256=? WHERE token=?",
+                    (response_sha256, token),
+                )
             db.commit()
         return not duplicate
 
@@ -222,15 +246,31 @@ class Ledger:
 class RequestUsage:
     """Attach request records to one review."""
 
-    def __init__(self, ledger, review_id):
+    def __init__(self, ledger, review_id, *, capture=False):
         self.ledger = ledger
         self.review_id = review_id
+        self.attempt_id = str(uuid.uuid4())
+        self.objects = (
+            Path(ledger.path).parent / "evidence" / "objects" if capture else None
+        )
 
-    def start(self, stage, data):
-        return self.ledger.start(stage, data["model"], self.review_id)
+    def start(self, stage, data, *, call_id=None):
+        evidence = None
+        if self.objects is not None:
+            evidence = (
+                self.attempt_id,
+                call_id or str(uuid.uuid4()),
+                capture.store(self.objects, capture.request, data),
+            )
+        return self.ledger.start(
+            stage, data["model"], self.review_id, evidence=evidence
+        )
 
     def complete(self, token, response):
-        return self.ledger.complete(token, response)
+        digest = None
+        if self.objects is not None:
+            digest = capture.store(self.objects, capture.response, response)
+        return self.ledger.complete(token, response, response_sha256=digest)
 
     def fail(self, token, usage_unknown=True, http_status=None):
         return self.ledger.fail(

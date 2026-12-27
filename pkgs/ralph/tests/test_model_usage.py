@@ -16,7 +16,7 @@ class FakeUsage:
         self.requests = []
         self.http_statuses = []
 
-    def start(self, stage, data):
+    def start(self, stage, data, *, call_id):
         self.events.append(("start", stage, data["model"]))
         self.requests.append(data)
         return "token"
