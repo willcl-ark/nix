@@ -572,7 +572,7 @@ class FormalVerificationTests(unittest.TestCase):
         self.assertIn("triggered a formal verification round", with_pending)
         self.assertLess(
             with_pending.index(formal.FORMAL_SECTION_END),
-            with_pending.index("PR head:"),
+            with_pending.index("No issues found."),
         )
 
         job = {
@@ -729,7 +729,7 @@ class FormalVerificationTests(unittest.TestCase):
             repositories = {"core": repo_entry}
             with patch.object(
                 formal.report, "update_forgejo_formal_section", return_value=True
-            ):
+            ) as publish:
                 formal.report._publish_formal_pending(
                     repositories, job, reports, review_urls=urls
                 )
@@ -743,6 +743,9 @@ class FormalVerificationTests(unittest.TestCase):
                     "https://review.fish.foo/formal",
                     review_urls=urls,
                 )
+                self.assertIn("Check coverage unavailable", publish.call_args.args[4])
+                self.assertNotIn("Models checked", publish.call_args.args[4])
+                self.assertNotIn("model.patch", publish.call_args.args[4])
             self.assertNotIn(
                 "Formal verification (TLA+)",
                 (reports / "reports" / f"{other_id}.html").read_text(),
@@ -753,10 +756,12 @@ class FormalVerificationTests(unittest.TestCase):
             )
             html_text = page.read_text()
             self.assertNotIn("In progress", html_text)
-            self.assertIn("<h2>Formal verification (TLA+): Clean</h2>", html_text)
+            self.assertIn(
+                "<h2>Formal verification (TLA+): No surviving findings</h2>", html_text
+            )
             self.assertIn('href="#formal-verification"', html_text)
             self.assertIn(
-                f'{report_id}.html#formal-verification">Clean</a>',
+                f'{report_id}.html#formal-verification">No surviving findings</a>',
                 (reports / "36149" / "index.html").read_text(),
             )
             self.assertIn(
@@ -765,7 +770,9 @@ class FormalVerificationTests(unittest.TestCase):
             )
             self.assertIn("https://review.fish.foo/traces/36149/", html_text)
             report.save_report(reports, 36149, {}, report_id, refresh=True)
-            self.assertIn("Formal verification (TLA+): Clean", page.read_text())
+            self.assertIn(
+                "Formal verification (TLA+): No surviving findings", page.read_text()
+            )
 
     def test_baseline_check_alerts_on_drift_dedups_and_notifies_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:

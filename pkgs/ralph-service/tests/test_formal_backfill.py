@@ -5,7 +5,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from ralph_service import backfill, report
+from ralph_service import backfill, report, theme
 
 
 class FormalBackfillTests(unittest.TestCase):
@@ -53,9 +53,9 @@ class FormalBackfillTests(unittest.TestCase):
         page.write_text('<section id="formal-verification">Old layout</section>')
         return page
 
-    def refresh(self, apply=False):
+    def refresh(self, apply=False, **options):
         return backfill.backfill(
-            self.state, self.public, refresh_existing=True, apply=apply
+            self.state, self.public, refresh_existing=True, apply=apply, **options
         )
 
     def test_only_the_completed_review_before_the_audit_is_bound(self):
@@ -63,7 +63,7 @@ class FormalBackfillTests(unittest.TestCase):
         page = self.add_review(2)
         self.add_review(3, skipped=True)
         self.add_review(4, completed=11)
-        dest = self.legacy.with_name(page.stem + ".md")
+        dest = self.legacy.with_name(page.stem + ".json")
         archive = self.public / page.name
         archive.write_text("Unchanged archive")
         dry = self.refresh()
@@ -72,13 +72,96 @@ class FormalBackfillTests(unittest.TestCase):
         self.assertIn("Old layout", page.read_text())
         applied = self.refresh(True)
         self.assertEqual(applied["written"], 1)
-        self.assertEqual(dest.read_bytes(), self.legacy.read_bytes())
+        section = json.loads(dest.read_text())
+        self.assertEqual(section["source_report_id"], page.stem)
+        self.assertEqual(section["markdown"], self.legacy.read_text())
+        self.assertEqual(section["status"], "Bugs found")
+        self.assertIsNone(section["verification"])
         self.assertIn("A formal finding.", page.read_text())
         self.assertIn("Old layout", old.read_text())
         self.assertEqual(archive.read_text(), "Unchanged archive")
-        dest.write_text("### Formal verification (TLA+): Clean\n\nNewer audit.")
+        section["markdown"] = section["markdown"].replace(
+            "A formal finding.", "Newer audit."
+        )
+        dest.write_text(json.dumps(section))
         self.assertEqual(self.refresh(True)["formal_migrations"], 0)
         self.assertIn("Newer audit.", page.read_text())
+
+    def test_refresh_existing_archives_and_migrate_per_report_markdown(self):
+        page = self.add_review(1)
+        other = self.add_review(2)
+        other.unlink()
+        archive = self.public / page.name
+        archive.write_text("Old archive")
+        slug = f"42-{self.head[:12]}-7"
+        bundle = self.public / "formal" / slug
+        bundle.mkdir()
+        detail = bundle / "report.html"
+        original = f"<body>{theme.BUTTON}<h1>Saved evidence</h1></body>"
+        detail.write_text(original)
+        url = f"https://example.org/formal/{slug}/report.html"
+        old = self.legacy.with_name(page.stem + ".md")
+        old.write_text(
+            self.legacy.read_text() + f"\n[Formal verification report](<{url}>)\n"
+        )
+        finding = {
+            "candidate_id": "a",
+            "provenance": "MODEL-FOUND",
+            "path": "src/a.cpp",
+            "line": 7,
+            "head_line": 6,
+        }
+        trace = {
+            "number": 42,
+            "repo_id": "core",
+            "head_sha": self.head,
+            "job_id": 7,
+            "surviving_findings": [dict(finding, reason="Detailed evidence")],
+        }
+        trace_path = bundle / "trace.json"
+        trace_path.write_text(json.dumps(dict(trace, source_report_id=other.stem)))
+        skipped = self.refresh(True, refresh_archives=True)
+        self.assertEqual(skipped["skipped"], 1)
+        self.assertIn("Old layout", page.read_text())
+        self.assertFalse(old.with_suffix(".json").exists())
+        trace_path.write_text(json.dumps(trace))
+        dry = self.refresh(refresh_archives=True)
+        self.assertEqual(dry["archives"], 1)
+        self.assertEqual(archive.read_text(), "Old archive")
+        self.assertEqual(detail.read_text(), original)
+        stylesheet = self.public / "report.css"
+        stylesheet.write_text("old CSS")
+        review_theme = page.parent / "theme.css"
+        review_theme.write_text("old theme")
+        self.assertEqual(self.refresh(True, refresh_archives=True)["written"], 1)
+        self.assertEqual(stylesheet.read_text(), report._report_style())
+        self.assertEqual(review_theme.read_text(), theme.STYLE)
+        section = json.loads(old.with_suffix(".json").read_text())
+        self.assertEqual(section["findings"], [finding])
+        self.assertEqual(section["report_url"], url)
+        self.assertIn(f"/report/{page.name}", archive.read_text())
+        self.assertFalse(other.exists())
+        self.assertIn(f'href="/report/{page.name}"', detail.read_text())
+        self.assertIn("Saved evidence", detail.read_text())
+        archive.unlink()
+        self.assertEqual(self.refresh(True, refresh_archives=True)["archives"], 0)
+        self.assertFalse(archive.exists())
+
+    def test_migrate_clean_without_inferring_checks_or_trusting_unsafe_url(self):
+        page = self.add_review(1)
+        self.legacy.write_text(
+            "### Formal verification (TLA+): Clean\n\n"
+            "[Formal verification report](<javascript:evil>)"
+        )
+        self.assertEqual(self.refresh(True)["formal_migrations"], 1)
+        section = json.loads(self.legacy.with_name(page.stem + ".json").read_text())
+        self.assertEqual(section["status"], "No surviving findings")
+        self.assertIsNone(section["verification"])
+        self.assertIsNone(section["report_url"])
+
+    def test_archive_refresh_requires_existing_mode(self):
+        with self.assertRaises(ValueError):
+            backfill.backfill(self.state, self.public, refresh_archives=True)
 
     def test_refresh_preserves_pages_with_unsupported_finding_fields(self):
         page = self.add_review(1)
@@ -105,4 +188,4 @@ class FormalBackfillTests(unittest.TestCase):
         backfill.backfill(self.state, self.public, refresh=True, apply=True)
         for page in pages:
             self.assertIn("Old layout", page.read_text())
-            self.assertFalse(self.legacy.with_name(page.stem + ".md").exists())
+            self.assertFalse(self.legacy.with_name(page.stem + ".json").exists())

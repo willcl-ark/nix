@@ -85,7 +85,7 @@ class ReportTests(unittest.TestCase):
                 "core",
                 12,
                 head,
-                "### Formal status",
+                {"status": "Incomplete", "markdown": "### Formal status"},
                 source_report_id=first,
                 report_base_url="/reports",
                 archive_base_url="/archive",
@@ -176,11 +176,15 @@ class ReportTests(unittest.TestCase):
             record,
             "/archive",
             "/history",
-            formal_section=(
-                "### Formal verification (TLA+): Bugs found\n\n"
-                "**A formal finding.** (`should_fix`, `MODEL-FOUND`, `test`)\n\n"
-                f"[Formal verification report](<{url}>)"
-            ),
+            formal_section={
+                "status": "Bugs found",
+                "report_url": url,
+                "markdown": (
+                    "### Formal verification (TLA+): Bugs found\n\n"
+                    "**A formal finding.** (`should_fix`, `MODEL-FOUND`, `test`)\n\n"
+                    f"[Formal verification report](<{url}>)"
+                ),
+            },
         )
         summary, details = rendered.split("1 critical finding", 1)
         text = []
@@ -211,11 +215,15 @@ class ReportTests(unittest.TestCase):
             record,
             "/archive",
             "/history",
-            formal_section=(
-                "### Formal verification (TLA+): Bugs found\n\n"
-                "A formal finding.\n\n"
-                "[Formal verification report](<javascript:alert(1)>)"
-            ),
+            formal_section={
+                "status": "Bugs found",
+                "report_url": "javascript:alert(1)",
+                "markdown": (
+                    "### Formal verification (TLA+): Bugs found\n\n"
+                    "A formal finding.\n\n"
+                    "[Formal verification report](<javascript:alert(1)>)"
+                ),
+            },
         )
         self.assertNotIn("no actionable findings", rendered.lower())
         self.assertIn("A formal finding.", rendered)
@@ -227,15 +235,23 @@ class ReportTests(unittest.TestCase):
         record = report._public_record(123, result, "formal-status")
         plain = report._html_report(record, "/archive", "/history")
         self.assertNotIn("#formal-verification", plain)
-        for verdict in ("Clean", "Incomplete", "In progress", "Cancelled"):
+        for verdict in (
+            "No surviving findings",
+            "Incomplete",
+            "In progress",
+            "Cancelled",
+        ):
             with self.subTest(verdict=verdict):
                 rendered = report._html_report(
                     record,
                     "/archive",
                     "/history",
-                    formal_section=(
-                        f"### Formal verification (TLA+): {verdict}\n\nAudit details."
-                    ),
+                    formal_section={
+                        "status": verdict,
+                        "markdown": (
+                            f"### Formal verification (TLA+): {verdict}\n\nAudit details."
+                        ),
+                    },
                 )
                 summary, details = rendered.split("Approved finding", 1)
                 self.assertIn(verdict, summary)

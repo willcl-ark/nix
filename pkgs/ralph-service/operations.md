@@ -77,13 +77,23 @@ New public snapshots retain this separate list, so offline report refresh needs
 no model calls. Older snapshots lack it; recovering an older run requires its
 saved private result with validated verifier decisions, not parsing raw replies.
 
-When formal verification is queued for a reviewed head, the Review reports for
-that head and Ralph's Forgejo comment show it as in progress, then show the
-result once it finishes or is cancelled by a newer push. The formal daemon
-keeps this status in `reportDir/formal/sections/` and re-renders the head's
-Review reports from their saved JSON, so offline refresh keeps it. The PR's
-history page shows each head's formal outcome, linked to that section, and
-each formal finding links to its card on the formal report.
+The Execution tab opens the run archive. Stage links expand the selected
+agent's diagnostic record, including whatever model output and tools were
+saved for that run. Turns are model turns, not provider request counts.
+History highlights the originating run even if a head was reviewed repeatedly.
+
+A formal job updates only its source review. The public result in
+`reportDir/formal/sections/<repo>/<report-id>.json` supplies the status,
+coverage, finding locations, evidence link and Markdown for the review.
+Forgejo gets a short summary at the top of the matching comment. Findings
+within ten lines of each other on the same file and revision can link to
+one another. Proximity alone does not establish that two findings agree.
+
+Pass 1 reports check outcomes. A complete result requires a model check
+and a differential check for each matched, updated or reported model,
+plus lint for modified TLA+ models. Fuzzing is optional. Missing evidence,
+timeouts and failures are shown independently from the candidate audit.
+The internal CLEAN verdict means no candidate survived that audit.
 
 Set `reportBaseUrl` to the URL serving `reportDir/reports` and `archiveBaseUrl`
 to the URL serving `reportDir`. Each run has matching HTML paths beneath these
@@ -132,15 +142,19 @@ ralph-backfill --refresh-existing --state-dir STATE --report-dir PUBLIC \
   --archive-base-url https://reviews.example.org/traces
 ```
 
-Check `formal_migrations`, `skipped` and `errors` before repeating with `--apply`.
-This mode only refreshes existing human pages, their stylesheet and navigation.
-It leaves the Run archives and public JSON unchanged. It also copies historical
-per-head formal sections to per-report files when exactly one completed,
-non-skipped review predates the audit for that repository, PR and head.
-A report that displays an audit without a reliable source keeps its existing
-HTML. The refresh also leaves pages with missing finding summaries or obsolete
-severity labels untouched and counts them as `unsupported`. Existing per-report
-sections take precedence. Neither database is modified.
+For the report layout cutover, include `--refresh-archives` in both the
+preview and the write command. Check `formal_migrations`, `formal_navigation`,
+`skipped`, `unsupported` and `errors` before repeating with `--apply`.
+This refreshes existing execution pages and adds return links to identified
+formal reports. Without this flag the refresh leaves both of those views alone.
+
+Run this migration when deploying the new renderer. Only this offline step
+reads old Markdown sections. Existing per-report JSON takes precedence.
+Historical per-head sections require a unique completed, non-skipped review
+before the audit for that repository, PR and head. Unattributable audits and
+unsupported finding formats are skipped. Original snapshots, formal traces,
+patches, old Markdown and databases remain untouched. Repeating the refresh
+makes no model calls or Forgejo edits.
 
 Before switching links to `/report`, preview the offline backfill using the
 installed service Python environment:

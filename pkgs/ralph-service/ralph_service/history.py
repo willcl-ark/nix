@@ -240,15 +240,21 @@ def _save_history(
 
 
 def _formal_status(report_dir, record, report_id):
-    """Formal verification outcome for a review, from its saved section heading."""
+    """Formal verification outcome for a review, from its saved result."""
     path = report.formal_section_path(
         report_dir,
         record["repository_id"],
         source_report_id=report_id,
     )
     try:
-        return report.formal_status(path.read_text(encoding="utf-8"))
-    except OSError:
+        section = json.loads(path.read_text(encoding="utf-8"))
+        if section.get("source_report_id") != report_id:
+            return None
+        label = section["status"]
+        if section.get("verification") and not section["verification"]["complete"]:
+            label += " · checks incomplete"
+        return label
+    except (OSError, ValueError, KeyError):
         return None
 
 

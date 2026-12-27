@@ -287,6 +287,8 @@ def write_formal_index(formal_report_dir, recent_jobs):
             else ""
         )
         verdict = job.get("verdict") or _failure_label(job)
+        if verdict == "CLEAN":
+            verdict = "No surviving findings"
         link = (
             f'<a href="{html.escape(job["report_relpath"])}">report</a>'
             if job.get("report_relpath")
@@ -333,16 +335,11 @@ def merge_formal_section(comment_body, section_markdown):
     if start != -1 and end != -1 and start < end:
         end_pos = end + len(FORMAL_SECTION_END)
         return comment_body[:start] + block + comment_body[end_pos:]
-    footer_marker = "\n\n---\n\nPR head:"
-    footer_idx = comment_body.find(footer_marker)
-    if footer_idx != -1:
-        return (
-            comment_body[:footer_idx]
-            + "\n\n---\n\n"
-            + block
-            + comment_body[footer_idx:]
-        )
-    return comment_body.rstrip() + "\n\n---\n\n" + block + "\n"
+    # Preserve the leading identity markers that guard subsequent updates.
+    markers, separator, body = comment_body.partition("\n\n")
+    if not separator:
+        return comment_body.rstrip() + "\n\n" + block
+    return f"{markers}\n\n{block}\n\n---\n\n{body}"
 
 
 def _revision(code_url, head_sha, base_sha, merge_sha):
@@ -393,22 +390,25 @@ def render_formal_completed_section(
         patch_rel = relpath[: -len("report.html")] + "model.patch"
         patch_url = f"{report_base_url.rstrip('/')}/{patch_rel}"
 
-    models = job.get("matched_models") or []
+    verification = (trace_data or {}).get("verification") or {}
+    models = verification.get("checked") or []
     footer_parts = []
     if models:
-        footer_parts.append("Models checked: " + ", ".join(f"`{m}`" for m in models))
+        footer_parts.append(
+            "Checks reported for " + ", ".join(f"`{m}`" for m in models)
+        )
     if report_url:
         footer_parts.append(f"[Formal verification report](<{report_url}>)")
     if patch_url:
         footer_parts.append(f"[Model patch](<{patch_url}>)")
     footer = " · ".join(footer_parts)
 
-    verdict = job.get("verdict") or "CLEAN"
+    verdict = job.get("verdict")
     if verdict != "BUGS FOUND":
         lines = [
-            "### Formal verification (TLA+): Clean",
+            "### Formal verification (TLA+): No surviving findings",
             "",
-            f"No reachable bugs survived adversarial audit for {commit_link}.",
+            f"No findings survived the audit for {commit_link}.",
         ]
         if footer:
             lines.extend(["", footer])
@@ -570,7 +570,7 @@ def update_forgejo_formal_section(
 
 
 def _publish_formal_section(
-    repo_entry, bot_config, job, section, *, report_dir, review_urls, state_dir
+    repo_entry, bot_config, job, section, comment, *, report_dir, review_urls, state_dir
 ):
     """Show formal status on the source review and in Ralph's PR comment."""
     try:
@@ -606,7 +606,7 @@ def _publish_formal_section(
         job["repo_id"],
         job["number"],
         job["head_sha"],
-        section,
+        comment,
         merge_sha=job["merge_sha"],
         source_report_id=job["source_report_id"],
         state_dir=state_dir,
@@ -620,14 +620,20 @@ def _publish_formal_pending(
     if not repo_entry:
         return False
     bot_config = config.repository_config({**repo_entry, "repo_id": job["repo_id"]})
-    section = render_formal_pending_section(
-        bot_config, job["head_sha"], job["base_sha"], job["merge_sha"]
-    )
+    summary = "**Formal verification** · In progress"
+    section = {
+        "status": "In progress",
+        "job_id": job["id"],
+        "markdown": render_formal_pending_section(
+            bot_config, job["head_sha"], job["base_sha"], job["merge_sha"]
+        ),
+    }
     return _publish_formal_section(
         repo_entry,
         bot_config,
         job,
         section,
+        summary,
         report_dir=report_dir,
         review_urls=review_urls,
         state_dir=state_dir,
@@ -669,18 +675,58 @@ def _publish_formal_finished(
                 has_patch = bool(patch_path.read_text(encoding="utf-8").strip())
             except OSError:
                 has_patch = False
-    section = render_formal_completed_section(
+    markdown = render_formal_completed_section(
         bot_config,
         job,
         trace_data=trace_data,
         report_base_url=report_base_url,
         has_patch=has_patch,
     )
+    trace = trace_data or {}
+    verification = trace.get("verification")
+    url = None
+    if job["status"] == "complete":
+        status = (
+            "Bugs found"
+            if job.get("verdict") == "BUGS FOUND"
+            else "No surviving findings"
+        )
+        if report_base_url and relpath:
+            url = review_report._safe_http_url(
+                f"{report_base_url.rstrip('/')}/{relpath}"
+            )
+    elif job["status"] == "superseded":
+        status = "Cancelled"
+    else:
+        status = "Incomplete"
+    section = {
+        "status": status,
+        "job_id": job["id"],
+        "markdown": markdown,
+        "report_url": url,
+        "findings": review_report.formal_locations(trace),
+        "verification": verification,
+    }
+    summary = f"**Formal verification** · {section['status']}"
+    if status == "Bugs found" and section["findings"]:
+        summary += f" ({len(section['findings'])})"
+    if job["status"] == "complete":
+        if not verification:
+            summary += " · Check coverage unavailable"
+        elif not verification["complete"]:
+            summary += " · Verification incomplete"
+        else:
+            summary += " · Pass 1 reported required checks passed"
+    elif status == "Incomplete":
+        summary += f" · {_failure_label(job)}"
+    if url:
+        summary += f" · [Evidence](<{url}>)"
     return _publish_formal_section(
         repo_entry,
         bot_config,
         job,
         section,
+        summary,
         report_dir=report_dir,
         review_urls=review_urls,
         state_dir=state_dir,
@@ -709,8 +755,12 @@ def enqueue_telegram_notice(state_dir, key, text):
 
 def _notify_finished_job(state_dir, job, report_base_url):
     if job["status"] == "complete":
-        verdict = job.get("verdict") or "CLEAN"
-        icon = "🔬" if verdict == "BUGS FOUND" else "✅"
+        verdict = (
+            "Bugs found"
+            if job.get("verdict") == "BUGS FOUND"
+            else "No surviving findings"
+        )
+        icon = "🔬"
         relpath = job.get("report_relpath") or ""
         link = (
             f"\nReport: {report_base_url.rstrip('/')}/{relpath}"
@@ -723,7 +773,7 @@ def _notify_finished_job(state_dir, job, report_base_url):
             f"formal:{job['id']}",
             f"{icon} Formal verification ({verdict})\n"
             f"{job['repo_id']}#{job['number']}: {job['pr_title']}\n"
-            f"Models: {models_str}{link}",
+            f"Matched models: {models_str}{link}",
         )
     elif job["status"] == "failed":
         detail = (job.get("error") or "unknown error").removeprefix(

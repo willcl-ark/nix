@@ -6,10 +6,11 @@ import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from ralph.final_comment import SEVERITY_ORDER
 
-from . import config, report
+from . import config, report, theme
 
 
 def _legacy_sections(state_dir, report_dir):
@@ -46,6 +47,85 @@ def _legacy_sections(state_dir, report_dir):
         }
 
 
+def _migrate_section(source, report_dir, repository_id, public):
+    """Decode only headings and footer links emitted by the old formal worker."""
+    markdown = source.read_text()
+    heading = markdown.partition("\n")[0]
+    status = heading.removeprefix("### Formal verification (TLA+): ")
+    if status == heading or status not in {
+        "Bugs found",
+        "Clean",
+        "In progress",
+        "Incomplete",
+        "Cancelled",
+    }:
+        return None
+    footer = markdown.rstrip().rpartition("\n")[2]
+    link = re.search(r"\[Formal verification report\]\(<([^>]+)>\)", footer)
+    url = report._safe_http_url(link[1]) if link else None
+    findings = []
+    job_id = None
+    # Never follow a URL. Only the generated bundle slug can select a local trace.
+    match = (
+        re.search(r"/(\d+-[0-9a-f]{12}-(\d+))/report\.html$", urlsplit(url).path)
+        if url
+        else None
+    )
+    if match:
+        if match[1] != f"{public['pr']}-{public['head'][:12]}-{match[2]}":
+            return None
+        path = report_dir / "formal" / match[1] / "trace.json"
+        if path.is_file():
+            trace = json.loads(path.read_text())
+            if (
+                trace.get("repo_id") != repository_id
+                or trace.get("number") != public["pr"]
+                or trace.get("head_sha") != public["head"]
+                or trace.get("job_id") != int(match[2])
+                or trace.get("merge_sha") != public.get("merge_sha")
+                or (public.get("merge_sha") and not trace.get("source_report_id"))
+                or trace.get("source_report_id", public["report_id"])
+                != public["report_id"]
+            ):
+                return None
+            job_id = trace["job_id"]
+            findings = report.formal_locations(trace)
+    if status == "Clean":
+        status = "No surviving findings"
+        markdown = markdown.replace(
+            heading, "### Formal verification (TLA+): " + status, 1
+        )
+    return {
+        "source_report_id": public["report_id"],
+        "status": status,
+        "job_id": job_id,
+        "markdown": markdown,
+        "report_url": url,
+        "findings": findings,
+        "verification": None,
+    }
+
+
+def _formal_navigation(root, public, section, relative, review_base, archive_base):
+    """Add return links to an existing, positively identified historical bundle."""
+    if not section or section.get("verification") or not section.get("job_id"):
+        return None
+    slug = f"{public['pr']}-{public['head'][:12]}-{int(section['job_id'])}"
+    page = root / "formal" / slug / "report.html"
+    if not page.is_file():
+        return None
+    content = page.read_text()
+    if theme.BUTTON not in content or 'class="run-nav"' in content:
+        return None
+    nav = theme.run_nav(
+        "Verification",
+        review=f"{review_base.rstrip('/')}/{relative}",
+        execution=f"{archive_base.rstrip('/')}/{relative}",
+        history=f"{archive_base.rstrip('/')}/{relative.parent / str(public['pr'])}/#run-{public['report_id']}",
+    )
+    return page, content.replace(theme.BUTTON, theme.BUTTON + "\n" + nav, 1)
+
+
 def backfill(
     state_dir,
     report_dir,
@@ -53,11 +133,14 @@ def backfill(
     apply=False,
     refresh=False,
     refresh_existing=False,
+    refresh_archives=False,
     repositories=None,
     report_base_url="/report",
     archive_base_url="/traces",
 ):
     """Recover paired pages from public snapshots or completed jobs, without inference."""
+    if refresh_archives and not refresh_existing:
+        raise ValueError("--refresh-archives requires --refresh-existing")
     repositories = repositories or {}
     report_dir = Path(report_dir)
     database = (Path(state_dir) / "jobs.sqlite3").resolve()
@@ -66,8 +149,12 @@ def backfill(
     if refresh_existing:
         counts["formal_migrations"] = 0
         counts["unsupported"] = 0
+    if refresh_archives:
+        counts["archives"] = 0
+        counts["formal_navigation"] = 0
     errors = []
     saved = set()
+    refreshed_assets = set()
     # Public snapshots are authoritative even if the durable job is gone.
     for path in sorted([*report_dir.glob("*.json"), *report_dir.glob("*/*.json")]):
         if path.parent != report_dir and path.parent.name in ("reports", "stats"):
@@ -105,20 +192,31 @@ def backfill(
             dest = report.formal_section_path(
                 report_dir, repository_id, source_report_id=report_id
             )
-            source = legacy.get((repository_id, report_id))
-            migrate = (
-                source is not None
-                and source.is_file()
-                and not dest.exists()
-                and public.get("status") == "completed"
-                and not public.get("merge_sha")
-                and source.stem == f"{public['pr']}-{public.get('head')}"
-            )
+            migrate = False
             formal_section = None
-            if migrate:
-                formal_section = source.read_text()
-            elif dest.is_file():
-                formal_section = dest.read_text()
+            if dest.is_file():
+                formal_section = json.loads(dest.read_text())
+                if formal_section.get("source_report_id") != report_id:
+                    counts["skipped"] += 1
+                    continue
+            elif refresh_existing:
+                source = dest.with_suffix(".md")
+                if not source.is_file():
+                    source = legacy.get((repository_id, report_id))
+                    if source and (
+                        public.get("status") != "completed"
+                        or public.get("merge_sha")
+                        or source.stem != f"{public['pr']}-{public.get('head')}"
+                    ):
+                        source = None
+                if source and source.is_file():
+                    formal_section = _migrate_section(
+                        source, report_dir, repository_id, public
+                    )
+                    if not formal_section:
+                        counts["skipped"] += 1
+                        continue
+                    migrate = True
             if (
                 not formal_section
                 and page.is_file()
@@ -142,21 +240,54 @@ def backfill(
                 github_repository=github_repository,
                 formal_section=formal_section,
             )
+            archive = path.with_suffix(".html")
+            archive_html = None
+            if not refresh_existing or (refresh_archives and archive.is_file()):
+                archive_html = report._html_archive(
+                    public,
+                    path.name,
+                    f"{report_base_url.rstrip('/')}/{relative}",
+                    formal_section=formal_section,
+                )
             if refresh_existing:
+                detail = None
+                if archive_html is not None:
+                    detail = _formal_navigation(
+                        report_dir,
+                        public,
+                        formal_section,
+                        relative,
+                        report_base_url,
+                        archive_base_url,
+                    )
+                    counts["formal_navigation"] += int(detail is not None)
+                    counts["archives"] += 1
                 counts["eligible"] += 1
                 counts["formal_migrations"] += int(migrate)
                 if apply:
                     if migrate:
-                        report._write_public_file(dest, formal_section, replace=False)
-                    report._write_public_file(
-                        page.parent / "report.css",
-                        report._report_style(),
-                        skip_unchanged=True,
-                    )
-                    report._write_public_file(page, html, skip_unchanged=True)
+                        report._write_public_file(
+                            dest,
+                            json.dumps(formal_section, ensure_ascii=False) + "\n",
+                            replace=False,
+                        )
+                    if detail:
+                        theme.save_assets(report_dir / "formal")
+                        report._write_public_file(*detail)
+                    for target, content in ((archive, archive_html), (page, html)):
+                        if content is None:
+                            continue
+                        if target.parent not in refreshed_assets:
+                            theme.save_assets(target.parent)
+                            report._write_public_file(
+                                target.parent / "report.css",
+                                report._report_style(),
+                                skip_unchanged=True,
+                            )
+                            refreshed_assets.add(target.parent)
+                        report._write_public_file(target, content, skip_unchanged=True)
                     counts["written"] += 1
                 continue
-            report._html_archive(public, path.name, report_base_url)
             counts["eligible"] += 1
             if apply:
                 report.save_report(
@@ -293,13 +424,21 @@ def main():
         action="store_true",
         help="Regenerate existing pages from saved snapshots",
     )
+    parser.add_argument(
+        "--refresh-archives",
+        action="store_true",
+        help="Also refresh existing run archives alongside --refresh-existing",
+    )
     args = parser.parse_args()
+    if args.refresh_archives and not args.refresh_existing:
+        parser.error("--refresh-archives requires --refresh-existing")
     summary = backfill(
         args.state_dir,
         args.report_dir,
         apply=args.apply,
         refresh=args.refresh,
         refresh_existing=args.refresh_existing,
+        refresh_archives=args.refresh_archives,
         report_base_url=args.report_base_url,
         archive_base_url=args.archive_base_url,
         repositories=config.load_repositories(args.repositories)
