@@ -120,7 +120,7 @@ class ReportTests(unittest.TestCase):
             "/history",
             formal_section=(
                 "### Formal verification (TLA+): Bugs found\n\n"
-                "A formal finding.\n\n"
+                "**A formal finding.** (`should_fix`, `MODEL-FOUND`, `test`)\n\n"
                 f"[Formal verification report](<{url}>)"
             ),
         )
@@ -130,6 +130,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn(f'href="{url}"', summary)
         self.assertEqual(rendered.count('id="formal-verification"'), 1)
         self.assertEqual(rendered.count("A formal finding."), 1)
+        self.assertIn("TLA+ model checking", details)
         self.assertEqual(rendered.count('class="finding-feedback"'), 4)
         formal = details.index("A formal finding.")
         self.assertLess(details.index("Approved critical"), formal)

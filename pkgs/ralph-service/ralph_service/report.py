@@ -16,7 +16,7 @@ from markdown_it import MarkdownIt
 from ralph import coverage as core_coverage, refusals
 from ralph import trace as core_trace
 
-from . import comments, config, theme
+from . import comments, config, formal_findings, theme
 
 
 REPORT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -1497,6 +1497,7 @@ def _html_report(
     verdict = formal_status(formal_section or "")
     formal_detail = ""
     if formal_section:
+        formal_section = formal_findings.annotate(formal_section, record)
         # The section is written for the PR comment; it is a top-level
         # section on this page.
         formal_detail = (
