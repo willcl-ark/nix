@@ -130,10 +130,11 @@ def review_body(
         if merge_sha
         else ""
     )
-    report_link = f" · [Review report](<{report_url}>)" if report_url else ""
+    report_link = ""
+    if report_url and f"](<{report_url}>)" not in content:
+        report_link = f" · [Review report](<{report_url}>)"
     if history_url:
         report_link += f" · [Previous reports](<{history_url}>)"
-    permalink = f"\n[permalink](<{report_url}>)\n" if report_url else ""
     marker = engine_marker(engine_identity)
     identity_marker = f"{marker}\n" if marker else ""
     case_marker = (
@@ -146,7 +147,7 @@ def review_body(
         f"{merge_marker}<!-- ralph-report:{report_id} -->\n"
         f"{case_marker}\n{content.strip()}\n\n---\n\n"
         f"PR head: [`{head_sha[:12]}`](<{code_url}/commit/{head_sha}>)"
-        f"{merge_note}{report_link}\n{permalink}"
+        f"{merge_note}{report_link}\n"
     )
 
 
