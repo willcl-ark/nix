@@ -61,6 +61,7 @@ def parse_event(bot_config, event, payload):
     if event != "pull_request" or payload.get("action") not in {
         "opened",
         "reopened",
+        "edited",
         "synchronize",
         "synchronized",
     }:
@@ -233,7 +234,9 @@ def process_job(
     resumed_failure = False
     runtime = None
     run_status = "failed"
-    base_sha = None
+    base_sha = job["base_sha"]
+    merge_sha = job["merge_sha"]
+    report_id = f"{number}-{expected_head}-{job['id']}-{job['generation']}"
     head_sha = expected_head
     merge_base = None
     expected_context = None
@@ -301,15 +304,19 @@ def process_job(
                 }
                 stage = "collect"
                 with checkout_lock(state_dir):
-                    base_sha, head_sha, review, skip = repository.collect_review(
-                        checkout,
-                        number,
-                        base_ref,
-                        expected_head,
-                        title,
-                        description,
-                        bot_config,
-                        ref_prefix=ref_prefix,
+                    pinned = (base_sha, merge_sha) if merge_sha else None
+                    base_sha, head_sha, merge_sha, review, skip = (
+                        repository.collect_review(
+                            checkout,
+                            number,
+                            base_ref,
+                            expected_head,
+                            title,
+                            description,
+                            bot_config,
+                            ref_prefix=ref_prefix,
+                            pinned_merge=pinned,
+                        )
                     )
                     if head_sha != expected_head:
                         if jobs.is_current(job):
@@ -317,13 +324,21 @@ def process_job(
                                 jobs, number, base_ref, action, engine_identity
                             )
                         raise model.StaleReview("PR head changed during fetch")
+                    if (
+                        merge_sha
+                        and not pinned
+                        and not jobs.pin_merge(job, base_sha, merge_sha)
+                    ):
+                        outcome = "lost-claim"
+                        return outcome
                     snapshot = (
                         None
                         if skip
                         else local_repository.snapshot_repository(
                             checkout,
                             base_sha,
-                            head_sha,
+                            merge_sha,
+                            pr_head_sha=head_sha,
                             submodules=bot_config.submodules,
                             experiment_shell=bot_config.experiment_shell,
                         )
@@ -336,8 +351,13 @@ def process_job(
                     review_fingerprint = review_case_fingerprint(
                         metadata, backport_evidence
                     )
-                    if forgejo.comment_matches_engine(
-                        comment, base_sha, head_sha, engine_identity, review_fingerprint
+                    if merge_sha and forgejo.comment_matches_engine(
+                        comment,
+                        base_sha,
+                        head_sha,
+                        engine_identity,
+                        review_fingerprint,
+                        merge_sha=merge_sha,
                     ):
                         jobs.complete(job)
                         outcome = "already-reviewed"
@@ -350,6 +370,7 @@ def process_job(
                         bot_config,
                         checkout,
                         head_sha,
+                        merge_sha=merge_sha,
                         github_token=github_token,
                         allow_discussions=allow_discussions,
                         git_lock=lambda: checkout_lock(state_dir),
@@ -397,8 +418,15 @@ def process_job(
                         },
                     )
                     saved = runner.run_review(case, runtime, review_engine)
-                    if saved.pop("diff_base_sha") != saved["merge_base"]:
-                        raise ValueError("service review must use the merge base")
+                    if (
+                        saved["diff_base_sha"],
+                        saved["merge_sha"],
+                        saved["head_sha"],
+                    ) != (base_sha, merge_sha, head_sha):
+                        raise ValueError(
+                            "review revisions do not match the pinned merge"
+                        )
+                    comments.prepare_locations(saved, checkout)
                 debug = runtime.attempt if runtime else debug
                 if skip:
                     saved = {
@@ -407,6 +435,7 @@ def process_job(
                         "base_sha": base_sha,
                         "head_sha": head_sha,
                         "merge_base": merge_base,
+                        "merge_sha": merge_sha,
                         "content": output.content,
                         "output": {
                             "schema_version": output.schema_version,
@@ -423,6 +452,7 @@ def process_job(
                         },
                     }
                 content = saved["content"]
+                saved["run"]["report_id"] = report_id
                 saved["run"]["repository_id"] = bot_config.repo_id
                 saved["run"]["repository"] = bot_config.repository
                 saved["run"]["review_completed_at"] = discussions._retrieved_at()
@@ -480,7 +510,6 @@ def process_job(
                 raise model.StaleReview("PR head changed before publication")
             if bot_config.report_dir is not None:
                 stage = "report"
-                report_id = f"{number}-{head_sha}-{job['id']}-{job['generation']}"
                 try:
                     filename = report.save_report(
                         bot_config.report_dir,
@@ -527,7 +556,7 @@ def process_job(
                 and engine_identity["name"] == "current"
                 and not saved["run"].get("skipped")
             ):
-                content = comments.review_comment(saved)
+                content = comments.review_comment(saved, bot_config=bot_config)
             result = "unchanged"
             if github_publication != "full":
                 stage = "publish"
@@ -539,7 +568,8 @@ def process_job(
                     base_sha,
                     head_sha,
                     content,
-                    source_base_sha=result_record["merge_base"],
+                    merge_sha=result_record["merge_sha"],
+                    report_id=report_id,
                     engine_identity=engine_identity,
                     report_url=result_record["run"].get("report_url"),
                     review_fingerprint=review_fingerprint,
@@ -615,6 +645,7 @@ def process_job(
                 "base_sha": base_sha,
                 "head_sha": expected_head,
                 "merge_base": merge_base,
+                "merge_sha": merge_sha,
                 "content": "Review failed before completion.",
                 "output": {
                     "schema_version": 1,
@@ -623,6 +654,7 @@ def process_job(
                 },
                 "run": {
                     "review_id": usage.review_id,
+                    "report_id": report_id,
                     "usage": _usage_summary(usage, debug, "usage"),
                     "status": "failed",
                     "skipped": False,
@@ -688,6 +720,7 @@ def process_job(
                         "base_sha": base_sha,
                         "head_sha": head_sha,
                         "merge_base": merge_base,
+                        "merge_sha": merge_sha,
                         "content": content or None,
                         "output": (
                             None

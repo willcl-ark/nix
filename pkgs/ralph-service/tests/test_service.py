@@ -115,6 +115,7 @@ class ServiceTests(unittest.TestCase):
             "engine": self.review_engine.identity,
             "base_sha": "b" * 40,
             "head_sha": "a" * 40,
+            "merge_sha": "d" * 40,
             "merge_base": "b" * 40,
             "content": content,
             "output": {
@@ -143,7 +144,7 @@ class ServiceTests(unittest.TestCase):
             },
         }
 
-    def post_webhook(self, *, force=False, signature=None):
+    def post_webhook(self, *, force=False, signature=None, action="opened"):
         secret = b"secret"
         server = ThreadingHTTPServer(
             ("127.0.0.1", 0),
@@ -158,7 +159,7 @@ class ServiceTests(unittest.TestCase):
         try:
             body = json.dumps(
                 {
-                    "action": "opened",
+                    "action": action,
                     "ralph_force": force,
                     "repository": {
                         "full_name": "owner/repo",
@@ -222,6 +223,49 @@ class ServiceTests(unittest.TestCase):
         restarted.release_attempt(job["id"], job["token"])
         self.assertEqual(self.post_webhook(force=True, signature="bad"), 401)
         self.assertIsNone(restarted.claim())
+
+    def test_edited_webhook_reconciles_target_branch(self):
+        self.enqueue()
+        self.assertEqual(self.post_webhook(action="edited"), 202)
+        pr = {
+            "number": 42,
+            "state": "open",
+            "base": {"ref": "release"},
+            "head": {"sha": "a" * 40},
+        }
+        with patch.object(forgejo, "forgejo_request", return_value=pr):
+            service.reconcile_next(self.jobs, self.bot_config, "token")
+        with self.jobs._connection() as db:
+            row = db.execute(
+                "SELECT base_ref FROM jobs WHERE status = 'pending'"
+            ).fetchone()
+        self.assertEqual(row["base_ref"], "release")
+
+    def test_merge_conflict_skips_analysis(self):
+        job = self.enqueue()
+        with (
+            patch.object(repository, "current_head", return_value=job["head"]),
+            patch.object(forgejo, "find_comment", return_value=None),
+            patch.object(
+                repository,
+                "collect_review",
+                return_value=(
+                    "b" * 40,
+                    job["head"],
+                    None,
+                    None,
+                    "Merge conflict with target branch",
+                ),
+            ),
+            patch.object(service.runner, "run_review") as review,
+            patch.object(forgejo, "publish_review", return_value="created") as publish,
+        ):
+            self.assertEqual(self.process(job), "created")
+        review.assert_not_called()
+        self.assertIn("Skipped: Merge conflict", publish.call_args.args[6])
+        saved = self.jobs.latest_completed_result(42)
+        self.assertTrue(saved["run"]["skipped"])
+        self.assertIsNone(saved["merge_sha"])
 
     def test_webhook_rejects_failed_persistence(self):
         with (
@@ -488,16 +532,18 @@ class ServiceTests(unittest.TestCase):
             patch.object(
                 service.repository,
                 "collect_review",
-                return_value=("b" * 40, "a" * 40, "review input", None),
+                return_value=("b" * 40, "a" * 40, "d" * 40, "review input", None),
             ),
             patch.object(
                 service.local_repository,
                 "snapshot_repository",
                 return_value=SimpleNamespace(
                     base_sha="b" * 40,
-                    head_sha="a" * 40,
+                    head_sha="d" * 40,
+                    pr_head_sha="a" * 40,
+                    commit_head_sha="a" * 40,
                     merge_base="c" * 40,
-                    diff_base_sha="c" * 40,
+                    diff_base_sha="b" * 40,
                 ),
             ),
             patch.object(
@@ -543,7 +589,7 @@ class ServiceTests(unittest.TestCase):
         ):
             self.assertEqual(self.process(retry_job), "unchanged")
             self.assertEqual(publish.call_count, 1)
-            self.assertEqual(publish.call_args.kwargs["source_base_sha"], "c" * 40)
+            self.assertEqual(publish.call_args.kwargs["merge_sha"], "d" * 40)
         self.assertIsNone(restarted.claim())
 
     def test_saved_review_with_changed_metadata_is_published_without_rerun(self):
@@ -592,7 +638,7 @@ class ServiceTests(unittest.TestCase):
             patch.object(
                 repository,
                 "collect_review",
-                return_value=("b" * 40, "a" * 40, "review", None),
+                return_value=("b" * 40, "a" * 40, "d" * 40, "review", None),
             ),
             patch.object(
                 service.local_repository,
@@ -720,7 +766,7 @@ class ServiceTests(unittest.TestCase):
             patch.object(
                 repository,
                 "collect_review",
-                return_value=("b" * 40, "a" * 40, "input", None),
+                return_value=("b" * 40, "a" * 40, "d" * 40, "input", None),
             ),
             patch.object(
                 local_repository,
@@ -901,16 +947,18 @@ class ServiceTests(unittest.TestCase):
             patch.object(
                 service.repository,
                 "collect_review",
-                return_value=("c" * 40, "a" * 40, "input", None),
+                return_value=("b" * 40, "a" * 40, "d" * 40, "input", None),
             ),
             patch.object(
                 service.local_repository,
                 "snapshot_repository",
                 return_value=SimpleNamespace(
                     base_sha="b" * 40,
-                    head_sha="a" * 40,
+                    head_sha="d" * 40,
+                    pr_head_sha="a" * 40,
+                    commit_head_sha="a" * 40,
                     merge_base="c" * 40,
-                    diff_base_sha="c" * 40,
+                    diff_base_sha="b" * 40,
                 ),
             ),
             patch.object(
@@ -957,16 +1005,18 @@ class ServiceTests(unittest.TestCase):
             patch.object(
                 repository,
                 "collect_review",
-                return_value=("b" * 40, "a" * 40, "input", None),
+                return_value=("b" * 40, "a" * 40, "d" * 40, "input", None),
             ),
             patch.object(
                 local_repository,
                 "snapshot_repository",
                 return_value=SimpleNamespace(
                     base_sha="b" * 40,
-                    head_sha="a" * 40,
+                    head_sha="d" * 40,
+                    pr_head_sha="a" * 40,
+                    commit_head_sha="a" * 40,
                     merge_base="c" * 40,
-                    diff_base_sha="c" * 40,
+                    diff_base_sha="b" * 40,
                 ),
             ),
             patch.object(
@@ -1024,16 +1074,18 @@ class ServiceTests(unittest.TestCase):
             patch.object(
                 service.repository,
                 "collect_review",
-                return_value=("b" * 40, "a" * 40, "review input", None),
+                return_value=("b" * 40, "a" * 40, "d" * 40, "review input", None),
             ),
             patch.object(
                 service.local_repository,
                 "snapshot_repository",
                 return_value=SimpleNamespace(
                     base_sha="b" * 40,
-                    head_sha="a" * 40,
+                    head_sha="d" * 40,
+                    pr_head_sha="a" * 40,
+                    commit_head_sha="a" * 40,
                     merge_base="c" * 40,
-                    diff_base_sha="c" * 40,
+                    diff_base_sha="b" * 40,
                 ),
             ),
             patch.object(
@@ -1179,12 +1231,13 @@ class WebhookTests(unittest.TestCase):
         return local_repository.RepositorySnapshot(
             checkout,
             "b" * 40,
-            "a" * 40,
-            "b" * 40,
+            "d" * 40,
+            "c" * 40,
             "b" * 40,
             files or {},
             {},
             frozenset(),
+            pr_head_sha="a" * 40,
         )
 
     def queued_job(self, *, force=False):
@@ -1242,7 +1295,8 @@ class WebhookTests(unittest.TestCase):
                 "b" * 40,
                 "a" * 40,
                 "Old review.",
-                source_base_sha="c" * 40,
+                merge_sha="d" * 40,
+                report_id="42-test",
                 engine_identity=self.review_engine.identity,
             )
         }
@@ -1262,7 +1316,7 @@ class WebhookTests(unittest.TestCase):
             patch.object(
                 repository,
                 "collect_review",
-                return_value=("b" * 40, "a" * 40, "review input", None),
+                return_value=("b" * 40, "a" * 40, "d" * 40, "review input", None),
             ),
             patch.object(
                 local_repository, "snapshot_repository", return_value=self.snapshot()
@@ -1301,31 +1355,29 @@ class WebhookTests(unittest.TestCase):
             head,
             "Finding\n\nLocation: `src/a b.cpp:12` (head).\n\n"
             "Location: src/removed.cpp:8 (base).",
-            source_base_sha="c" * 40,
+            merge_sha="d" * 40,
+            report_id="42-test",
             engine_identity=self.review_engine.identity,
             review_fingerprint="case",
             report_url="https://review.example.org/traces/report.html",
             history_url="https://review.example.org/traces/42/",
         )
-        self.assertIn(f"/src/commit/{head}/src/a%20b.cpp#L12", body)
-        self.assertIn(f"/src/commit/{'c' * 40}/src/removed.cpp#L8", body)
-        self.assertIn(f"Reviewed: [`{head[:12]}`]", body)
+        self.assertNotIn("/src/commit/", body)
+        self.assertIn(f"PR head: [`{head[:12]}`]", body)
         github_body = forgejo.review_body(
             replace(self.bot_config, github_repository="owner/repo"),
             base,
             head,
             "Location: `src/a b.cpp:12` (head).",
-            source_base_sha="c" * 40,
+            merge_sha="d" * 40,
+            report_id="42-test",
         )
+        self.assertNotIn("/blob/", github_body)
         self.assertIn(
-            f"(<https://github.com/owner/repo/blob/{head}/src/a%20b.cpp#L12>)",
+            f"PR head: [`{head[:12]}`](<https://github.com/owner/repo/commit/{head}>)",
             github_body,
         )
-        self.assertIn(
-            f"Reviewed: [`{head[:12]}`](<https://github.com/owner/repo/commit/{head}>)",
-            github_body,
-        )
-        self.assertLess(body.index("Finding"), body.index("Reviewed:"))
+        self.assertLess(body.index("Finding"), body.index("PR head:"))
         self.assertIn(
             "[Previous reports](<https://review.example.org/traces/42/>)", body
         )
@@ -1342,7 +1394,12 @@ class WebhookTests(unittest.TestCase):
         self.assertTrue(forgejo.comment_matches_head(comment, head))
         self.assertTrue(
             forgejo.comment_matches_engine(
-                comment, base, head, self.review_engine.identity, "case"
+                comment,
+                base,
+                head,
+                self.review_engine.identity,
+                "case",
+                merge_sha="d" * 40,
             )
         )
         changed_head = head[:12] + "c" * 28
@@ -1354,6 +1411,7 @@ class WebhookTests(unittest.TestCase):
                 head,
                 self.review_engine.identity,
                 "case",
+                merge_sha="d" * 40,
             )
         )
 
@@ -1366,7 +1424,8 @@ class WebhookTests(unittest.TestCase):
                 "b" * 40,
                 "a" * 40,
                 "Review",
-                source_base_sha="c" * 40,
+                merge_sha="d" * 40,
+                report_id="42-test",
                 engine_identity=self.review_engine.identity,
                 review_fingerprint=fingerprint,
             )
@@ -1382,6 +1441,7 @@ class WebhookTests(unittest.TestCase):
                     "a" * 40,
                     self.review_engine.identity,
                     service.review_case_fingerprint(changed_metadata, evidence),
+                    merge_sha="d" * 40,
                 )
             )
 
@@ -1393,7 +1453,8 @@ class WebhookTests(unittest.TestCase):
                 "b" * 40,
                 "a" * 40,
                 "Reviewed.",
-                source_base_sha="c" * 40,
+                merge_sha="d" * 40,
+                report_id="42-test",
                 engine_identity=self.review_engine.identity,
                 review_fingerprint=service.review_case_fingerprint(
                     {
@@ -1424,7 +1485,7 @@ class WebhookTests(unittest.TestCase):
             patch.object(
                 repository,
                 "collect_review",
-                return_value=("b" * 40, "a" * 40, "review input", None),
+                return_value=("b" * 40, "a" * 40, "d" * 40, "review input", None),
             ) as collect,
             patch.object(local_repository, "snapshot_repository") as snapshot,
             patch.object(pipeline, "review_with_independent_passes") as review_model,
