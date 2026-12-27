@@ -162,6 +162,8 @@ class FormalQueue:
                     number INTEGER NOT NULL,
                     head_sha TEXT NOT NULL,
                     base_sha TEXT NOT NULL,
+                    merge_sha TEXT NOT NULL,
+                    source_report_id TEXT NOT NULL,
                     pr_title TEXT NOT NULL,
                     matched_models_json TEXT NOT NULL,
                     source TEXT NOT NULL,
@@ -182,6 +184,17 @@ class FormalQueue:
                     value TEXT NOT NULL
                 );
             """)
+            db.execute("BEGIN IMMEDIATE")
+            columns = {r[1] for r in db.execute("PRAGMA table_info(formal_jobs)")}
+            if "merge_sha" not in columns:
+                db.execute("ALTER TABLE formal_jobs ADD COLUMN merge_sha TEXT")
+                db.execute("ALTER TABLE formal_jobs ADD COLUMN source_report_id TEXT")
+                db.execute(
+                    "UPDATE formal_jobs SET status = 'failed', completed_at = ?, "
+                    "error = 'No pinned merge. Request a new Ralph review.' "
+                    "WHERE status = 'pending'",
+                    (int(time.time()),),
+                )
 
     def _connect(self):
         return db_util.connect_rw(self.path, row_factory=None)
@@ -207,6 +220,8 @@ class FormalQueue:
         number,
         head_sha,
         base_sha,
+        merge_sha,
+        source_report_id,
         pr_title,
         matched_models,
         source="auto",
@@ -218,9 +233,9 @@ class FormalQueue:
             if not force:
                 existing = db.execute(
                     "SELECT id FROM formal_jobs "
-                    "WHERE repo_id = ? AND number = ? AND head_sha = ? "
+                    "WHERE repo_id = ? AND number = ? AND source_report_id = ? "
                     "AND status IN ('pending', 'running', 'complete')",
-                    (repo_id, number, head_sha),
+                    (repo_id, number, source_report_id),
                 ).fetchone()
                 if existing is not None:
                     return None
@@ -232,8 +247,8 @@ class FormalQueue:
             cursor = db.execute(
                 "INSERT INTO formal_jobs "
                 "(repo_id, number, head_sha, base_sha, pr_title, matched_models_json, "
-                "source, status, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+                "merge_sha, source_report_id, source, status, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
                 (
                     repo_id,
                     int(number),
@@ -241,6 +256,8 @@ class FormalQueue:
                     base_sha,
                     pr_title or f"Pull request #{number}",
                     json.dumps(list(matched_models)),
+                    merge_sha,
+                    source_report_id,
                     source,
                     now,
                 ),
@@ -258,7 +275,7 @@ class FormalQueue:
                 return None
             row = db.execute(
                 "SELECT id, repo_id, number, head_sha, base_sha, pr_title, "
-                "matched_models_json, source "
+                "matched_models_json, source, merge_sha, source_report_id "
                 "FROM formal_jobs WHERE status = 'pending' "
                 "ORDER BY (source != 'telegram'), id ASC LIMIT 1"
             ).fetchone()
@@ -277,6 +294,8 @@ class FormalQueue:
                 "pr_title": row[5],
                 "matched_models": json.loads(row[6]),
                 "source": row[7],
+                "merge_sha": row[8],
+                "source_report_id": row[9],
             }
 
     def complete(self, job_id, *, verdict, report_relpath, matched_models=None):
@@ -346,8 +365,8 @@ class FormalQueue:
         with closing(self._connect()) as db:
             row = db.execute(
                 "SELECT id, repo_id, number, head_sha, pr_title, matched_models_json, "
-                "status, verdict, report_relpath, error, completed_at "
-                "FROM formal_jobs WHERE id = ?",
+                "status, verdict, report_relpath, error, completed_at, "
+                "base_sha, merge_sha, source_report_id FROM formal_jobs WHERE id = ?",
                 (job_id,),
             ).fetchone()
         if row is None:
@@ -364,13 +383,18 @@ class FormalQueue:
             "report_relpath": row[8],
             "error": row[9],
             "completed_at": row[10],
+            "base_sha": row[11],
+            "merge_sha": row[12],
+            "source_report_id": row[13],
         }
 
     def superseded(self, repo_id, number):
         with closing(self._connect()) as db:
             rows = db.execute(
-                "SELECT id FROM formal_jobs WHERE repo_id = ? AND number = ? "
-                "AND status = 'superseded' ORDER BY id",
+                "SELECT id FROM formal_jobs WHERE id IN ("
+                "SELECT MAX(id) FROM formal_jobs WHERE repo_id = ? AND number = ? "
+                "AND source_report_id IS NOT NULL GROUP BY source_report_id"
+                ") AND status = 'superseded' ORDER BY id",
                 (repo_id, int(number)),
             ).fetchall()
         return [self.get(row[0]) for row in rows]
@@ -502,6 +526,19 @@ def cleanup_orphaned_runs(formal_dir, queue):
     return removed
 
 
+def _review_snapshot(parsed):
+    run = parsed.get("run") or {}
+    if not (
+        parsed.get("base_sha") and parsed.get("merge_sha") and run.get("report_id")
+    ):
+        return None
+    return {
+        "base_sha": parsed["base_sha"],
+        "merge_sha": parsed["merge_sha"],
+        "source_report_id": run["report_id"],
+    }
+
+
 def _poll_manual_requests(state_dir, queue, repositories, formal_repo_dir):
     tg_path = Path(state_dir) / "telegram.sqlite3"
     jobs_path = Path(state_dir) / "jobs.sqlite3"
@@ -521,8 +558,9 @@ def _poll_manual_requests(state_dir, queue, repositories, formal_repo_dir):
         for req_id, repo_id, number in rows:
             with closing(_readonly(jobs_path)) as jobs:
                 job = jobs.execute(
-                    "SELECT head, base_ref, review_result FROM jobs "
-                    "WHERE repo_id = ? AND number = ? AND review_result IS NOT NULL "
+                    "SELECT head, review_result FROM jobs "
+                    "WHERE repo_id = ? AND number = ? AND status = 'complete' "
+                    "AND review_result IS NOT NULL "
                     "ORDER BY id DESC LIMIT 1",
                     (repo_id, number),
                 ).fetchone()
@@ -536,26 +574,25 @@ def _poll_manual_requests(state_dir, queue, repositories, formal_repo_dir):
                     f"⚠️ Cannot run formal verification for {repo_id}#{number}: no completed Ralph review found yet.",
                 )
                 continue
-            head_sha, _, raw_result = job
+            head_sha, raw_result = job
             parsed = json.loads(raw_result)
-            base_sha = (
-                parsed.get("merge_base")
-                or parsed.get("base_sha")
-                or (parsed.get("run", {}).get("base_sha") or "")
-            )
-            pr_title = (
-                parsed.get("run", {}).get("pr_title") or f"Pull request #{number}"
-            )
-            if not base_sha:
+            snapshot = _review_snapshot(parsed)
+            if snapshot is None:
+                _insert_telegram_notice(
+                    tg,
+                    f"formal-req-missing:{req_id}",
+                    f"⚠️ {repo_id}#{number} has no pinned merge. Request a new Ralph review first.",
+                )
                 tg.execute(
                     "UPDATE formal_requests SET processed = 1 WHERE id = ?", (req_id,)
                 )
                 continue
+            pr_title = parsed["run"].get("pr_title") or f"Pull request #{number}"
             created = queue.enqueue(
                 repo_id=repo_id,
                 number=number,
                 head_sha=head_sha,
-                base_sha=base_sha,
+                **snapshot,
                 pr_title=pr_title,
                 matched_models=[],
                 source="telegram",
@@ -614,35 +651,32 @@ def _poll_completed_reviews(state_dir, queue, target_repo_id, mirror_dir):
                 or data.get("backport_assessment") is not None
             ):
                 continue
-            base_sha = (
-                parsed.get("merge_base")
-                or parsed.get("base_sha")
-                or run.get("base_sha")
-            )
-            if not base_sha:
+            snapshot = _review_snapshot(parsed)
+            if snapshot is None:
+                LOGGER.warning("Skipping review %s without a pinned merge", job_id)
                 continue
-            matched = []
-            if checkout.exists():
-                diff_u0 = subprocess.run(
-                    [
-                        "git",
-                        "-C",
-                        str(checkout),
-                        "diff",
-                        "-U0",
-                        f"{base_sha}..{head_sha}",
-                    ],
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
+            diff_u0 = subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(checkout),
+                    "diff",
+                    "-U0",
+                    f"{snapshot['base_sha']}..{snapshot['merge_sha']}",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            if diff_u0.returncode:
+                LOGGER.error(
+                    "Cannot inspect pinned merge for %s: %s",
+                    snapshot["source_report_id"],
+                    diff_u0.stderr.strip(),
                 )
-                if diff_u0.returncode == 0:
-                    matched = match_models_for_diff(fm_tmp, diff_u0.stdout)
-            if not matched and not checkout.exists():
-                changed_paths = run.get("changed_paths") or []
-                if changed_paths:
-                    matched = match_models(fm_tmp, changed_paths)
+                continue
+            matched = match_models_for_diff(fm_tmp, diff_u0.stdout)
             if not matched:
                 continue
             pr_title = run.get("pr_title") or f"Pull request #{number}"
@@ -650,7 +684,7 @@ def _poll_completed_reviews(state_dir, queue, target_repo_id, mirror_dir):
                 repo_id=repo_id,
                 number=number,
                 head_sha=head_sha,
-                base_sha=base_sha,
+                **snapshot,
                 pr_title=pr_title,
                 matched_models=matched,
                 source="auto",

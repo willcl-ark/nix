@@ -14,6 +14,7 @@ from pathlib import Path
 
 from ralph import agy, model, protocol, repository, usage
 
+from .. import comments
 from .. import report as review_report
 from .queue import (
     DEFAULT_FORMAL_REPO,
@@ -279,7 +280,7 @@ def prepare_lean_package_caches(
     return prepared
 
 
-def prepare_bitcoin_slot(slot_dir, source_repo, head_sha, base_sha):
+def prepare_bitcoin_slot(slot_dir, source_repo, merge_sha):
     """Update the persistent Bitcoin Core build slot while preserving build dirs."""
     slot_dir = Path(slot_dir)
     if not (slot_dir / ".git").exists():
@@ -296,11 +297,10 @@ def prepare_bitcoin_slot(slot_dir, source_repo, head_sha, base_sha):
         "fetch",
         "--no-tags",
         str(source_repo),
-        head_sha,
-        base_sha,
+        f"refs/ralph/merges/{merge_sha}",
         timeout=300,
     )
-    _git(slot_dir, "checkout", "--force", "--detach", head_sha, timeout=180)
+    _git(slot_dir, "checkout", "--force", "--detach", merge_sha, timeout=180)
     _git(
         slot_dir,
         "clean",
@@ -317,7 +317,7 @@ def build_pass1_prompt(
     number,
     pr_title,
     base_sha,
-    head_sha,
+    merge_sha,
     matched_models,
     diff_text,
     *,
@@ -331,7 +331,7 @@ def build_pass1_prompt(
     timeout_minutes = max(1, int(timeout_seconds) // 60)
     return f"""You are formally verifying Bitcoin Core PR #{number} ({pr_title}) using the
 bitcoin-core-formal-methods repository (your current working directory) against
-the checked-out PR branch in $BITCOIN_CORE (`{base_sha[:12]}..{head_sha[:12]}`).
+the checked-out PR merge in $BITCOIN_CORE (`{base_sha[:12]}..{merge_sha[:12]}`).
 
 ## Environment & Scope
 - `BITCOIN_CORE`, `BITCOIN_BUILD`, `SCHED_BUILD`, `NIX_ENFORCE_PURITY=0`, and a
@@ -388,7 +388,7 @@ the checked-out PR branch in $BITCOIN_CORE (`{base_sha[:12]}..{head_sha[:12]}`).
    impact, and minimal fix. A separate hostile audit pass will challenge every
    candidate against the C++ code, so only report grounded leads.
 
-## PR diff ({base_sha[:12]}..{head_sha[:12]})
+## PR diff ({base_sha[:12]}..{merge_sha[:12]})
 {diff_text}
 """
 
@@ -406,11 +406,11 @@ the pinned Bitcoin Core C++ source using your code-inspection tools (`read_file`
 `read_base_file`, `read_diff`, `search_code`, `find_paths`).
 
 For EVERY candidate ID in the input JSON, verify ALL four criteria:
-1. Exact C++ reachability: trace actual callers and preconditions on the PR head.
+1. Exact C++ reachability: trace actual callers and preconditions on the PR merge.
    Drop anything caused by model over-abstraction, missing guards, or impossible
    call sequences.
 2. Concrete trigger: confirm a real step-by-step trigger or counterexample
-   mapped to C++ file:line on the PR branch.
+   mapped to C++ file:line on the PR merge.
 3. Design-tradeoff & baseline check: compare against base (`read_base_file`).
    Drop intentional tradeoffs, unreachable defensive nits, test-only style issues,
    and pre-existing unrelated behavior unless the PR worsens or relies on it.
@@ -501,6 +501,7 @@ def run_pass2_audit(
     bitcoin_slot,
     base_sha,
     head_sha,
+    merge_sha,
     number,
     pr_title,
     pass1_output,
@@ -524,7 +525,9 @@ def run_pass2_audit(
         }
 
     started = time.monotonic()
-    snapshot = repository.snapshot_repository(bitcoin_slot, base_sha, head_sha)
+    snapshot = repository.snapshot_repository(
+        bitcoin_slot, base_sha, merge_sha, pr_head_sha=head_sha
+    )
     prompt = build_pass2_prompt(number, pr_title, pass1_output, model_patch)
     debug = {}
     answer = model.openai_review(
@@ -568,6 +571,7 @@ def run_manifest(manifest_path):
     number = int(manifest["number"])
     head_sha = manifest["head_sha"]
     base_sha = manifest["base_sha"]
+    merge_sha = manifest["merge_sha"]
     pr_title = manifest["pr_title"]
     matched_models = manifest["matched_models"]
 
@@ -589,7 +593,7 @@ def run_manifest(manifest_path):
             token_file=manifest.get("formal_repo_token_file"),
         )
         source_repo = manifest["bitcoin_source_repo"]
-        prepare_bitcoin_slot(slot_dir, source_repo, head_sha, base_sha)
+        prepare_bitcoin_slot(slot_dir, source_repo, merge_sha)
 
         subprocess.run(
             ["git", "clone", "--quiet", str(mirror_dir), str(fm_worktree)],
@@ -600,7 +604,7 @@ def run_manifest(manifest_path):
         )
 
         diff_text = _git(
-            slot_dir, "diff", f"{base_sha}..{head_sha}", timeout=120
+            slot_dir, "diff", f"{base_sha}..{merge_sha}", timeout=120
         ).stdout
         if len(diff_text) > 180_000:
             diff_text = (
@@ -610,14 +614,14 @@ def run_manifest(manifest_path):
 
         if not matched_models:
             diff_u0 = _git(
-                slot_dir, "diff", "-U0", f"{base_sha}..{head_sha}", timeout=120
+                slot_dir, "diff", "-U0", f"{base_sha}..{merge_sha}", timeout=120
             ).stdout
             matched_models = match_models_for_diff(fm_worktree, diff_u0)
             if not matched_models:
                 changed = [
                     line.strip()
                     for line in _git(
-                        slot_dir, "diff", "--name-only", f"{base_sha}..{head_sha}"
+                        slot_dir, "diff", "--name-only", f"{base_sha}..{merge_sha}"
                     ).stdout.splitlines()
                     if line.strip()
                 ]
@@ -665,7 +669,7 @@ def run_manifest(manifest_path):
             number,
             pr_title,
             base_sha,
-            head_sha,
+            merge_sha,
             matched_models,
             diff_text,
             timeout_seconds=pass1_timeout,
@@ -691,6 +695,7 @@ def run_manifest(manifest_path):
             bitcoin_slot=slot_dir,
             base_sha=base_sha,
             head_sha=head_sha,
+            merge_sha=merge_sha,
             number=number,
             pr_title=pr_title,
             pass1_output=pass1["output"],
@@ -702,8 +707,18 @@ def run_manifest(manifest_path):
 
         decisions = pass2["output"].get("decisions") or []
         surviving = [
-            d for d in decisions if d.get("disposition") in {"must_fix", "should_fix"}
+            d.copy()
+            for d in decisions
+            if d.get("disposition") in {"must_fix", "should_fix"}
         ]
+        for finding in surviving:
+            path = (finding.get("path") or "").removeprefix("./")
+            if path and finding.get("line"):
+                finding.update(
+                    comments.merge_location(
+                        slot_dir, head_sha, merge_sha, path, finding["line"]
+                    )
+                )
         dropped = [d for d in decisions if d.get("disposition") == "drop"]
         verdict = "BUGS FOUND" if surviving else "CLEAN"
 
@@ -717,6 +732,8 @@ def run_manifest(manifest_path):
             "pr_title": pr_title,
             "base_sha": base_sha,
             "head_sha": head_sha,
+            "merge_sha": merge_sha,
+            "source_report_id": manifest["source_report_id"],
             "formal_methods_rev": fm_rev,
             "matched_models": matched_models,
             "pass1_model": manifest.get("pass1_model", DEFAULT_PASS1_MODEL),

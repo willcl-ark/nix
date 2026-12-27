@@ -31,7 +31,7 @@ def _report_time(record, path):
 
 
 # Increment when the compact record or timestamp calculation changes.
-CACHE_VERSION = 4
+CACHE_VERSION = 5
 
 
 def save_history(
@@ -108,6 +108,8 @@ def _save_history(
                 "repository_url": report._safe_http_url(value.get("repository_url")),
                 "pr": pr,
                 "head": str(value.get("head") or "unknown"),
+                "base": value.get("base"),
+                "merge_sha": value.get("merge_sha"),
                 "status": str(value.get("status") or "unknown"),
                 "findings_count": len(
                     report_findings(
@@ -133,7 +135,7 @@ def _save_history(
         record["archive_url"] = (
             f"{archive_base_url.rstrip('/')}/{quote(name, safe='/._-')}"
         )
-        record["formal"] = _formal_status(report_dir, record)
+        record["formal"] = _formal_status(report_dir, record, path.stem)
         records[relative] = {"signature": signature, "record": record}
         if number is None or record["pr"] == number:
             groups[(record["repository_id"], record["pr"])].append(
@@ -191,6 +193,8 @@ def _save_history(
                 "report_url": record["report_url"],
                 "archive_url": record["archive_url"],
                 "head": record["head"],
+                "base": record["base"],
+                "merge_sha": record["merge_sha"],
                 "report_id": name,
                 "reviewed": _date(timestamp),
                 "timestamp": timestamp,
@@ -235,10 +239,12 @@ def _save_history(
     return len(groups)
 
 
-def _formal_status(report_dir, record):
-    """Formal verification outcome for a head, from its saved section heading."""
+def _formal_status(report_dir, record, report_id):
+    """Formal verification outcome for a review, from its saved section heading."""
     path = report.formal_section_path(
-        report_dir, record["repository_id"], record["pr"], record["head"]
+        report_dir,
+        record["repository_id"],
+        source_report_id=report_id,
     )
     try:
         heading = path.read_text(encoding="utf-8").partition("\n")[0]
@@ -255,6 +261,12 @@ def _page(number, records):
     for index, (timestamp, name, record) in enumerate(records):
         head = str(record.get("head") or "unknown")
         escaped_head = html.escape(head, quote=True)
+        revisions = ""
+        if record["merge_sha"]:
+            revisions = (
+                f"<br><small>Target <code>{html.escape(record['base'][:12])}</code> "
+                f"· merge <code>{html.escape(record['merge_sha'][:12])}</code></small>"
+            )
         date = _date(timestamp)
         if index == 0 and _latest_label(records):
             date += (
@@ -277,7 +289,7 @@ def _page(number, records):
         rows.append(
             f'<tr data-commit="{escaped_head}"><td>{date}</td>'
             f'<td><a href="?commit={quote(head, safe="")}"><code>'
-            f"{escaped_head}</code></a></td>"
+            f"{escaped_head}</code></a>{revisions}</td>"
             f"<td>{html.escape(str(record.get('status') or 'unknown'))}</td>"
             f"<td>{count}</td><td>{formal}</td>"
             f"<td>{review_link} · {archive_link}</td></tr>"
@@ -295,7 +307,7 @@ A saved report does not necessarily mean its review was posted.</p>
 <form><label>Commit <input name="commit" placeholder="Full SHA or prefix" aria-label="Commit hash"></label>
 <button type="submit">Filter</button> <a href="./">All reports</a></form>
 <p id="filter-status" role="status"></p>
-<div class="table-scroll"><table><thead><tr><th>Reviewed</th><th>Commit</th>
+<div class="table-scroll"><table><thead><tr><th>Reviewed</th><th>PR head</th>
 <th>Outcome</th><th>Findings</th><th>Formal</th><th>Report</th></tr></thead>
 <tbody>{"".join(rows)}</tbody></table></div>
 <noscript>Commit filtering requires JavaScript. All reports are listed above.</noscript>

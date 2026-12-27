@@ -58,6 +58,20 @@ def _make_bitcoin_repo(root):
     return repo, base_sha, head_sha
 
 
+def _make_merge(btc, base_sha, head_sha):
+    _git(btc, "checkout", "-b", "target", base_sha)
+    (btc / "target").write_text("target change")
+    _git(btc, "add", ".")
+    _git(btc, "commit", "-m", "target")
+    base_sha = _git(btc, "rev-parse", "HEAD")
+    _git(btc, "merge", "--no-edit", head_sha)
+    merge_sha = _git(btc, "rev-parse", "HEAD")
+    _git(btc, "update-ref", f"refs/ralph/merges/{merge_sha}", merge_sha)
+    _git(btc, "checkout", "main")
+    _git(btc, "branch", "-D", "target")
+    return base_sha, merge_sha
+
+
 def _make_formal_repo(root):
     repo = Path(root) / "fm-src"
     repo.mkdir()
@@ -94,14 +108,18 @@ class FormalVerificationTests(unittest.TestCase):
                 number=100,
                 head_sha="a" * 40,
                 base_sha="0" * 40,
+                merge_sha="1" * 40,
+                source_report_id="review-1",
                 pr_title="PR 100",
                 matched_models=["mempool"],
             )
             j2 = q.enqueue(
                 repo_id="core",
                 number=100,
-                head_sha="b" * 40,
-                base_sha="0" * 40,
+                head_sha="a" * 40,
+                base_sha="1" * 40,
+                merge_sha="2" * 40,
+                source_report_id="review-2",
                 pr_title="PR 100 v2",
                 matched_models=["mempool"],
             )
@@ -110,6 +128,8 @@ class FormalVerificationTests(unittest.TestCase):
                 number=200,
                 head_sha="c" * 40,
                 base_sha="0" * 40,
+                merge_sha="3" * 40,
+                source_report_id="review-3",
                 pr_title="PR 200",
                 matched_models=["mempool"],
             )
@@ -122,10 +142,82 @@ class FormalVerificationTests(unittest.TestCase):
             next_job = q.claim_next()
             self.assertEqual(next_job["id"], j3)
 
+    def test_old_pending_jobs_cannot_run_without_a_merge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "queue.sqlite3"
+            with closing(sqlite3.connect(path)) as db, db:
+                db.executescript("""
+                    CREATE TABLE formal_jobs (
+                        id, repo_id, number, head_sha, status, completed_at, error
+                    );
+                    INSERT INTO formal_jobs(status) VALUES ('pending'), ('complete');
+                """)
+            formal.FormalQueue(path)
+            with closing(sqlite3.connect(path)) as db:
+                rows = db.execute(
+                    "SELECT status, error FROM formal_jobs ORDER BY rowid"
+                ).fetchall()
+                self.assertEqual(rows[0][0], "failed")
+                self.assertIn("No pinned merge", rows[0][1])
+                self.assertEqual(rows[1], ("complete", None))
+
+    def test_pollers_use_the_completed_review_merge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            queue = formal.FormalQueue(root / "queue.sqlite3")
+            queue.set_meta("last_observed_job_id", 0)
+            fm = _make_formal_repo(root)
+            btc, ancestor, head = _make_bitcoin_repo(root)
+            # One added file is already present on the target. Only the
+            # target-to-merge diff excludes that part of the PR.
+            (btc / "target").write_text("target change")
+            _git(btc, "add", ".")
+            _git(btc, "commit", "-m", "also on target")
+            head = _git(btc, "rev-parse", "HEAD")
+            base, merge = _make_merge(btc, ancestor, head)
+            checkout = config.repository_state_dir(root, "core") / "checkout"
+            checkout.parent.mkdir(parents=True, exist_ok=True)
+            btc.rename(checkout)
+            result = {
+                "base_sha": base,
+                "merge_base": ancestor,
+                "head_sha": head,
+                "merge_sha": merge,
+                "run": {"report_id": "review-id"},
+            }
+            with closing(sqlite3.connect(root / "jobs.sqlite3")) as db, db:
+                db.execute(
+                    "CREATE TABLE jobs(id, repo_id, number, head, status, review_result)"
+                )
+                db.execute(
+                    "INSERT INTO jobs VALUES(1, 'core', 12, ?, 'complete', ?)",
+                    (head, json.dumps(result)),
+                )
+            with patch.object(
+                formal.queue, "match_models_for_diff", return_value=["mempool"]
+            ) as match:
+                (auto,) = formal._poll_completed_reviews(root, queue, "core", fm)
+            self.assertEqual(
+                match.call_args.args[1].strip(),
+                _git(checkout, "diff", "-U0", f"{base}..{merge}"),
+            )
+            store = monitor.NotificationStore(root / "telegram.sqlite3")
+            with closing(sqlite3.connect(store.path)) as db, db:
+                db.execute(
+                    "INSERT INTO formal_requests (id, repo_id, number) VALUES (1, 'core', 12)"
+                )
+            (manual,) = formal._poll_manual_requests(root, queue, {}, fm)
+            for job in (auto, manual):
+                self.assertEqual(job["source_report_id"], "review-id")
+                self.assertEqual(job["head_sha"], head)
+                self.assertEqual(job["base_sha"], base)
+                self.assertEqual(job["merge_sha"], merge)
+
     def test_run_manifest_executes_pass1_and_pass2_and_writes_artifacts(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             btc, base_sha, head_sha = _make_bitcoin_repo(root)
+            base_sha, merge_sha = _make_merge(btc, base_sha, head_sha)
             fm_src = _make_formal_repo(root)
             state_dir = root / "state"
             report_dir = root / "reports"
@@ -139,6 +231,7 @@ class FormalVerificationTests(unittest.TestCase):
                 "import json, os, sys\n"
                 "from pathlib import Path\n"
                 "msg = json.loads(sys.stdin.read().strip())\n"
+                "assert (Path(os.environ['BITCOIN_CORE']) / 'target').is_file()\n"
                 "assert msg['event'] == 'user'\n"
                 "assert os.environ['TLAC_THREADS'] == '4'\n"
                 "assert os.environ['NIX_ENFORCE_PURITY'] == '0'\n"
@@ -170,22 +263,19 @@ class FormalVerificationTests(unittest.TestCase):
                 number=36572,
                 head_sha=head_sha,
                 base_sha=base_sha,
+                merge_sha=merge_sha,
+                source_report_id="review-id",
                 pr_title="Fix mempool",
                 matched_models=["mempool"],
             )
-            queue.claim_next()
+            job = queue.claim_next()
 
             manifest = root / "manifest.json"
             manifest.write_text(
                 json.dumps(
                     {
                         "job_id": job_id,
-                        "repo_id": "core",
-                        "number": 36572,
-                        "head_sha": head_sha,
-                        "base_sha": base_sha,
-                        "pr_title": "Fix mempool",
-                        "matched_models": ["mempool"],
+                        **job,
                         "state_dir": str(state_dir),
                         "report_dir": str(report_dir),
                         "report_base_url": "https://review.fish.foo/formal",
@@ -206,7 +296,7 @@ class FormalVerificationTests(unittest.TestCase):
                             "candidate_id": "c1",
                             "disposition": "must_fix",
                             "provenance": "MODEL-FOUND",
-                            "reason": "Verified reachable on PR head",
+                            "reason": "Verified reachable on the merge",
                             "path": "src/txmempool.cpp",
                             "line": 1,
                             "trigger": "call mempool()",
@@ -217,9 +307,19 @@ class FormalVerificationTests(unittest.TestCase):
                     "summary": "1 candidate survived hostile audit.",
                 }
             )
-            with patch.object(model, "openai_review", return_value=pass2_response):
+            with patch.object(
+                model, "openai_review", return_value=pass2_response
+            ) as audit:
                 trace = formal.run_manifest(manifest)
 
+            snapshot = audit.call_args.args[2]
+            self.assertEqual(snapshot.diff_base_sha, base_sha)
+            self.assertEqual(snapshot.head_sha, merge_sha)
+            self.assertEqual(snapshot.pr_head_sha, head_sha)
+            self.assertEqual(trace["merge_sha"], merge_sha)
+            self.assertEqual(trace["head_sha"], head_sha)
+            self.assertEqual(trace["source_report_id"], "review-id")
+            self.assertEqual(trace["surviving_findings"][0]["head_line"], 1)
             self.assertEqual(trace["verdict"], "BUGS FOUND")
             self.assertEqual(len(trace["surviving_findings"]), 1)
             self.assertEqual(queue.get(job_id)["matched_models"], ["mempool"])
@@ -342,21 +442,26 @@ class FormalVerificationTests(unittest.TestCase):
         )
         head_sha = "532ffaa26d0557c149d7efee544f163fdcf84006"
         base_sha = "f739c7876b81aaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        merge_sha = "d" * 40
+        report_id = f"36149-{head_sha}-7-1"
         initial = forgejo.review_body(
             bot_cfg,
             base_sha,
             head_sha,
             "No issues found.",
-            source_base_sha=base_sha,
+            merge_sha=merge_sha,
+            report_id=report_id,
             report_url="https://review.fish.foo/traces/36149.html",
         )
-        pending_md = formal.render_formal_pending_section(bot_cfg, head_sha)
+        pending_md = formal.render_formal_pending_section(
+            bot_cfg, head_sha, base_sha, merge_sha
+        )
         with_pending = formal.merge_formal_section(initial, pending_md)
         self.assertTrue(forgejo.comment_matches_head({"body": with_pending}, head_sha))
         self.assertIn("triggered a formal verification round", with_pending)
         self.assertLess(
             with_pending.index(formal.FORMAL_SECTION_END),
-            with_pending.index("Reviewed:"),
+            with_pending.index("PR head:"),
         )
 
         job = {
@@ -364,6 +469,9 @@ class FormalVerificationTests(unittest.TestCase):
             "repo_id": "core",
             "number": 36149,
             "head_sha": head_sha,
+            "base_sha": base_sha,
+            "merge_sha": merge_sha,
+            "source_report_id": report_id,
             "matched_models": ["chainselect"],
             "status": "complete",
             "verdict": "BUGS FOUND",
@@ -381,8 +489,9 @@ class FormalVerificationTests(unittest.TestCase):
                     "disposition": "should_fix",
                     "provenance": "MODEL-FOUND",
                     "path": "src/validation.cpp",
-                    "line": 3824,
-                    "reason": "Reachable on PR head.",
+                    "line": 3825,
+                    "head_line": 3824,
+                    "reason": "Reachable on the merge.",
                     "trigger": "Re-receive pruned block",
                     "fix": "Guard nSequenceId assignment",
                 }
@@ -442,14 +551,20 @@ class FormalVerificationTests(unittest.TestCase):
             ):
                 self.assertTrue(
                     formal.update_forgejo_formal_section(
-                        repo_entry, "core", 36149, head_sha, final_md
+                        repo_entry,
+                        "core",
+                        36149,
+                        head_sha,
+                        final_md,
+                        merge_sha=merge_sha,
+                        source_report_id=report_id,
                     )
                 )
             self.assertEqual(len(patched), 1)
             self.assertEqual(patched[0][0], "PATCH")
             self.assertEqual(patched[0][1], "/issues/comments/42")
 
-            # Must not overwrite a comment belonging to a newer commit.
+            # Must not overwrite a comment belonging to a newer review of the same commit.
             patched.clear()
             with (
                 patch.object(
@@ -461,26 +576,39 @@ class FormalVerificationTests(unittest.TestCase):
             ):
                 self.assertFalse(
                     formal.update_forgejo_formal_section(
-                        repo_entry, "core", 36149, "0" * 40, final_md
+                        repo_entry,
+                        "core",
+                        36149,
+                        head_sha,
+                        final_md,
+                        merge_sha=merge_sha,
+                        source_report_id=f"36149-{head_sha}-8-1",
                     )
                 )
             self.assertEqual(patched, [])
 
-            # The review page for the head shows the same status, and keeps it
-            # when re-rendered.
+            # A different review of the same head must keep its own status.
             reports = Path(tmp) / "reports"
-            report_id = f"36149-{head_sha}-7-1"
             report.save_report(
                 reports,
                 36149,
                 {
                     "head_sha": head_sha,
+                    "base_sha": base_sha,
+                    "merge_sha": merge_sha,
                     "content": "No issues found.",
                     "engine": {"name": "current"},
                     "output": {"exports": {"findings": []}},
                     "run": {"status": "completed", "attempt": {}},
                 },
                 report_id,
+            )
+            other_id = f"36149-{head_sha}-8-1"
+            report.save_report(
+                reports,
+                36149,
+                {"head_sha": head_sha, "base_sha": "a" * 40, "merge_sha": "b" * 40},
+                other_id,
             )
             page = reports / "reports" / f"{report_id}.html"
             urls = {
@@ -504,12 +632,24 @@ class FormalVerificationTests(unittest.TestCase):
                     "https://review.fish.foo/formal",
                     review_urls=urls,
                 )
+            self.assertNotIn(
+                "Formal verification (TLA+)",
+                (reports / "reports" / f"{other_id}.html").read_text(),
+            )
+            self.assertNotIn(
+                f"{other_id}.html#formal-verification",
+                (reports / "36149" / "index.html").read_text(),
+            )
             html_text = page.read_text()
             self.assertNotIn("In progress", html_text)
             self.assertIn("<h2>Formal verification (TLA+): Clean</h2>", html_text)
             self.assertIn('href="#formal-verification"', html_text)
             self.assertIn(
                 f'{report_id}.html#formal-verification">Clean</a>',
+                (reports / "36149" / "index.html").read_text(),
+            )
+            self.assertIn(
+                f"Target <code>{base_sha[:12]}</code> · merge <code>{merge_sha[:12]}</code>",
                 (reports / "36149" / "index.html").read_text(),
             )
             self.assertIn("https://review.fish.foo/traces/36149/", html_text)
@@ -644,6 +784,8 @@ class FormalVerificationTests(unittest.TestCase):
                 number=101,
                 head_sha="a" * 40,
                 base_sha="0" * 40,
+                merge_sha="4" * 40,
+                source_report_id="review-4",
                 pr_title="Auto PR",
                 matched_models=["mempool"],
                 source="auto",
@@ -653,6 +795,8 @@ class FormalVerificationTests(unittest.TestCase):
                 number=102,
                 head_sha="b" * 40,
                 base_sha="0" * 40,
+                merge_sha="5" * 40,
+                source_report_id="review-5",
                 pr_title="Manual PR",
                 matched_models=[],
                 source="telegram",
@@ -687,6 +831,8 @@ class FormalVerificationTests(unittest.TestCase):
                 number=36149,
                 head_sha="532ffaa26d05" + "0" * 28,
                 base_sha="1" * 40,
+                merge_sha="6" * 40,
+                source_report_id="review-6",
                 pr_title="Fix nSequenceId",
                 matched_models=["chainselect"],
                 source="telegram",
@@ -703,6 +849,8 @@ class FormalVerificationTests(unittest.TestCase):
                 number=36200,
                 head_sha="2" * 40,
                 base_sha="1" * 40,
+                merge_sha="7" * 40,
+                source_report_id="review-7",
                 pr_title="Queued PR",
                 matched_models=["mempool"],
             )
@@ -815,6 +963,8 @@ class FormalVerificationTests(unittest.TestCase):
                 number=36149,
                 head_sha="a" * 40,
                 base_sha="b" * 40,
+                merge_sha="8" * 40,
+                source_report_id="review-8",
                 pr_title="Live formal job",
                 matched_models=["chainselect"],
             )

@@ -157,14 +157,8 @@ def run_coordinator(
                     )
             job = queue.claim_next()
             if job is not None:
-                repo_cfg = repositories[job["repo_id"]]
                 local_checkout = (
                     config.repository_state_dir(state_dir, job["repo_id"]) / "checkout"
-                )
-                source_repo = (
-                    str(local_checkout)
-                    if local_checkout.exists()
-                    else repo_cfg["origin"]
                 )
                 instance = f"{job['id']}-{uuid.uuid4().hex}"
                 attempt_dir = formal_dir / "attempts" / instance
@@ -176,6 +170,8 @@ def run_coordinator(
                     "number": job["number"],
                     "head_sha": job["head_sha"],
                     "base_sha": job["base_sha"],
+                    "merge_sha": job["merge_sha"],
+                    "source_report_id": job["source_report_id"],
                     "pr_title": job["pr_title"],
                     "matched_models": job["matched_models"],
                     "state_dir": str(state_dir),
@@ -185,7 +181,7 @@ def run_coordinator(
                     "formal_repo_token_file": (
                         str(formal_repo_token_file) if formal_repo_token_file else None
                     ),
-                    "bitcoin_source_repo": source_repo,
+                    "bitcoin_source_repo": str(local_checkout),
                     "openai_key_file": str(openai_key_file),
                     "openai_api_base": openai_api_base,
                     "agy_executable": str(agy_executable),

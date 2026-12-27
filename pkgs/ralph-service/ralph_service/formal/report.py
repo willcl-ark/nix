@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
 
+from ralph.final_comment import literal_excerpt
+
 from .. import config, db as db_util, delivery, forgejo, history, theme
 from .. import report as review_report
 
@@ -103,6 +105,7 @@ def render_formal_report_html(trace_data, model_patch):
     title = html.escape(trace_data["pr_title"])
     head = html.escape(trace_data["head_sha"][:12])
     base = html.escape(trace_data["base_sha"][:12])
+    merge = html.escape(trace_data["merge_sha"][:12])
     surviving = trace_data["surviving_findings"]
     dropped = trace_data["dropped_candidates"]
     pass1, pass2 = trace_data["pass1"], trace_data["pass2"]
@@ -165,7 +168,8 @@ def render_formal_report_html(trace_data, model_patch):
     )
     meta = (
         "<dl class='fields meta'>"
-        f"<dt>range</dt><dd><code>{base}..{head}</code></dd>"
+        f"<dt>PR head</dt><dd><code>{head}</code></dd>"
+        f"<dt>Target to merge</dt><dd><code>{base}..{merge}</code></dd>"
         f"<dt>matched</dt><dd>{_codes(trace_data.get('matched_models') or [])}</dd>"
         f"<dt>updated</dt><dd>{_codes(pass1['output'].get('models_updated') or [])}</dd>"
         f"<dt>pass 1</dt><dd><code>{html.escape(trace_data['pass1_model'])}</code>"
@@ -311,7 +315,7 @@ def merge_formal_section(comment_body, section_markdown):
     if start != -1 and end != -1 and start < end:
         end_pos = end + len(FORMAL_SECTION_END)
         return comment_body[:start] + block + comment_body[end_pos:]
-    footer_marker = "\n\n---\n\nReviewed:"
+    footer_marker = "\n\n---\n\nPR head:"
     footer_idx = comment_body.find(footer_marker)
     if footer_idx != -1:
         return (
@@ -323,13 +327,20 @@ def merge_formal_section(comment_body, section_markdown):
     return comment_body.rstrip() + "\n\n---\n\n" + block + "\n"
 
 
-def render_formal_pending_section(bot_config, head_sha):
+def _revision(code_url, head_sha, base_sha, merge_sha):
+    return (
+        f"merge `{merge_sha[:12]}` of [`{head_sha[:12]}`](<{code_url}/commit/{head_sha}>) "
+        f"into [`{base_sha[:12]}`](<{code_url}/commit/{base_sha}>)"
+    )
+
+
+def render_formal_pending_section(bot_config, head_sha, base_sha, merge_sha):
     code_url, _ = _code_base_url(bot_config)
-    commit_link = f"[`{head_sha[:12]}`](<{code_url}/commit/{head_sha}>)"
+    commit_link = _revision(code_url, head_sha, base_sha, merge_sha)
     return (
         "### Formal verification (TLA+): In progress\n\n"
-        f"This run has triggered a formal verification round for {commit_link}; "
-        "results will be published here upon completion."
+        f"This run has triggered a formal verification round for {commit_link}. "
+        "Results will appear here upon completion."
     )
 
 
@@ -338,13 +349,13 @@ def render_formal_completed_section(
 ):
     code_url, tree = _code_base_url(bot_config)
     head_sha = job["head_sha"]
-    commit_link = f"[`{head_sha[:12]}`](<{code_url}/commit/{head_sha}>)"
+    commit_link = _revision(code_url, head_sha, job["base_sha"], job["merge_sha"])
 
     if job.get("status") == "superseded":
         return (
             "### Formal verification (TLA+): Cancelled\n\n"
             f"Formal verification for {commit_link} was cancelled because a newer "
-            "commit was pushed; the review above is unaffected."
+            "request superseded it."
         )
     if job.get("status") != "complete":
         return (
@@ -399,7 +410,12 @@ def render_formal_completed_section(
         if isinstance(trace_data, dict)
         else []
     )
-    lines = ["### Formal verification (TLA+): Bugs found", ""]
+    lines = [
+        "### Formal verification (TLA+): Bugs found",
+        "",
+        f"Checked {commit_link}.",
+        "",
+    ]
     for finding in surviving:
         cid = finding.get("candidate_id") or ""
         title = titles.get(cid) or cid or "Formal finding"
@@ -408,9 +424,16 @@ def render_formal_completed_section(
         path = (finding.get("path") or "").removeprefix("./")
         line_no = finding.get("line")
         loc = ""
-        if path and isinstance(line_no, int) and line_no >= 1:
-            loc_url = f"{code_url}/{tree}/{head_sha}/{quote(path, safe='/')}#L{line_no}"
-            loc = f"Location: [`{path}:{line_no}`](<{loc_url}>)"
+        head_line = finding.get("head_line")
+        if path and head_line:
+            loc_url = (
+                f"{code_url}/{tree}/{head_sha}/{quote(path, safe='/')}#L{head_line}"
+            )
+            loc = f"PR head: [`{path}:{head_line}`](<{loc_url}>)"
+        elif path and line_no:
+            loc = f"Merge: `{path}:{line_no}`"
+            if finding.get("excerpt"):
+                loc += "\n\n" + literal_excerpt(finding["excerpt"])
         elif path:
             loc = f"Location: `{path}`"
         if report_url and cid:
@@ -468,7 +491,15 @@ def _has_forgejo_delivery_hold(state_dir, repo_id, number):
 
 
 def update_forgejo_formal_section(
-    repo_entry, repo_id, number, head_sha, section_markdown, *, state_dir=None
+    repo_entry,
+    repo_id,
+    number,
+    head_sha,
+    section_markdown,
+    *,
+    merge_sha,
+    source_report_id,
+    state_dir=None,
 ):
     """Patch Ralph's existing Forgejo PR comment with formal verification status."""
     token_file = repo_entry.get("forgejo_token_file")
@@ -488,9 +519,11 @@ def update_forgejo_formal_section(
         if not token:
             return False
         comment = forgejo.find_comment(bot_config, token, int(number), bot_login)
-        if not forgejo.comment_matches_head(comment, head_sha):
+        if not forgejo.comment_matches_report(
+            comment, head_sha, merge_sha, source_report_id
+        ):
             LOGGER.info(
-                "Skipping Forgejo formal update for %s#%s (%s): comment missing or head changed",
+                "Skipping Forgejo formal update for %s#%s (%s): comment missing or review changed",
                 repo_id,
                 number,
                 head_sha[:12],
@@ -521,7 +554,7 @@ def update_forgejo_formal_section(
 def _publish_formal_section(
     repo_entry, bot_config, job, section, *, report_dir, review_urls, state_dir
 ):
-    """Show formal status on the head's review pages and in Ralph's PR comment."""
+    """Show formal status on the source review and in Ralph's PR comment."""
     try:
         review_report.save_formal_section(
             report_dir,
@@ -529,6 +562,7 @@ def _publish_formal_section(
             job["number"],
             job["head_sha"],
             section,
+            source_report_id=job["source_report_id"],
             github_repository=bot_config.github_repository,
             **(review_urls or {}),
         )
@@ -555,6 +589,8 @@ def _publish_formal_section(
         job["number"],
         job["head_sha"],
         section,
+        merge_sha=job["merge_sha"],
+        source_report_id=job["source_report_id"],
         state_dir=state_dir,
     )
 
@@ -566,7 +602,9 @@ def _publish_formal_pending(
     if not repo_entry:
         return False
     bot_config = config.repository_config({**repo_entry, "repo_id": job["repo_id"]})
-    section = render_formal_pending_section(bot_config, job["head_sha"])
+    section = render_formal_pending_section(
+        bot_config, job["head_sha"], job["base_sha"], job["merge_sha"]
+    )
     return _publish_formal_section(
         repo_entry,
         bot_config,
@@ -591,6 +629,11 @@ def _publish_formal_finished(
     if not repo_entry:
         return False
     bot_config = config.repository_config({**repo_entry, "repo_id": job["repo_id"]})
+    if not job["source_report_id"]:
+        LOGGER.warning(
+            "Skipping formal publication for job %s without a source review", job["id"]
+        )
+        return False
     trace_data = None
     has_patch = False
     relpath = job.get("report_relpath") or ""
