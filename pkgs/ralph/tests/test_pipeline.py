@@ -1215,7 +1215,7 @@ class PipelineTests(unittest.TestCase):
         result = self.run_review(
             reviewer, archaeology_enabled=True, historian=historian
         )
-        self.assertIn("## Background", result)
+        self.assertIn("<summary>Background</summary>", result)
         self.assertIn("Historical incentive premise", result)
         saved = self.debug["historical_context"]["documented_rationale"][0]
         self.assertEqual(saved["source_records"][0]["content"], "Design rationale")

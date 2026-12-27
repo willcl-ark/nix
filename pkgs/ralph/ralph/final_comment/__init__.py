@@ -482,7 +482,9 @@ def _historical_context(context):
     introduction = "Ralph's summary of historical context for the behaviour affected by this change."
     if context.get("coverage", {}).get("status") != "complete":
         introduction += " The historical record reviewed here is incomplete."
-    return "\n\n".join(["## Background", introduction, *groups])
+    return "\n\n".join(
+        ["<details>\n<summary>Background</summary>", introduction, *groups, "</details>"]
+    )
 
 
 def render_github(

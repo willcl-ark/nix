@@ -43,7 +43,7 @@ class CommentTests(unittest.TestCase):
             [], historical_context=context, coverage_url="https://example.org/coverage"
         )
         self.assertLess(
-            rendered.index("Coverage details"), rendered.index("## Background")
+            rendered.index("Coverage details"), rendered.index("<summary>Background</summary>")
         )
         for text in (
             "Documented decisions",

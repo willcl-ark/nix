@@ -224,7 +224,11 @@ class ReportTests(unittest.TestCase):
             root = Path(directory)
             name = report.save_report(root, 123, result, "historical-context")
             rendered = (root / "reports" / name).read_text()
-        self.assertIn("Background", rendered)
+        self.assertIn("<details>\n<summary>Background</summary>", rendered)
+        self.assertLess(
+            rendered.index(item["claim"]),
+            rendered.index("</details>", rendered.index("<summary>Background")),
+        )
         self.assertIn(item["claim"], rendered)
         self.assertIn(item["relevance"], rendered)
         self.assertIn('href="https://example.org/discussion#comment-1"', rendered)
