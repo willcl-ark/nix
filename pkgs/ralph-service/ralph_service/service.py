@@ -447,6 +447,7 @@ def process_job(
                             "status": "completed",
                             "metrics": {},
                             "skipped": True,
+                            "merge_conflict": skip == repository.MERGE_CONFLICT,
                             "usage": usage.summary(),
                             "attempt": debug,
                         },

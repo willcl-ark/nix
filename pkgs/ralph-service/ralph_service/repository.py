@@ -9,6 +9,9 @@ from ralph import repository as local
 from . import github
 
 
+MERGE_CONFLICT = "Merge conflict with target branch"
+
+
 class FetchError(Exception):
     """Required remote acquisition failed before model execution."""
 
@@ -146,7 +149,7 @@ def collect_review(
                 actual_head,
                 None,
                 None,
-                "Merge conflict with target branch",
+                MERGE_CONFLICT,
             )
     else:
         ref = f"refs/ralph/merges/{merge_sha}"

@@ -265,6 +265,7 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("Skipped: Merge conflict", publish.call_args.args[6])
         saved = self.jobs.latest_completed_result(42)
         self.assertTrue(saved["run"]["skipped"])
+        self.assertTrue(saved["run"]["merge_conflict"])
         self.assertIsNone(saved["merge_sha"])
 
     def test_webhook_rejects_failed_persistence(self):
