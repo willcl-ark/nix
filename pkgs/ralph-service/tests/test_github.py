@@ -15,6 +15,8 @@ class GitHubTests(unittest.TestCase):
             "schema_version": 1,
             "base_sha": "b" * 40,
             "merge_base": "c" * 40,
+            "merge_sha": "d" * 40,
+            "merge_locations": {"src/test.cpp:5": {"head_line": 4}},
             "head_sha": "a" * 40,
             "run": {"report_url": "https://review.example/report.html"},
             "output": {
@@ -161,16 +163,17 @@ class GitHubTests(unittest.TestCase):
         body = args[3]["body"]
         for included in (
             "Edited title",
-            "src/test.cpp:5",
+            "src/test.cpp:4",
+            f"merge `{result['merge_sha'][:12]}`",
             "https://review.example/report.html",
-            f"https://github.com/owner/repo/blob/{result['head_sha']}/src/test.cpp#L5",
+            f"https://github.com/owner/repo/blob/{result['head_sha']}/src/test.cpp#L4",
         ):
             self.assertIn(included, body)
         for excluded in ("Original", "Minor", "Edited body"):
             self.assertNotIn(excluded, body)
         self.assertLess(body.index("Edited summary"), body.index("Edited title"))
 
-    def test_base_location_uses_reviewed_merge_base(self):
+    def test_base_location_uses_reviewed_target(self):
         result = self.result()
         result["output"]["exports"]["findings"][0]["side"] = "base"
         with patch.object(
@@ -186,8 +189,8 @@ class GitHubTests(unittest.TestCase):
         ) as request:
             self.assertEqual(self.publish(result), "created")
         body = request.call_args.args[3]["body"]
-        self.assertIn(f"/blob/{result['merge_base']}/src/test.cpp#L5", body)
-        self.assertNotIn(f"/blob/{result['base_sha']}/", body)
+        self.assertIn(f"/blob/{result['base_sha']}/src/test.cpp#L5", body)
+        self.assertNotIn(f"/blob/{result['merge_base']}/", body)
 
     def test_full_review_updates_same_comment_and_includes_minor_and_design(self):
         result = self.result("suggestion")
@@ -234,8 +237,8 @@ class GitHubTests(unittest.TestCase):
             "Minor",
             "Design concern",
             "coverage was incomplete",
-            f"/blob/{result['merge_base']}/src/old.cpp#L9",
-            f"/blob/{result['head_sha']}/src/test.cpp#L5",
+            f"/blob/{result['base_sha']}/src/old.cpp#L9",
+            f"/blob/{result['head_sha']}/src/test.cpp#L4",
         ):
             self.assertIn(expected, body)
 
@@ -252,6 +255,9 @@ class GitHubTests(unittest.TestCase):
                     "failed" if status == "failed" else "completed"
                 )
                 result["run"]["skipped"] = status == "skipped"
+                if status == "skipped":
+                    result["merge_sha"] = None
+                    result["run"]["merge_conflict"] = True
                 if status == "unavailable":
                     result["output"]["exports"].pop("findings")
                 result["run"]["attempt"] = {"error": "credential=private"}
@@ -267,6 +273,8 @@ class GitHubTests(unittest.TestCase):
                 )
                 body = request.call_args.args[3]["body"]
                 self.assertIn(status, body.lower())
+                if status == "skipped":
+                    self.assertIn("conflicts with the target branch", body)
                 self.assertIn(result["head_sha"], body)
                 self.assertIn("Attempt report", body)
                 self.assertIn(result["run"]["report_url"], body)
@@ -366,6 +374,9 @@ class GitHubTests(unittest.TestCase):
                     "failed" if status == "failed" else "completed"
                 )
                 result["run"]["skipped"] = status == "skipped"
+                if status == "skipped":
+                    result["merge_sha"] = None
+                    result["run"]["merge_conflict"] = True
                 if status == "unavailable":
                     result["output"]["exports"] = {}
                 with patch.object(

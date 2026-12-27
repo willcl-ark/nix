@@ -4,7 +4,9 @@ import unittest
 from html.parser import HTMLParser
 from pathlib import Path
 
-from ralph_service import report, trace
+from ralph import repository
+
+from ralph_service import comments, report, trace
 
 
 class ReportTests(unittest.TestCase):
@@ -40,6 +42,63 @@ class ReportTests(unittest.TestCase):
                 },
             },
         }
+
+    def test_merge_source_links_and_formal_sections_are_pinned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repository.git(root, "init")
+            repository.git(root, "config", "user.name", "Test")
+            repository.git(root, "config", "user.email", "test@example.com")
+            path = root / "src/example.cpp"
+            path.parent.mkdir()
+            path.write_text("line from PR\nrepeated\nrepeated\n")
+            repository.git(root, "add", ".")
+            repository.git(root, "commit", "-qm", "PR")
+            head = repository.git(root, "rev-parse", "HEAD").strip()
+            path.write_text(
+                "merged <only> [link](url)\nline from PR\nrepeated\nrepeated\n"
+            )
+            repository.git(root, "commit", "-qam", "Merge")
+            merge = repository.git(root, "rev-parse", "HEAD").strip()
+            result = self.review_result("Approved explanation.")
+            result.update(
+                head_sha=head, merge_sha=merge, base_sha="b" * 40, merge_base="c" * 40
+            )
+            findings = result["output"]["exports"]["findings"]
+            findings[0]["line"] = 2
+            findings.append(dict(findings[0], id="finding:2", line=1))
+            findings.append(dict(findings[0], id="finding:3", line=3))
+            comments.prepare_locations(result, root)
+            self.assertEqual(
+                result["merge_locations"]["src/example.cpp:3"],
+                {"head_line": None, "excerpt": "repeated"},
+            )
+            first = f"12-{head}-1-1"
+            second = f"12-{head}-2-1"
+            for name in (first, second):
+                report.save_report(
+                    root, 12, result, name, github_repository="owner/repo"
+                )
+            report.save_formal_section(
+                root,
+                "core",
+                12,
+                head,
+                "### Formal status",
+                source_report_id=first,
+                report_base_url="/reports",
+                archive_base_url="/archive",
+            )
+            html = (root / "reports" / f"{first}.html").read_text()
+            self.assertIn(merge[:12], html)
+            self.assertIn("src/example.cpp:3 · <code>repeated</code> (merge)", html)
+            self.assertIn(f"/blob/{head}/src/example.cpp#L1", html)
+            self.assertNotIn(f"/blob/{head}/src/example.cpp#L2", html)
+            self.assertIn("merged &lt;only&gt; [link](url)", html)
+            self.assertIn("Formal status", html)
+            self.assertNotIn(
+                "Formal status", (root / "reports" / f"{second}.html").read_text()
+            )
 
     def test_historical_context_is_projected_and_rendered_with_safe_links(self):
         result = self.review_result("Approved explanation.")

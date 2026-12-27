@@ -16,7 +16,7 @@ from markdown_it import MarkdownIt
 from ralph import coverage as core_coverage, refusals
 from ralph import trace as core_trace
 
-from . import config, theme
+from . import comments, config, theme
 
 
 REPORT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -629,20 +629,8 @@ def _public_concept_brief(assessment):
 
 
 def _provisional_findings(debug):
-    stages = debug.get("stages") or {}
-    verifier = stages.get("verifier") or {}
-    judge = stages.get("judge") or {}
-    if verifier.get("status") != "completed" or judge.get("status") not in {
-        "failed",
-        "invalid",
-    }:
-        return []
-    # These decisions have passed protocol validation. Raw model output has not.
     return [
-        _filtered(decision["finding"], FINDING_FIELDS)
-        for decision in verifier.get("decisions", [])
-        if decision.get("disposition") == "supported"
-        and isinstance(decision.get("finding"), dict)
+        _filtered(item, FINDING_FIELDS) for item in comments.provisional_findings(debug)
     ]
 
 
@@ -673,6 +661,9 @@ def _public_record(
         if isinstance((result.get("run") or {}).get("pr_title"), str)
         else None,
         "base": result.get("base_sha"),
+        "merge_sha": result.get("merge_sha"),
+        "merge_conflict": (result.get("run") or {}).get("merge_conflict", False),
+        "merge_base": result.get("merge_base"),
         "head": result.get("head_sha"),
         "review": result.get("content", ""),
         "engine": {
@@ -681,7 +672,7 @@ def _public_record(
         "findings_export_status": "supported"
         if findings is not None
         else "unsupported",
-        "findings": findings,
+        "findings": comments.located_findings(result, findings),
         "review_memory": core_trace.review_memory_export(result),
         "actionable": (
             (result.get("output", {}).get("exports", {}) or {}).get("actionable")
@@ -749,7 +740,9 @@ def _public_record(
         record["historical_context"] = _public_historical_context(debug)
         record["draft"] = (debug.get("routing") or {}).get("mode") == "draft"
         record["finding_attribution"] = _public_attribution(debug)
-        record["provisional_findings"] = _provisional_findings(debug)
+        record["provisional_findings"] = comments.located_findings(
+            result, _provisional_findings(debug)
+        )
         record["decisions"] = _public_decisions(debug)
         record["challenges"] = _public_challenges(debug)
     return record
@@ -1299,7 +1292,8 @@ def _html_archive(record, json_name, report_url):
     }</p>
 {outcome}
 <p>{_pr_link(record)} at <code>{_escape(record["head"])}</code><br>
-Base: <code>{_escape(record["base"])}</code></p>
+Target: <code>{_escape(record["base"])}</code>
+{_merge_metadata(record, full=True)}</p>
 {profile}
 <p><a href="{_escape(json_name)}" download>Download run JSON</a></p>
 <p><a href="{_escape(record["pr"])}/">Previous runs</a> · <a href="{
@@ -1342,6 +1336,18 @@ def _source_repository_url(record):
     ):
         return f"https://github.com/{upstream}"
     return _safe_http_url(record.get("repository_url"))
+
+
+def _merge_metadata(record, *, full=False):
+    merge = record.get("merge_sha")
+    if not merge:
+        return ""
+    if full:
+        return (
+            f"<br>Merge: <code>{_escape(merge)}</code>"
+            f"<br>Merge base: <code>{_escape(record.get('merge_base'))}</code>"
+        )
+    return f" · Merge: <code>{_escape(merge[:12])}</code>"
 
 
 def _commit_link(record, sha):
@@ -1460,7 +1466,9 @@ def _html_report(
 
     concept = record.get("concept_assessment") or {}
     backport = record.get("backport_assessment")
-    if record.get("findings_export_status") != "supported":
+    if record.get("merge_conflict"):
+        review = "Review skipped because the PR conflicts with the target branch."
+    elif record.get("findings_export_status") != "supported":
         review = "No approved findings export is available. See the Run archive."
         if failed:
             review = "Review failed. " + review
@@ -1476,6 +1484,7 @@ def _html_report(
             verification_failed=failed,
             failure_reason=_failure_reason(record, verification) if failed else None,
             repository_url=_source_repository_url(record),
+            tree="blob" if record.get("github_repository") else "src/commit",
             base_sha=record.get("base"),
             head_sha=record["head"],
             coverage_url=archive_url + "#coverage",
@@ -1502,6 +1511,7 @@ def _html_report(
             + render_report(
                 provisional,
                 repository_url=_source_repository_url(record),
+                tree="blob" if record.get("github_repository") else "src/commit",
                 base_sha=record.get("base"),
                 head_sha=record["head"],
             )
@@ -1557,7 +1567,7 @@ def _html_report(
 </header>
 <main data-feedback-url="{_escape(feedback_url)}">{content}</main>
 <footer>
-<p class="report-metadata">Head: {_commit_link(record, record.get("head"))} · Base: {_commit_link(record, record.get("base"))}<br>
+<p class="report-metadata">PR head: {_commit_link(record, record.get("head"))} · Target: {_commit_link(record, record.get("base"))}{_merge_metadata(record)}<br>
 {"Run ended" if failed else "Completed"}: {_escape(record.get("review_completed_at") or "unknown")}</p>
 <p><a href="{_escape(archive_url)}">Run archive</a> · <a href="{_escape(history_url)}">Previous runs</a></p>
 </footer>
@@ -1658,14 +1668,16 @@ def _write_public_file(path, content, *, replace=True, skip_unchanged=False):
         raise
 
 
-def formal_section_path(report_root, repository_id, number, head_sha):
-    """Path of the formal verification status shown on a head's review pages."""
+def formal_section_path(report_root, repository_id, *, source_report_id):
+    """Bind a formal result to one run even when several runs share a PR head."""
+    if not REPORT_ID.fullmatch(source_report_id):
+        raise ValueError("invalid source report id")
     return (
         Path(report_root)
         / "formal"
         / "sections"
         / repository_id
-        / f"{int(number)}-{head_sha}.md"
+        / f"{source_report_id}.md"
     )
 
 
@@ -1676,32 +1688,36 @@ def save_formal_section(
     head_sha,
     markdown,
     *,
+    source_report_id,
     github_repository=None,
     report_base_url=None,
     archive_base_url=None,
 ):
-    """Record formal verification status and re-render the head's review pages."""
-    if not re.fullmatch(r"[0-9a-f]{40}", head_sha):
-        raise ValueError("head_sha must be a full commit id")
-    path = formal_section_path(report_root, repository_id, number, head_sha)
+    """Update only the report that requested verification."""
+    if not re.fullmatch(r"[0-9a-f]{40}", head_sha) or not source_report_id.startswith(
+        f"{int(number)}-{head_sha}-"
+    ):
+        raise ValueError("source report does not match PR head")
+    path = formal_section_path(
+        report_root, repository_id, source_report_id=source_report_id
+    )
     path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     _write_public_file(path, markdown.strip() + "\n", skip_unchanged=True)
     if not report_base_url or not archive_base_url:
         return
     subdir = config.RepositoryPaths(Path("."), repository_id).report_subdir(report_root)
-    for json_path in sorted(subdir.glob(f"{int(number)}-{head_sha}-*.json")):
-        if REPORT_ID.fullmatch(json_path.stem):
-            save_report(
-                report_root,
-                number,
-                {},
-                json_path.stem,
-                repository_id=repository_id,
-                github_repository=github_repository,
-                report_base_url=report_base_url,
-                archive_base_url=archive_base_url,
-                refresh=True,
-            )
+    if (subdir / f"{source_report_id}.json").is_file():
+        save_report(
+            report_root,
+            number,
+            {},
+            source_report_id,
+            repository_id=repository_id,
+            github_repository=github_repository,
+            report_base_url=report_base_url,
+            archive_base_url=archive_base_url,
+            refresh=True,
+        )
 
 
 def save_report(
@@ -1763,7 +1779,7 @@ def save_report(
     record = json.loads(json_path.read_text(encoding="utf-8"))
     try:
         formal_section = formal_section_path(
-            root, repository_id, record["pr"], record["head"]
+            root, repository_id, source_report_id=report_id
         ).read_text(encoding="utf-8")
     except FileNotFoundError:
         formal_section = None

@@ -8,7 +8,7 @@ import urllib.error
 from ralph.final_comment import render_github
 from ralph import trace
 
-from .comments import review_comment
+from .comments import located_findings, review_comment
 
 MARKER_PREFIX = "<!-- ralph-major:"
 MENTION = re.compile(r"(?<!\w)@(?=[A-Za-z0-9])")
@@ -222,6 +222,8 @@ def publish_review(
                 "unverified": "The findings did not pass all required verification checks.",
                 "unavailable": "The attempt did not provide a verifiable findings export.",
             }[status]
+            if result["run"].get("merge_conflict"):
+                reason = "The PR conflicts with the target branch."
             body = (
                 f"{marker}\n\nReview {status} for `{result['head_sha'][:12]}`. "
                 f"{reason} No findings are published for this attempt."
@@ -254,21 +256,26 @@ def publish_review(
         repository_url = f"https://github.com/{repository}"
         if publication == "major-only":
             content = render_github(
-                findings,
+                located_findings(result, findings),
                 head_sha=result["head_sha"],
                 report_url=report_url,
                 has_retained=bool(retained),
                 comment_format=comment_format,
                 repository_url=repository_url,
-                base_sha=result["merge_base"],
+                base_sha=result["base_sha"],
                 review_tier=tier,
             )
         else:
             content = review_comment(result, repository_url=repository_url)
             content += (
-                f"\n\n---\n\nReviewed: [`{result['head_sha'][:12]}`]"
+                f"\n\n---\n\nPR head: [`{result['head_sha'][:12]}`]"
                 f"(<{repository_url}/commit/{result['head_sha']}>)"
                 f" · [Review report](<{report_url}>)"
+            )
+        if result.get("merge_sha"):
+            content += (
+                f" · target [`{result['base_sha'][:12]}`](<{repository_url}/commit/{result['base_sha']}>)"
+                f" · merge `{result['merge_sha'][:12]}`"
             )
         return marker + "\n\n" + content
 

@@ -1,7 +1,6 @@
 """Forgejo API client, PR metadata reads, and review comment publication."""
 
 import json
-import re
 import urllib.request
 
 from . import config
@@ -112,7 +111,8 @@ def review_body(
     head_sha,
     content,
     *,
-    source_base_sha,
+    merge_sha,
+    report_id,
     report_url=None,
     history_url=None,
     engine_identity=None,
@@ -122,24 +122,13 @@ def review_body(
     # code links point at the upstream GitHub repository when there is one.
     if bot_config.github_repository:
         code_url = f"https://github.com/{bot_config.github_repository}"
-        tree = "blob"
     else:
         code_url = bot_config.repository_url.rstrip("/")
-        tree = "src/commit"
-
-    def location_link(match):
-        path, line, side = match.groups()
-        revision = source_base_sha if side == "base" else head_sha
-        url = (
-            f"{code_url}/{tree}/{revision}/{urllib.parse.quote(path, safe='/')}#L{line}"
-        )
-        return f"Location: [`{path}:{line}`](<{url}>) ({side})."
-
-    content = re.sub(
-        r"^Location: `?([^`\n]+):(\d+)`? \((base|head)\)\.$",
-        location_link,
-        content.strip(),
-        flags=re.MULTILINE,
+    merge_marker = f"<!-- ralph-merge:{merge_sha} -->\n" if merge_sha else ""
+    merge_note = (
+        f" · target [`{base_sha[:12]}`](<{code_url}/commit/{base_sha}>) · merge `{merge_sha[:12]}`"
+        if merge_sha
+        else ""
     )
     report_link = f" · [Review report](<{report_url}>)" if report_url else ""
     if history_url:
@@ -154,9 +143,10 @@ def review_body(
         f"{bot_config.comment_marker}\n"
         f"{identity_marker}<!-- ralph-base:{base_sha} -->\n"
         f"<!-- ralph-head:{head_sha} -->\n"
-        f"{case_marker}\n{content}\n\n---\n\n"
-        f"Reviewed: [`{head_sha[:12]}`](<{code_url}/commit/{head_sha}>)"
-        f"{report_link}\n{permalink}"
+        f"{merge_marker}<!-- ralph-report:{report_id} -->\n"
+        f"{case_marker}\n{content.strip()}\n\n---\n\n"
+        f"PR head: [`{head_sha[:12]}`](<{code_url}/commit/{head_sha}>)"
+        f"{merge_note}{report_link}\n{permalink}"
     )
 
 
@@ -168,8 +158,18 @@ def comment_matches_head(comment, head_sha):
     )
 
 
+def comment_matches_report(comment, head_sha, merge_sha, source_report_id):
+    if not comment_matches_head(comment, head_sha):
+        return False
+    lines = comment["body"].splitlines()[:6]
+    return (
+        f"<!-- ralph-merge:{merge_sha} -->" in lines
+        and f"<!-- ralph-report:{source_report_id} -->" in lines
+    )
+
+
 def comment_matches_engine(
-    comment, base_sha, head_sha, engine_identity, review_fingerprint=None
+    comment, base_sha, head_sha, engine_identity, review_fingerprint=None, *, merge_sha
 ):
     if comment is None:
         return False
@@ -177,6 +177,7 @@ def comment_matches_engine(
     lines = [line.strip() for line in comment.get("body", "").splitlines()[:5]]
     return (
         expected in lines
+        and f"<!-- ralph-merge:{merge_sha} -->" in lines
         and f"<!-- ralph-base:{base_sha} -->" in lines
         and f"<!-- ralph-head:{head_sha} -->" in lines
         and (
@@ -214,7 +215,8 @@ def publish_review(
     head_sha,
     content,
     *,
-    source_base_sha,
+    merge_sha,
+    report_id,
     is_current,
     delivery,
     engine_identity=None,
@@ -233,7 +235,8 @@ def publish_review(
             base_sha,
             head_sha,
             content,
-            source_base_sha=source_base_sha,
+            merge_sha=merge_sha,
+            report_id=report_id,
             report_url=report_url,
             history_url=(
                 f"{bot_config.archive_base_url}/{repository_path}{number}/"

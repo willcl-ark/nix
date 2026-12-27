@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from ralph import repository as local_repository
 from ralph_service import (
+    comments,
     config,
     delivery,
     discussions,
@@ -75,6 +76,44 @@ class BotTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "invalid pull request$"):
                 forgejo.pull_request_context(self.bot_config, "token", 36670)
 
+    def test_forgejo_links_mapped_lines_and_matches_exact_review(self):
+        head, target, merge = "a" * 40, "b" * 40, "c" * 40
+        finding = {
+            "path": "src/a b.cpp",
+            "line": 12,
+            "side": "head",
+            "severity": "minor",
+            "title": "Issue",
+            "summary": "Example.",
+        }
+        result = {
+            "schema_version": 1,
+            "run": {},
+            "head_sha": head,
+            "base_sha": target,
+            "merge_sha": merge,
+            "merge_locations": {"src/a b.cpp:12": {"head_line": 7}},
+            "output": {
+                "schema_version": 1,
+                "exports": {"findings": [finding, dict(finding, side="base")]},
+            },
+        }
+        content = comments.review_comment(result, bot_config=self.bot_config)
+        self.assertIn(f"/src/commit/{head}/src/a%20b.cpp#L7", content)
+        self.assertIn(f"/src/commit/{target}/src/a%20b.cpp#L12", content)
+        body = forgejo.review_body(
+            self.bot_config, target, head, content, merge_sha=merge, report_id="42-test"
+        )
+        self.assertTrue(
+            forgejo.comment_matches_report({"body": body}, head, merge, "42-test")
+        )
+        self.assertFalse(
+            forgejo.comment_matches_report({"body": body}, head, merge, "42-other")
+        )
+        self.assertFalse(
+            forgejo.comment_matches_report({"body": body}, head, target, "42-test")
+        )
+
     def test_publication_rechecks_generation_after_comment_lookup(self):
         current = True
 
@@ -96,7 +135,8 @@ class BotTests(unittest.TestCase):
                 "b" * 40,
                 "a" * 40,
                 "Review",
-                source_base_sha="c" * 40,
+                merge_sha="d" * 40,
+                report_id="42-run",
                 is_current=lambda: current,
                 delivery=self.session(),
             )
@@ -127,7 +167,8 @@ class BotTests(unittest.TestCase):
                     "b" * 40,
                     "a" * 40,
                     "Review",
-                    source_base_sha="c" * 40,
+                    merge_sha="d" * 40,
+                    report_id="42-run",
                     expected_context=context,
                     is_current=lambda: True,
                     delivery=self.session(),
@@ -164,7 +205,8 @@ class BotTests(unittest.TestCase):
                     "b" * 40,
                     "a" * 40,
                     "Review",
-                    source_base_sha="c" * 40,
+                    merge_sha="d" * 40,
+                    report_id="42-run",
                     expected_context=context,
                     is_current=lambda: True,
                     delivery=self.session(),
@@ -218,9 +260,9 @@ class BotTests(unittest.TestCase):
                 bot_config,
                 ref_prefix=first_prefix,
             )
-            self.assertIsNone(first[3])
+            self.assertIsNone(first[4])
             first_snapshot = local_repository.snapshot_repository(
-                checkout, first[0], first[1]
+                checkout, first[0], first[2], pr_head_sha=first[1]
             )
             second = repository.collect_review(
                 checkout,
@@ -232,9 +274,9 @@ class BotTests(unittest.TestCase):
                 bot_config,
                 ref_prefix=second_prefix,
             )
-            self.assertIsNone(second[3])
+            self.assertIsNone(second[4])
             second_snapshot = local_repository.snapshot_repository(
-                checkout, second[0], second[1]
+                checkout, second[0], second[2], pr_head_sha=second[1]
             )
             local_repository.git(checkout, "update-ref", "refs/ralph/head", base)
 
@@ -249,7 +291,7 @@ class BotTests(unittest.TestCase):
                 local_repository.read_diff(
                     checkout,
                     first_snapshot.changed_paths,
-                    first_snapshot.merge_base,
+                    first_snapshot.diff_base_sha,
                     first_snapshot.head_sha,
                     "code.cpp",
                     1,
@@ -591,7 +633,8 @@ class BotTests(unittest.TestCase):
                 "b" * 40,
                 "a" * 40,
                 content,
-                source_base_sha="c" * 40,
+                merge_sha="d" * 40,
+                report_id="42-run",
                 is_current=lambda: True,
                 delivery=session,
             )
@@ -632,7 +675,8 @@ class BotTests(unittest.TestCase):
                 "b" * 40,
                 "a" * 40,
                 content,
-                source_base_sha="c" * 40,
+                merge_sha="d" * 40,
+                report_id="42-run",
                 is_current=lambda: True,
                 delivery=session,
             )
@@ -680,7 +724,8 @@ class BotTests(unittest.TestCase):
                     self.bot_config,
                     *args,
                     "First review.",
-                    source_base_sha="c" * 40,
+                    merge_sha="d" * 40,
+                    report_id="42-run",
                     is_current=lambda: True,
                     delivery=self.session(),
                 ),
@@ -691,7 +736,8 @@ class BotTests(unittest.TestCase):
                     self.bot_config,
                     *args,
                     "First review.",
-                    source_base_sha="c" * 40,
+                    merge_sha="d" * 40,
+                    report_id="42-run",
                     is_current=lambda: True,
                     delivery=self.session(),
                 ),
@@ -702,7 +748,8 @@ class BotTests(unittest.TestCase):
                     self.bot_config,
                     *args,
                     "Updated review.",
-                    source_base_sha="c" * 40,
+                    merge_sha="d" * 40,
+                    report_id="42-run",
                     is_current=lambda: True,
                     delivery=self.session(),
                 ),

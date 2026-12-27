@@ -33,7 +33,17 @@ def severity_label(severity):
     return f"{symbol} {severity.capitalize()}"
 
 
-def source_location(finding, repository_url=None, base_sha=None, head_sha=None):
+def literal_excerpt(excerpt):
+    """Keep code literal even when it contains Markdown or backticks."""
+    fence = "`"
+    while fence in excerpt:
+        fence += "`"
+    return f"{fence} {excerpt} {fence}"
+
+
+def source_location(
+    finding, repository_url=None, base_sha=None, head_sha=None, *, tree="blob"
+):
     path = finding.get("path", "")
     line = finding.get("line", "")
     label = f"{path}:{line}"
@@ -44,8 +54,15 @@ def source_location(finding, repository_url=None, base_sha=None, head_sha=None):
             f"parent of {finding['commit'][:12]}" if finding.get("parent") else "commit"
         )
         label += f" at {revision[:12]} ({context})"
+    elif "merge_location" in finding:
+        location = finding["merge_location"]
+        line = location.get("head_line")
+        if not line:
+            excerpt = location.get("excerpt")
+            return f"{label} · {literal_excerpt(excerpt)}" if excerpt else label
+        label = f"{path}:{line}"
     if repository_url and revision and path:
-        url = f"{repository_url}/blob/{quote(revision, safe='')}/{quote(path, safe='/')}#L{line}"
+        url = f"{repository_url}/{tree}/{quote(revision, safe='')}/{quote(path, safe='/')}#L{line}"
         return f"[{label}](<{url}>)"
     return label
 
@@ -175,13 +192,19 @@ def _history_list(entries):
     )
 
 
+def _location_side(finding):
+    if "merge_location" in finding and not finding["merge_location"].get("head_line"):
+        return "merge"
+    return finding.get("side", "head")
+
+
 def _brief_finding(finding, comment_format, location=None):
     return Template(comment_format["brief_finding"]).substitute(
         severity=severity_label(finding["severity"]),
         title=finding.get("presented_title") or finding["title"],
         summary=finding.get("presented_summary") or finding["summary"],
         location=location or f"{finding.get('path', '')}:{finding.get('line', '')}",
-        side=finding.get("side", "head"),
+        side=_location_side(finding),
     )
 
 
@@ -199,6 +222,7 @@ def render(
     head_sha=None,
     repository_url=None,
     base_sha=None,
+    tree="blob",
     draft=False,
 ):
     """Render a bounded PR comment using the approved finding summaries."""
@@ -221,7 +245,9 @@ def render(
                 _brief_finding(
                     finding,
                     comment_format,
-                    source_location(finding, repository_url, base_sha, head_sha)
+                    source_location(
+                        finding, repository_url, base_sha, head_sha, tree=tree
+                    )
                     if repository_url
                     else None,
                 )
@@ -288,6 +314,7 @@ def render_report(
     coverage_url=None,
     repository_url=None,
     base_sha=None,
+    tree="blob",
     failure_reason=None,
     finding_prefix=None,
     finding_suffix=None,
@@ -314,7 +341,9 @@ def render_report(
     def finding_content(finding):
         summary = finding.get("presented_summary") or finding["summary"]
         body = finding.get("presented_body") or finding.get("body", "")
-        location = source_location(finding, repository_url, base_sha, head_sha)
+        location = source_location(
+            finding, repository_url, base_sha, head_sha, tree=tree
+        )
         if not body or body == summary:
             return _brief_finding(finding, comment_format, location)
         return fill(
@@ -323,7 +352,7 @@ def render_report(
             title=finding.get("presented_title") or finding["title"],
             summary=summary,
             location=location,
-            side=finding.get("side", "head"),
+            side=_location_side(finding),
             body=body,
         )
 
@@ -502,7 +531,7 @@ def render_github(
     revision = f"`{head_sha[:12]}`"
     if repository_url:
         revision = f"[{revision}](<{repository_url}/commit/{quote(head_sha, safe='')}>)"
-    content += f"\n\nReviewed head: {revision}"
+    content += f"\n\nPR head: {revision}"
     if review_tier:
         content += f"\n\n<!-- Review tier: {escape(review_tier)} -->"
     return content
