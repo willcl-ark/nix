@@ -3,6 +3,7 @@
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from ralph import feedback, protocol, repository
@@ -400,6 +401,18 @@ class FeedbackTests(unittest.TestCase):
         record = self.reconcile([], {"mappings": []})
         self.assertEqual(record["author_position"], "address_elsewhere")
         self.assertEqual(record["author_position_quote"], "Addressing elsewhere.")
+
+    def test_feedback_is_scoped_to_both_the_pr_head_and_test_merge(self):
+        snapshot = replace(self.snapshot, pr_head_sha="a" * 40)
+        source = {"repository": "bitcoin/bitcoin", "number": 123}
+        self.packet["revisions"] = {
+            "new_head": snapshot.pr_head_sha,
+            "new_merge": snapshot.head_sha,
+        }
+        feedback.validate_packet(self.packet, source, snapshot)
+        self.packet["revisions"]["new_merge"] = "b" * 40
+        with self.assertRaises(InvalidReview):
+            feedback.validate_packet(self.packet, source, snapshot)
 
     def test_feedback_cannot_cross_pr_or_revision_boundaries(self):
         source = {"repository": "bitcoin/bitcoin", "number": 123}

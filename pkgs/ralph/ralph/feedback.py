@@ -80,10 +80,11 @@ def validate_packet(packet, source, snapshot):
     revisions = packet.get("revisions")
     if (
         not isinstance(revisions, dict)
-        or revisions.get("new_head") != snapshot.head_sha
+        or revisions.get("new_head") != snapshot.commit_head_sha
+        or (snapshot.pr_head_sha and revisions.get("new_merge") != snapshot.head_sha)
     ):
         raise InvalidReview("Feedback must target the current revision")
-    if packet.get("new_head", snapshot.head_sha) != snapshot.head_sha:
+    if packet.get("new_head", snapshot.commit_head_sha) != snapshot.commit_head_sha:
         raise InvalidReview("Feedback head disagrees with the current revision")
     for field in ("findings", "comments"):
         if not isinstance(packet.get(field), list):
