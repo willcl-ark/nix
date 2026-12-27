@@ -13,6 +13,7 @@ from ralph.final_comment import literal_excerpt
 
 from .. import config, db as db_util, delivery, forgejo, history, theme
 from .. import report as review_report
+from ..formal_findings import origin_label
 
 LOGGER = logging.getLogger(__name__)
 
@@ -132,7 +133,7 @@ def render_formal_report_html(trace_data, model_patch):
                 loc = f"{loc}:{item['line']}"
             tags = " · ".join(
                 f"<code>{html.escape(v)}</code>"
-                for v in (item.get("disposition"), item.get("provenance"), cid, loc)
+                for v in (item.get("disposition"), cid, loc)
                 if v
             )
             fields = "".join(
@@ -155,7 +156,7 @@ def render_formal_report_html(trace_data, model_patch):
                 )
                 + link
                 + f"<h3>{_prose(heading)}</h3>"
-                + f"<p class='tags'>{tags}</p>"
+                + f"<p class='tags'><strong>{origin_label(item.get('provenance'))}</strong> · {tags}</p>"
                 + f"<dl class='fields'>{fields}</dl>"
                 + "</article>"
             )
@@ -420,7 +421,7 @@ def render_formal_completed_section(
         cid = finding.get("candidate_id") or ""
         title = titles.get(cid) or cid or "Formal finding"
         disp = finding.get("disposition") or "should_fix"
-        prov = finding.get("provenance") or "MODEL-FOUND"
+        prov = finding.get("provenance") or "UNKNOWN"
         path = (finding.get("path") or "").removeprefix("./")
         line_no = finding.get("line")
         loc = ""
