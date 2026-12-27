@@ -86,3 +86,46 @@ class FormalFindingTests(unittest.TestCase):
         record["status"] = "completed"
         record["coverage"] = {"verification": {"status": "failed"}}
         check("Merge: `src/view.cpp:1464`", False)
+
+    def test_review_links_target_nearby_surviving_formal_findings(self):
+        finding = {
+            "id": "finding:1",
+            "severity": "major",
+            "path": "src/view.cpp",
+            "line": 1470,
+            "merge_location": {"head_line": 11},
+        }
+        record = {
+            "status": "completed",
+            "merge_sha": "d" * 40,
+            "findings_export_status": "supported",
+            "findings": [finding, dict(finding, id="base", side="base")],
+        }
+        url = "https://example.org/formal/report.html"
+        candidate = {
+            "candidate_id": "case:1",
+            "path": "./src/view.cpp",
+            "line": 1464,
+            "head_line": 9,
+            "provenance": "MODEL-FOUND",
+        }
+        evidence = [
+            candidate,
+            dict(candidate, candidate_id="b", head_line=None, provenance="CODE-READING"),
+            dict(candidate, candidate_id="far", head_line=1464),
+            dict(candidate, candidate_id="wrong", path="src/other.cpp"),
+            dict(candidate, candidate_id=""),
+        ]
+        links = formal_findings.nearby_links(record, evidence, url)
+        self.assertEqual(list(links), ["finding:1"])
+        link = links["finding:1"]
+        self.assertEqual(link.count("<a "), 2)
+        self.assertIn(f'href="{url}#finding-case%3A1"', link)
+        self.assertIn("Nearby formal finding", link)
+        self.assertIn("TLA+ model checking", link)
+        self.assertIn("Source inspection", link)
+        self.assertNotIn("confirmed", link.lower())
+        for bad_url in (None, "javascript:alert(1)", "https://user@host/"):
+            self.assertEqual(formal_findings.nearby_links(record, evidence, bad_url), {})
+        record["status"] = "failed"
+        self.assertEqual(formal_findings.nearby_links(record, evidence, url), {})
