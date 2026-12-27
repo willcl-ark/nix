@@ -200,8 +200,8 @@ def _jobs(state_dir):
         return ["Reviews", "Run history unavailable"]
 
 
-def _accumulate_review_result(totals, severities, row):
-    result, invalid = stats._review_result(dict(row))
+def _accumulate_review_result(totals, severities, row, state_dir):
+    result, invalid = stats._review_result(dict(row), state_dir)
     totals["malformed"] += invalid
     if result is None:
         return
@@ -293,11 +293,12 @@ def _cached_job_totals(db, state_dir, live_ids):
         return None
     for job_id in sorted(int(key) for key in (live_ids - used_keys)):
         row = db.execute(
-            "SELECT review_result FROM jobs WHERE id = ? AND review_result IS NOT NULL",
+            "SELECT id, repo_id, number, generation, head, review_result "
+            "FROM jobs WHERE id = ? AND review_result IS NOT NULL",
             (job_id,),
         ).fetchone()
         if row is not None:
-            _accumulate_review_result(totals, severities, row)
+            _accumulate_review_result(totals, severities, row, state_dir)
     return totals, severities
 
 
@@ -335,9 +336,10 @@ def _job_status(db, *, state_dir=None):
         )
         severities = Counter()
         for row in db.execute(
-            "SELECT review_result FROM jobs WHERE review_result IS NOT NULL ORDER BY id"
+            "SELECT id, repo_id, number, generation, head, review_result "
+            "FROM jobs WHERE review_result IS NOT NULL ORDER BY id"
         ):
-            _accumulate_review_result(totals, severities, row)
+            _accumulate_review_result(totals, severities, row, state_dir)
     saved = totals["saved"]
     failed = totals["failed"]
     skipped = totals["skipped"]

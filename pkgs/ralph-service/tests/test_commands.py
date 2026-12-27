@@ -320,17 +320,10 @@ class CommandTests(unittest.TestCase):
         )
         store.complete(second)
 
-        parsed_results = []
-        original_review_result = stats._review_result
-
-        def spy_review_result(row):
-            parsed_results.append(row)
-            return original_review_result(row)
-
-        with patch.object(stats, "_review_result", side_effect=spy_review_result):
+        with patch.object(stats, "_review_result", wraps=stats._review_result) as parse:
             lines = "\n".join(status._jobs(self.root))
         # Only the uncached second job should be parsed from jobs.review_result.
-        self.assertEqual(len(parsed_results), 1)
+        self.assertEqual(parse.call_count, 1)
         self.assertIn("Saved reviews: 2 · Failed reviews: 1", lines)
         self.assertIn("1 major · 1 minor", lines)
 

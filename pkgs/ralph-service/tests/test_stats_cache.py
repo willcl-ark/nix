@@ -10,10 +10,76 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ralph.usage import Ledger
-from ralph_service import followup_runner, jobs, stats, stats_cache
+from ralph_service import evidence, followup_runner, jobs, stats, stats_cache, status
 
 
 class StatsCacheTests(unittest.TestCase):
+    def test_receipts_use_private_results_for_stats_status_and_followups(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            head = "a" * 40
+            store = jobs.JobStore(root / "jobs.sqlite3")
+            Ledger(root / "usage.sqlite3")
+            store.enqueue(
+                42, "master", head, "synchronize", engine_identity={"name": "current"}
+            )
+            job = store.claim()
+            store.pin_merge(job, "b" * 40, "c" * 40)
+            run = {
+                "attempt_id": "attempt",
+                "review_id": f"pr:core:42:{job['id']}:{job['generation']}",
+                "report_id": f"42-{head}-{job['id']}-{job['generation']}",
+                "status": "completed",
+                "repository_id": "core",
+            }
+            result = {
+                "schema_version": 1,
+                "head_sha": head,
+                "base_sha": "b" * 40,
+                "merge_sha": "c" * 40,
+                "engine": {"name": "current"},
+                "run": run,
+                "output": {
+                    "schema_version": 2,
+                    "exports": {"findings": [{"id": "one", "severity": "major"}]},
+                },
+            }
+            digest = evidence.save(root / "usage.sqlite3", run["attempt_id"], result)
+            store.save_result(job, result)
+            store.complete(job)
+            self.assertIn("1 major", "\n".join(status._jobs(root)))
+            with stats_cache.Cache(root / "stats") as cache:
+                summary = stats.collect_stats(root, root / "reports", cache=cache)
+            self.assertEqual(summary["overview"]["saved_findings"], 1)
+            self.assertNotIn(digest, json.dumps(summary))
+            jobs_for_pr = followup_runner.completed_jobs(store.path, "core", 42)
+            self.assertEqual(
+                jobs_for_pr[0]["review_result"]["output"], result["output"]
+            )
+            with patch.object(evidence, "resolve", side_effect=AssertionError):
+                self.assertIn("1 major", "\n".join(status._jobs(root)))
+
+            (root / "evidence" / "objects" / digest[:2] / f"{digest}.json.gz").unlink()
+            with self.assertRaises(evidence.EvidenceError):
+                followup_runner.completed_jobs(store.path, "core", 42)
+            summary = stats.collect_stats(root, root / "reports")
+            self.assertEqual(summary["inventory"]["malformed_results"], 1)
+            self.assertFalse(summary["reviews"])
+            assessments = root / "followup" / "assessments.sqlite3"
+            followup_runner.init_assessments(assessments, [])
+            with (
+                self.assertLogs(level="WARNING"),
+                patch.object(followup_runner, "assess_job") as assess,
+            ):
+                self.assertEqual(
+                    followup_runner.run_once(
+                        root, {"core": {}}, "key", "prompt", "model"
+                    ),
+                    0,
+                )
+            assess.assert_not_called()
+            self.assertTrue(followup_runner.pending_jobs(assessments, [job]))
+
     def test_incremental_matches_full_after_mutations_and_publication_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

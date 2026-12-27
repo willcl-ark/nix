@@ -10,7 +10,7 @@ import urllib.parse
 
 from ralph import trace as core_trace
 
-from . import badge, finding_feedback
+from . import badge, evidence, finding_feedback
 
 
 def _safe_log_value(value):
@@ -33,8 +33,8 @@ def _webhook_headers(headers, provider):
 def _serve_badge(handler, jobs, bot_config, pr_number):
     try:
         result = jobs.latest_completed_result(pr_number)
-    except sqlite3.Error:
-        logging.exception("Could not read review badge status")
+    except (sqlite3.Error, evidence.EvidenceError):
+        logging.error("Could not read review badge status")
         handler.send_error(503)
         return
     debug = core_trace.current_diagnostics(result) if result else {}

@@ -10,7 +10,7 @@ from ralph import repository, stats_changes
 from ralph import usage as usage_tracking
 from ralph.config import load_prompt_file
 
-from . import config, db as db_util, followup
+from . import config, db as db_util, evidence, followup
 
 
 DEFAULT_PROMPT_FILE = (
@@ -46,10 +46,14 @@ def _decode_result(text):
     return value if isinstance(value, dict) else None
 
 
-def _job(row):
+def _job(row, state_dir):
     item = dict(row)
     item["force"] = bool(item["force"])
     item["review_result"] = _decode_result(item["review_result"])
+    if item["review_result"] is not None:
+        item["review_result"] = evidence.resolve_job(
+            state_dir, item, item["review_result"]
+        )
     return item
 
 
@@ -84,7 +88,7 @@ def completed_jobs(jobs_db, repo_id, number):
         ).fetchall()
     return [
         job
-        for job in (_job(row) for row in rows)
+        for job in (_job(row, jobs_db.parent) for row in rows)
         if job["review_result"] and job["review_result"].get("merge_sha")
     ]
 
@@ -277,7 +281,13 @@ def run_once(
             continue
         if assessed >= batch_size:
             break
-        pr_jobs = completed_jobs(jobs_db, listed["repo_id"], listed["number"])
+        try:
+            pr_jobs = completed_jobs(jobs_db, listed["repo_id"], listed["number"])
+        except evidence.EvidenceError:
+            logging.warning(
+                "Missing review evidence for follow-up job %d", listed["id"]
+            )
+            continue
         job = next(
             (
                 job

@@ -19,7 +19,7 @@ from ralph import coverage as core_coverage
 from ralph import stages as ralph_stages
 from ralph import trace as core_trace
 
-from . import config, db as db_util, health, stats_cache, tokens
+from . import config, db as db_util, evidence, health, stats_cache, tokens
 from .report import _provisional_findings, _source_repository_url, public_limits
 from .stats_cache import TOKEN_FIELDS
 
@@ -392,7 +392,7 @@ def _refusals(debug, kind):
     ]
 
 
-def _review_summary(row):
+def _review_summary(row, state_dir=None):
     """Extract only statistics inputs; never cache raw diagnostics or prompts."""
     row = dict(row)
     inventory = dict.fromkeys(
@@ -471,7 +471,7 @@ def _review_summary(row):
             "models": [[*key, value] for key, value in configured_stage_models.items()],
         }
 
-    result, malformed = _review_result(row)
+    result, malformed = _review_result(row, state_dir)
     if malformed:
         inventory["malformed_results"] += 1
         return finish()
@@ -762,7 +762,8 @@ def _connect_readonly(path):
 def _job_summaries(path, cache):
     if not path.exists():
         return [], True
-    return cache.rows(path, "jobs", "id", _review_summary), False
+    rows = cache.rows(path, "jobs", "id", lambda row: _review_summary(row, path.parent))
+    return rows, False
 
 
 def _followup_rows(path, cache):
@@ -916,7 +917,7 @@ def _is_nonnegative_int(value):
     return isinstance(value, int) and value >= 0
 
 
-def _review_result(row):
+def _review_result(row, state_dir):
     if row.get("review_result") is None:
         return None, False
     result = _parse_json(row["review_result"])
@@ -926,6 +927,11 @@ def _review_result(row):
         or result["schema_version"] != 1
     ):
         return None, True
+    if state_dir is not None:
+        try:
+            result = evidence.resolve_job(state_dir, row, result)
+        except evidence.EvidenceError:
+            return None, True
     return result, False
 
 
