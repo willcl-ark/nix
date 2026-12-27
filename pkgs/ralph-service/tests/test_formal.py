@@ -767,22 +767,24 @@ class FormalVerificationTests(unittest.TestCase):
             root = Path(tmp)
             btc, _, _ = _make_bitcoin_repo(root)
             fm_src = _make_formal_repo(root)
-            # Add two link build scripts: one normal TLA+ model, one IPC-only model.
-            (fm_src / "models" / "mempool" / "link").mkdir(parents=True)
-            (fm_src / "models" / "mempool" / "link" / "build.sh").write_text(
-                "#!/bin/sh\nexit 0\n"
-            )
-            (fm_src / "models" / "libmultiprocess" / "specs").mkdir(parents=True)
-            (fm_src / "models" / "libmultiprocess" / "link").mkdir(parents=True)
-            (fm_src / "models" / "libmultiprocess" / "link" / "build.sh").write_text(
-                "#!/bin/sh\necho $SCHED_BUILD\n"
-            )
-            (fm_src / "tools" / "dos").mkdir(parents=True)
-            (fm_src / "tools" / "dos" / "check_manifest.py").write_text("# stub\n")
+            commands = {
+                "components/mempool": [
+                    "bash", "tools/fuzz_tlac.sh", "bfs", "components/mempool"
+                ],
+                "lean/mempool": ["bash", "lean/mempool/link/fuzz_build.sh"],
+                "models/mempool": ["bash", "tools/fuzz_tlac.sh", "bfs", "models/mempool"],
+            }
+            for model in commands:
+                link = fm_src / model / "link"
+                link.mkdir(parents=True)
+                script = (
+                    "fuzz_build.sh" if model.startswith("lean/") else "fuzz_tlac_build.sh"
+                )
+                (link / script).write_text("#!/bin/sh\nexit 0\n")
             _git(fm_src, "add", ".")
             _git(fm_src, "commit", "-q", "-m", "add link build scripts")
 
-            self.assertEqual(formal.discover_link_models(fm_src), ["mempool"])
+            self.assertEqual(formal.discover_link_models(fm_src), sorted(commands))
 
             state_dir = root / "state"
             state_dir.mkdir()
@@ -801,7 +803,7 @@ class FormalVerificationTests(unittest.TestCase):
             )
 
             def fail_link(_shell, args, **_kwargs):
-                if args == ["just", "core"] or args == ["just", "dos-manifest"]:
+                if args == ["just", "core"]:
                     return subprocess.CompletedProcess(args, 0, "", "")
                 return subprocess.CompletedProcess(
                     args, 1, "", "link.cpp:42: error: no member named Apply\n"
@@ -817,7 +819,7 @@ class FormalVerificationTests(unittest.TestCase):
                     formal_repo_url=str(fm_src),
                 )
                 self.assertFalse(res1["ok"])
-                self.assertIn("mempool", res1["failed_models"])
+                self.assertEqual(sorted(res1["failed_models"]), sorted(commands))
 
                 # Same breakage immediately repeated should not spam Telegram.
                 res2 = formal.run_baseline_check(
@@ -836,13 +838,22 @@ class FormalVerificationTests(unittest.TestCase):
             self.assertIn("mempool", notices[0])
 
             # Recovery sends one healthy notice.
-            with patch.object(formal.baseline, "_run_shell_cmd", side_effect=pass_all):
+            with patch.object(
+                formal.baseline, "_run_shell_cmd", side_effect=pass_all
+            ) as run:
                 res3 = formal.run_baseline_check(
                     state_dir=state_dir,
                     repositories_file=repos_file,
                     formal_repo_url=str(fm_src),
                 )
                 self.assertTrue(res3["ok"])
+                self.assertEqual(res3["models_checked"], 3)
+                self.assertEqual(
+                    [c.args[1] for c in run.call_args_list[1:]], list(commands.values())
+                )
+                for call in run.call_args_list[1:]:
+                    self.assertEqual(call.kwargs["env"]["ALLOW_CORE_REV_MISMATCH"], "1")
+                    self.assertEqual(call.kwargs["env"]["FUZZ_TLAC_BUILD_ONLY"], "1")
 
             with closing(sqlite3.connect(store.path)) as db:
                 notices = [
@@ -850,6 +861,24 @@ class FormalVerificationTests(unittest.TestCase):
                 ]
             self.assertEqual(len(notices), 2)
             self.assertIn("Formal baseline healthy", notices[1])
+
+    def test_baseline_fails_when_no_harnesses_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            btc, _, _ = _make_bitcoin_repo(root)
+            fm_src = _make_formal_repo(root)
+            repos_file = root / "repos.json"
+            repos_file.write_text(json.dumps({"core": {"origin": str(btc)}}))
+            with patch.object(formal.baseline, "_run_shell_cmd") as run:
+                run.return_value = subprocess.CompletedProcess([], 0, "", "")
+                result = formal.run_baseline_check(
+                    state_dir=root / "state",
+                    repositories_file=repos_file,
+                    formal_repo_url=str(fm_src),
+                )
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["models_checked"], 0)
+            self.assertIn("No link harnesses", result["discovery_error"])
 
     def test_match_models_for_diff_filters_comments_and_unrelated_symbols(self):
         with tempfile.TemporaryDirectory() as tmp:

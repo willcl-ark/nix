@@ -182,8 +182,8 @@ def _formal(state_dir):
                     )
                 elif baseline.get("core_build_error"):
                     lines.append("Baseline: drift (Core build failed)")
-                elif baseline.get("dos_manifest_error"):
-                    lines.append("Baseline: drift (DoS manifest failed)")
+                elif baseline.get("discovery_error"):
+                    lines.append("Baseline: drift (no link harnesses found)")
                 else:
                     lines.append("Baseline: drift")
         except (OSError, ValueError):

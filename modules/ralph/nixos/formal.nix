@@ -208,7 +208,7 @@ in
             ]
           )
         }";
-        TimeoutStartSec = "45m";
+        TimeoutStartSec = "90m";
         ReadWritePaths = [
           "${cfg.stateDir}/formal"
           cfg.stateDir

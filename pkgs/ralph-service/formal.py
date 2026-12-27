@@ -42,7 +42,7 @@ def main():
 
     base_p = sub.add_parser(
         "baseline-check",
-        help="Check formal-methods link harnesses and DoS manifest against Core master",
+        help="Check formal-methods link harnesses against Core master",
     )
     base_p.add_argument("--state-dir", type=Path, required=True)
     base_p.add_argument("--repositories", type=Path, required=True)

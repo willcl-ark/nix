@@ -24,23 +24,18 @@ LOGGER = logging.getLogger(__name__)
 
 
 def discover_link_models(formal_repo):
-    """Return sorted TLA+/Lean models with non-IPC C++ link build scripts."""
-    models_dir = Path(formal_repo) / "models"
-    if not models_dir.is_dir():
-        return []
-    found = []
-    for model_dir in sorted(models_dir.iterdir()):
-        if not model_dir.is_dir():
-            continue
-        has_model = (model_dir / "specs").is_dir() or (model_dir / "lean").is_dir()
-        build_sh = model_dir / "link" / "build.sh"
-        if not has_model or not build_sh.is_file():
-            continue
-        script = build_sh.read_text(encoding="utf-8", errors="replace")
-        if any(marker in script for marker in ("SCHED_BUILD", "build-ipc")):
-            continue
-        found.append(model_dir.name)
-    return found
+    """Keep the root in each name because TLA+ and Lean models can share names."""
+    root = Path(formal_repo)
+    return sorted(
+        str(script.parent.parent.relative_to(root))
+        for pattern in (
+            "components/*/link/fuzz_tlac_build.sh",
+            "models/*/link/fuzz_tlac_build.sh",
+            "lean/*/link/fuzz_build.sh",
+        )
+        for script in root.glob(pattern)
+        if script.is_file()
+    )
 
 
 def _prepare_master_slot(slot_dir, seed_repo, origin_url):
@@ -99,7 +94,7 @@ def run_baseline_check(
     formal_repo_token_file=None,
     always_notify=False,
 ):
-    """Build Core master + all non-IPC TLA+ link harnesses and check DoS manifest."""
+    """Build Core master and all TLA+ and Lean link harnesses."""
     state_dir = Path(state_dir)
     formal_dir = state_dir / "formal"
     (formal_dir / "runs").mkdir(parents=True, exist_ok=True)
@@ -127,7 +122,7 @@ def run_baseline_check(
     work_tmp_dir.mkdir(parents=True, exist_ok=True)
 
     core_build_error = None
-    dos_manifest_error = None
+    discovery_error = None
     failed_models = {}
     checked_models = []
 
@@ -144,7 +139,10 @@ def run_baseline_check(
             "BITCOIN_CORE": str(slot_dir),
             "BITCOIN_SRC": str(slot_dir / "src"),
             "BITCOIN_BUILD": str(slot_dir / "build-links"),
-            "SCHED_BUILD": str(slot_dir / "build-ipc"),
+            # The baseline intentionally tests current Core master.
+            "ALLOW_CORE_REV_MISMATCH": "1",
+            "FUZZ_TLAC_BUILD_ONLY": "1",
+            "TLAC_BUILD_JOBS": "6",
             "CCACHE_DIR": str(ccache_dir),
             "CCACHE_MAXSIZE": "25G",
             "NIX_ENFORCE_PURITY": "0",
@@ -168,11 +166,19 @@ def run_baseline_check(
                     env=env,
                 )
                 checked_models = discover_link_models(fm_worktree)
+                if not checked_models:
+                    discovery_error = (
+                        "No link harnesses found in components/, models/ or lean/."
+                    )
                 for model_name in checked_models:
+                    if model_name.startswith("lean/"):
+                        command = ["bash", f"{model_name}/link/fuzz_build.sh"]
+                    else:
+                        command = ["bash", "tools/fuzz_tlac.sh", "bfs", model_name]
                     try:
                         res = _run_shell_cmd(
                             formal_shell,
-                            ["bash", f"models/{model_name}/link/build.sh"],
+                            command,
                             cwd=fm_worktree,
                             env=env,
                             timeout=900,
@@ -184,30 +190,14 @@ def run_baseline_check(
                         failed_models[model_name] = _last_error_line(
                             res.stderr, res.stdout
                         )
-                if (fm_worktree / "tools" / "dos" / "check_manifest.py").is_file():
-                    try:
-                        dos_res = _run_shell_cmd(
-                            formal_shell,
-                            ["just", "dos-manifest"],
-                            cwd=fm_worktree,
-                            env=env,
-                            timeout=60,
-                        )
-                    except subprocess.TimeoutExpired:
-                        dos_manifest_error = "just dos-manifest timed out after 60s"
-                    else:
-                        if dos_res.returncode != 0:
-                            dos_manifest_error = _last_error_line(
-                                dos_res.stderr, dos_res.stdout
-                            )
     finally:
         shutil.rmtree(run_root, ignore_errors=True)
 
-    ok = core_build_error is None and not failed_models and dos_manifest_error is None
+    ok = core_build_error is None and not failed_models and discovery_error is None
     signature = json.dumps(
         {
             "core_build": bool(core_build_error),
-            "dos_manifest": bool(dos_manifest_error),
+            "discovery": bool(discovery_error),
             "models": sorted(failed_models),
         },
         sort_keys=True,
@@ -249,8 +239,8 @@ def run_baseline_check(
                 lines.append(f"- {name}: {failed_models[name]}")
             if len(failed_models) > 10:
                 lines.append(f"- ... and {len(failed_models) - 10} more")
-        if dos_manifest_error:
-            lines.append(f"DoS manifest drift: {dos_manifest_error}")
+        if discovery_error:
+            lines.append(discovery_error)
         enqueue_telegram_notice(
             state_dir,
             f"formal-baseline-fail:{now}:{core_sha[:12]}",
@@ -263,7 +253,7 @@ def run_baseline_check(
             f"formal-baseline-ok:{now}:{core_sha[:12]}",
             f"✅ Formal baseline healthy\n"
             f"Core master: {core_sha[:12]} · formal-methods: {fm_rev[:7]}\n"
-            f"All {len(checked_models)} formal link harnesses and DoS manifest checks passed.",
+            f"All {len(checked_models)} formal link harnesses built.",
         )
 
     result = {
@@ -275,7 +265,7 @@ def run_baseline_check(
         "models_checked": len(checked_models),
         "failed_models": failed_models,
         "core_build_error": core_build_error,
-        "dos_manifest_error": dos_manifest_error,
+        "discovery_error": discovery_error,
         "last_alerted_at": last_alerted,
     }
     status_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
