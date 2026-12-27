@@ -3,9 +3,10 @@ import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 
-from ralph.usage import Ledger, RequestUsage
+from ralph.usage import Ledger, RequestUsage, attempt_summary
 
 
 class UsageTests(unittest.TestCase):
@@ -75,6 +76,33 @@ class UsageTests(unittest.TestCase):
             ).fetchone()
             self.assertEqual(row[0], "provider-model")
             self.assertLessEqual(row[1], row[2])
+
+    def test_attempt_summary_isolates_retries_and_preserves_billing(self):
+        attempt = RequestUsage(self.ledger, "pr-1", capture=True)
+        data = {"model": "any-new-model"}
+        attempt.fail(attempt.start("reviewer", data, call_id="retry"))
+        attempt.complete(
+            attempt.start("reviewer", data, call_id="retry"), self.response()
+        )
+        attempt.complete(attempt.start("reviewer", data), self.response())
+        expected = self.requests.summary()
+        self.assertEqual(
+            expected["status_counts"], {"uncertain": 1, "completed": 1, "duplicate": 1}
+        )
+        self.assertEqual(expected["tokens"]["input_tokens"], 100)
+        self.assertFalse(expected["usage_complete"])
+
+        retry = RequestUsage(self.ledger, "pr-1", capture=True)
+        retry.start("reviewer", data)
+        self.start()  # Historical request without an evidence link.
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)) as db:
+            self.assertEqual(attempt_summary(db, "pr-1", attempt.attempt_id), expected)
+            db.row_factory = sqlite3.Row
+            summary = attempt_summary(db, "pr-1", retry.attempt_id)
+            self.assertEqual(summary["status_counts"], {"pending": 1})
+            self.assertIsNone(attempt_summary(db, "pr-2", retry.attempt_id))
+            self.assertIsNone(attempt_summary(db, "pr-1", self.requests.attempt_id))
+        self.assertEqual(self.requests.summary()["request_count"], 5)
 
     def test_statistics_cursor_tracks_completion_and_deleted_requests(self):
         with sqlite3.connect(self.path) as db:

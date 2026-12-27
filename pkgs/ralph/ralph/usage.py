@@ -220,27 +220,40 @@ class Ledger:
             params.append(review_id)
         with self._connection() as db:
             rows = db.execute(query, params).fetchall()
-        statuses = Counter(status for status, _ in rows)
-        usages = [json.loads(raw) for status, raw in rows if status == "completed"]
-        totals = {}
-        for field in (*TOKEN_FIELDS, "web_search_calls"):
-            known = [usage[field] for usage in usages if usage[field] is not None]
-            totals[field] = sum(known) if known else None
-        unknown = statuses["pending"] + statuses["uncertain"]
-        incomplete = sum(
-            any(usage[field] is None for field in REQUIRED_USAGE_FIELDS)
-            for usage in usages
-        )
-        return {
-            "month": month,
-            "request_count": len(rows),
-            "status_counts": dict(statuses),
-            "tokens": {field: totals[field] for field in TOKEN_FIELDS},
-            "web_search_calls": totals["web_search_calls"],
-            "unknown_request_count": unknown,
-            "incomplete_usage_count": incomplete,
-            "usage_complete": not (unknown or incomplete),
-        }
+        return _summary(rows, month)
+
+
+def attempt_summary(db, review_id, attempt_id):
+    """Return usage for one review attempt, or None without linked requests."""
+    rows = db.execute(
+        "SELECT status,usage_json FROM requests JOIN request_evidence USING(token) "
+        "WHERE review_id=? AND attempt_id=?",
+        (review_id, attempt_id),
+    ).fetchall()
+    return _summary(rows) if rows else None
+
+
+def _summary(rows, month=None):
+    statuses = Counter(status for status, _ in rows)
+    usages = [json.loads(raw) for status, raw in rows if status == "completed"]
+    totals = {}
+    for field in (*TOKEN_FIELDS, "web_search_calls"):
+        known = [usage[field] for usage in usages if usage[field] is not None]
+        totals[field] = sum(known) if known else None
+    unknown = statuses["pending"] + statuses["uncertain"]
+    incomplete = sum(
+        any(usage[field] is None for field in REQUIRED_USAGE_FIELDS) for usage in usages
+    )
+    return {
+        "month": month,
+        "request_count": len(rows),
+        "status_counts": dict(statuses),
+        "tokens": {field: totals[field] for field in TOKEN_FIELDS},
+        "web_search_calls": totals["web_search_calls"],
+        "unknown_request_count": unknown,
+        "incomplete_usage_count": incomplete,
+        "usage_complete": not (unknown or incomplete),
+    }
 
 
 class RequestUsage:
