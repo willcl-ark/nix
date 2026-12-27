@@ -105,6 +105,13 @@ work starts. Reports show both parents and the merge. Source links use a
 verified author line when available, with merged source excerpts for ambiguous
 locations.
 
+The formal worker streams both output channels from `just core` to the private
+file `<state-dir>/formal/build-logs/<job-id>.log`. The file survives cleanup
+even if the build times out. Telegram includes the job ID and the first
+recognized compiler or CMake diagnostic after redaction. Public reports
+distinguish build and infrastructure failures from formal findings and omit
+the build output.
+
 Only one attempt runs per repository and PR. Each repository has its own checkout;
 fetch and snapshot preparation share that checkout's Git lock;
 model calls run outside it. Each attempt pins its Git objects with separate refs.

@@ -343,6 +343,111 @@ class FormalVerificationTests(unittest.TestCase):
             self.assertIn("+\\* updated", patch_text)
             self.assertTrue((report_dir / "formal" / "index.html").is_file())
 
+    def test_failed_build_keeps_log_private_and_reports_compiler_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            btc, base, head = _make_bitcoin_repo(root)
+            base, merge = _make_merge(btc, base, head)
+            fm = _make_formal_repo(root)
+            (fm / "justfile").write_text("core:\n")
+            _git(fm, "add", "justfile")
+            _git(fm, "commit", "-qm", "prebuild")
+            shell = root / "shell"
+            shell.write_text(
+                f"#!{sys.executable}\n"
+                "import os, sys\n"
+                "assert sys.argv[1:] == ['just', 'core']\n"
+                "print('private build output', flush=True)\n"
+                "print(os.environ['BITCOIN_SRC'] + '/txmempool.h:332:44: "
+                "\\x1b[31merror:\\x1b[0m undefined template token=private', flush=True)\n"
+                "print('next.cpp:2: error: second failure', flush=True)\n"
+                "print('error: recipe core failed on line 17', file=sys.stderr)\n"
+                "sys.exit(1)\n"
+            )
+            shell.chmod(0o700)
+            state = root / "state"
+            formal_dir = state / "formal"
+            (formal_dir / "runs").mkdir(parents=True)
+            queue = formal.FormalQueue(formal_dir / "queue.sqlite3")
+            job_id = queue.enqueue(
+                repo_id="core",
+                number=31989,
+                pr_title="Test build",
+                head_sha=head,
+                base_sha=base,
+                merge_sha=merge,
+                source_report_id="review-id",
+                matched_models=["mempool"],
+            )
+            manifest = root / "manifest.json"
+            manifest.write_text(
+                json.dumps(
+                    {
+                        **queue.claim_next(),
+                        "job_id": job_id,
+                        "state_dir": str(state),
+                        "report_dir": str(root / "reports"),
+                        "formal_repo_url": str(fm),
+                        "bitcoin_source_repo": str(btc),
+                        "formal_shell": str(shell),
+                    }
+                )
+            )
+            with self.assertLogs(level="ERROR"), self.assertRaises(RuntimeError):
+                formal.run_manifest(manifest)
+            job = queue.get(job_id)
+            self.assertEqual(job["status"], "failed")
+            self.assertIsNone(job["verdict"])
+            self.assertIn(
+                "src/txmempool.h:332:44: error: undefined template", job["error"]
+            )
+            log = formal_dir / "build-logs" / f"{job_id}.log"
+            self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+            self.assertIn("private build output", log.read_text())
+            self.assertIn("recipe core failed", log.read_text())
+            self.assertIn("token=private", log.read_text())
+            with patch.object(formal.report, "enqueue_telegram_notice") as send:
+                formal.report._notify_finished_job(state, job, "")
+            message = send.call_args.args[2]
+            self.assertIn("Core build failed", message)
+            self.assertIn("undefined template", message)
+            index = (root / "reports/formal/index.html").read_text()
+            for unexpected in (
+                "private",
+                "second failure",
+                str(root),
+                "recipe core",
+                "\x1b",
+            ):
+                self.assertNotIn(unexpected, message + index)
+
+    def test_cmake_diagnostic_includes_first_message_without_credentials(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "build.log"
+            log.write_text(
+                "CMake Error at CMakeLists.txt:34 (message):\n"
+                "  Could not fetch https://user:pass@example.org/pkg\n"
+                "  More details\n"
+            )
+            self.assertEqual(
+                formal.runner._build_diagnostic(log, tmp),
+                "CMake Error at CMakeLists.txt:34 (message): "
+                "Could not fetch https://[redacted]@example.org/pkg",
+            )
+
+    def test_formal_infrastructure_failure_is_not_a_finding(self):
+        job = {
+            "id": 1,
+            "repo_id": "core",
+            "number": 42,
+            "pr_title": "Example",
+            "status": "failed",
+            "error": "Interrupted by service restart",
+        }
+        with patch.object(formal.report, "enqueue_telegram_notice") as send:
+            formal.report._notify_finished_job(None, job, "")
+        self.assertIn("infrastructure", send.call_args.args[2].lower())
+
     def test_telegram_formal_command_queues_request(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = monitor.NotificationStore(Path(tmp) / "telegram.sqlite3")

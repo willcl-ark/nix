@@ -17,6 +17,7 @@ from ..formal_findings import origin_label
 
 LOGGER = logging.getLogger(__name__)
 
+BUILD_FAILURE = "Core build failed before Pass 1"
 FORMAL_SECTION_START = "<!-- ralph-formal:start -->"
 FORMAL_SECTION_END = "<!-- ralph-formal:end -->"
 
@@ -253,6 +254,12 @@ pre { overflow-x: auto; background: var(--raised); border: 1px solid var(--borde
 """
 
 
+def _failure_label(job):
+    if (job.get("error") or "").startswith(BUILD_FAILURE):
+        return "Core build failed"
+    return "Formal verification infrastructure failed"
+
+
 def write_formal_index(formal_report_dir, recent_jobs):
     formal_report_dir = Path(formal_report_dir)
     formal_report_dir.mkdir(parents=True, exist_ok=True)
@@ -269,11 +276,11 @@ def write_formal_index(formal_report_dir, recent_jobs):
             if job.get("completed_at")
             else ""
         )
-        verdict = job.get("verdict") or job.get("status", "")
+        verdict = job.get("verdict") or _failure_label(job)
         link = (
             f'<a href="{html.escape(job["report_relpath"])}">report</a>'
             if job.get("report_relpath")
-            else html.escape(job.get("error") or "")
+            else ""
         )
         models = ", ".join(job.get("matched_models") or [])
         rows.append(
@@ -361,8 +368,8 @@ def render_formal_completed_section(
     if job.get("status") != "complete":
         return (
             "### Formal verification (TLA+): Incomplete\n\n"
-            f"Formal verification did not complete for {commit_link}; "
-            "the review above is unaffected."
+            f"{_failure_label(job)} for {commit_link}. "
+            "The review above is unaffected."
         )
 
     relpath = job.get("report_relpath") or ""
@@ -709,10 +716,13 @@ def _notify_finished_job(state_dir, job, report_base_url):
             f"Models: {models_str}{link}",
         )
     elif job["status"] == "failed":
+        detail = (job.get("error") or "unknown error").removeprefix(
+            f"{BUILD_FAILURE}: "
+        )
         enqueue_telegram_notice(
             state_dir,
             f"formal-fail:{job['id']}",
-            f"⚠️ Formal verification failed\n"
+            f"⚠️ {_failure_label(job)} (formal job {job['id']})\n"
             f"{job['repo_id']}#{job['number']}: {job['pr_title']}\n"
-            f"{(job.get('error') or 'unknown error')[:400]}",
+            f"{detail[:400]}",
         )

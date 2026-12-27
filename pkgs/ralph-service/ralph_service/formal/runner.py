@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -27,7 +28,7 @@ from .queue import (
     match_models,
     match_models_for_diff,
 )
-from .report import render_formal_report_html, write_formal_index
+from .report import BUILD_FAILURE, render_formal_report_html, write_formal_index
 
 LOGGER = logging.getLogger(__name__)
 
@@ -121,13 +122,49 @@ def _last_error_line(stderr, stdout):
     return "command failed"
 
 
-def _run_shell_cmd(formal_shell, args, *, cwd, env, timeout):
+def _build_diagnostic(log_path, checkout):
+    """Ninja writes compiler diagnostics to stdout before just reports failure."""
+    with log_path.open(encoding="utf-8", errors="replace") as log:
+        for raw in log:
+            line = re.sub(r"\x1b\[[0-9;]*m", "", raw).strip()
+            if line.startswith("CMake Error"):
+                if line.endswith(":"):
+                    line += " " + next(log, "").strip()
+            elif not re.search(r": (?:fatal )?error:|undefined reference to", line):
+                continue
+            line = line.replace(f"{checkout}/", "")
+            return model._safe_error_message(line)[:300]
+    return "No compiler diagnostic found"
+
+
+def _build_core(formal_dir, job_id, shell, cwd, env):
+    logs = formal_dir / "build-logs"
+    logs.mkdir(mode=0o700, exist_ok=True)
+    path = logs / f"{job_id}.log"
+    # Write directly to disk so timeouts and interrupted jobs retain partial output.
+    with path.open("xb") as log:
+        path.chmod(0o600)
+        try:
+            result = _run_shell_cmd(
+                shell, ["just", "core"], cwd=cwd, env=env, timeout=1200, log=log
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(
+                f"{BUILD_FAILURE}: timed out after {exc.timeout}s"
+            ) from exc
+    if result.returncode:
+        diagnostic = _build_diagnostic(path, env["BITCOIN_CORE"])
+        raise RuntimeError(f"{BUILD_FAILURE}: {diagnostic}")
+
+
+def _run_shell_cmd(formal_shell, args, *, cwd, env, timeout, log=None):
     cmd = [*([str(formal_shell)] if formal_shell else []), *args]
     return subprocess.run(
         cmd,
         cwd=str(cwd),
         env=env,
-        capture_output=True,
+        stdout=log if log is not None else subprocess.PIPE,
+        stderr=subprocess.STDOUT if log is not None else subprocess.PIPE,
         text=True,
         timeout=timeout,
         check=False,
@@ -642,17 +679,9 @@ def run_manifest(manifest_path):
                 "TMPDIR": str(work_tmp_dir),
                 "CMAKE_BUILD_PARALLEL_LEVEL": "6",
             }
-            core_res = _run_shell_cmd(
-                manifest.get("formal_shell"),
-                ["just", "core"],
-                cwd=fm_worktree,
-                env=build_env,
-                timeout=1200,
+            _build_core(
+                formal_dir, job_id, manifest.get("formal_shell"), fm_worktree, build_env
             )
-            if core_res.returncode != 0:
-                raise RuntimeError(
-                    f"Core build failed before Pass 1: {_last_error_line(core_res.stderr, core_res.stdout)}"
-                )
             prepare_lean_package_caches(
                 formal_dir,
                 fm_worktree,
@@ -772,7 +801,7 @@ def run_manifest(manifest_path):
         return trace_data
     except Exception as exc:
         LOGGER.exception("Formal verification job %s failed", job_id)
-        queue.fail(job_id, str(exc))
+        queue.fail(job_id, model._safe_error_message(str(exc)))
         write_formal_index(report_dir, queue.recent_completed())
         raise
     finally:
