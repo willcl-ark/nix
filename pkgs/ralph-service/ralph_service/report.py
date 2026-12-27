@@ -1159,11 +1159,8 @@ def _challenges_html(records):
     )
 
 
-def _stage_html(name, stage, stage_output):
-    title = f"{name}: {stage.get('status', 'unknown')}"
-    if stage.get("model"):
-        title += f" ({stage['model']})"
-    marker = {
+def _stage_marker(stage):
+    return {
         "completed": "ok",
         "skipped": "skip",
         "failed": "fail",
@@ -1171,6 +1168,44 @@ def _stage_html(name, stage, stage_output):
         "pending": "wait",
         "running": "wait",
     }.get(stage.get("status"), "unknown")
+
+
+def _stage_table(stages, stage_metrics):
+    if not stages:
+        return "<p>No stage records were saved.</p>"
+
+    def count(value):
+        return f"{value:,}" if type(value) is int else "—"
+
+    rows = []
+    for name, stage in stages.items():
+        metrics = stage_metrics.get(name) or {}
+        seconds = metrics.get("total_model_seconds")
+        duration = f"{seconds:.2f}s" if type(seconds) in (float, int) else "—"
+        status = stage.get("failure_kind") or stage.get("status", "unknown")
+        rows.append(
+            f'<tr><th scope="row"><a href="#stage-{quote(name, safe="")}">{_escape(name)}</a></th>'
+            f'<td>{_escape(stage.get("model") or "—")}</td>'
+            f'<td class="stage-status {_stage_marker(stage)}">{_escape(status)}</td>'
+            f'<td>{count(metrics.get("model_turns"))}</td>'
+            f'<td>{count(metrics.get("tool_calls"))}</td>'
+            f'<td>{duration}</td>'
+            f'<td>{count(metrics.get("total_input_tokens"))}</td>'
+            f'<td>{count(metrics.get("total_output_tokens"))}</td></tr>'
+        )
+    return (
+        '<div class="stage-table-wrap"><table class="stage-table"><thead><tr>'
+        '<th>Stage</th><th>Model</th><th>Status</th><th>Turns</th><th>Tools</th>'
+        '<th>Model time</th><th>Input tokens</th><th>Output tokens</th>'
+        '</tr></thead><tbody>' + "".join(rows) + '</tbody></table></div>'
+    )
+
+
+def _stage_html(name, stage, stage_output):
+    title = f"{name}: {stage.get('status', 'unknown')}"
+    if stage.get("model"):
+        title += f" ({stage['model']})"
+    marker = _stage_marker(stage)
     label = {"ok": " OK ", "unknown": " ?? "}.get(marker, marker.upper())
     raw_output = stage.get("raw_output")
     output_blocks = []
@@ -1205,6 +1240,7 @@ def _stage_html(name, stage, stage_output):
     return (
         f'<details><summary><span class="stage-status {marker}">[{label}]</span> '
         f"{_escape(title)}</summary>"
+        f'<div id="stage-{_escape(name)}"><a href="#stages">Back to stages</a></div>'
         f"{error}"
         f"{coverage}"
         f"{outputs}"
@@ -1256,23 +1292,25 @@ def _html_archive(record, json_name, report_url):
     )
     if "stages" in record:
         engine_sections = f"""
-<section><h2>Concept and Approach</h2>
-{_concept_assessment_html(record.get("concept_assessment"))}</section>
-<section><h2>Findings</h2>
-{_findings_html(record.get("finding_attribution") or [])}</section>
-<section id="challenger"><h2>Challenger outcomes</h2>
-{_challenges_html(record.get("challenges"))}</section>
-<section><h2>Final Decisions</h2>
-{_decisions_html(record.get("decisions") or [])}</section>
-<section><h2>Agent Outputs</h2>{stage_sections}{orphan_outputs}</section>
+<section id="stages"><h2>Stages</h2>
+{_stage_table(stages, record.get("stage_metrics") or {})}</section>
+<details><summary>Concept and Approach</summary>
+{_concept_assessment_html(record.get("concept_assessment"))}</details>
+<details><summary>Findings</summary>
+{_findings_html(record.get("finding_attribution") or [])}</details>
+<details><summary>Challenger outcomes</summary>
+<section id="challenger">{_challenges_html(record.get("challenges"))}</section></details>
+<details><summary>Final Decisions</summary>
+{_decisions_html(record.get("decisions") or [])}</details>
+<details><summary>Agent Outputs</summary>{stage_sections}{orphan_outputs}</details>
 """
     else:
         engine_sections = f"<section><h2>Findings export</h2>{_export_findings_html(record)}</section>"
     if record.get("backport_assessment"):
         engine_sections = (
-            "<section><h2>Backport assessment</h2>"
+            "<details><summary>Backport assessment</summary>"
             + _json_html(record["backport_assessment"])
-            + "</section>"
+            + "</details>"
             + engine_sections
         )
     return f"""<!doctype html>
@@ -1288,7 +1326,7 @@ def _html_archive(record, json_name, report_url):
 <body>
 {theme.BUTTON}
 <header>
-<h1>Run archive</h1>
+<h1>Execution</h1>
 <p>Repository: {
         _escape(record.get("repository") or record.get("repository_id") or "core")
     }</p>
@@ -1304,18 +1342,18 @@ Target: <code>{_escape(record["base"])}</code>
 </header>
 <p class="notice">{_escape(record["notice"])}</p>
 <p><a href="{_escape(report_url)}">Read the Review report</a></p>
-<section id="coverage"><h2>Coverage</h2>
-{_coverage_html(record.get("coverage"), detailed=True)}</section>
+<p>{_escape(review_usage.summary(record))}</p>
+<details><summary>Coverage · {_escape((record.get("coverage") or {}).get("status", "unknown"))}</summary>
+<section id="coverage">{_coverage_html(record.get("coverage"), detailed=True)}</section></details>
 {engine_sections}
 {
-        "<section><h2>Previous findings and replies</h2>"
+        "<details><summary>Previous findings and replies</summary>"
         + _json_html(record["review_memory"])
-        + "</section>"
+        + "</details>"
         if record.get("review_memory")
         else ""
     }
-<section>
-<h2>Usage</h2>
+<details><summary>Usage</summary>
 {
         _json_html(
             {
@@ -1325,7 +1363,7 @@ Target: <code>{_escape(record["base"])}</code>
             }
         )
     }
-</section>
+</details>
 </body>
 </html>
 """
@@ -1706,6 +1744,11 @@ summary { font-weight: 600; }
 :not(pre, a) > code { background: var(--raised); border: 1px solid var(--border); padding: 0 .35ch; }
 .severity-tag { color: var(--cyan); }
 summary:has(.stage-status) { color: var(--text); }
+.stage-table-wrap { overflow-x: auto; }
+.stage-table { font-size: .875rem; white-space: nowrap; }
+.stage-table :is(th, td) { padding: .45rem .6rem; }
+.stage-table td:nth-child(n+4) { text-align: right; }
+.stage-table th[scope=row] { text-transform: none; color: var(--text); }
 .stage-status { white-space: pre; color: var(--muted); }
 .stage-status.ok { color: var(--accent); }
 .stage-status.fail { color: var(--red); }
