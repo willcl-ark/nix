@@ -80,6 +80,23 @@ class FormalBackfillTests(unittest.TestCase):
         self.assertEqual(self.refresh(True)["formal_migrations"], 0)
         self.assertIn("Newer audit.", page.read_text())
 
+    def test_refresh_preserves_pages_with_unsupported_finding_fields(self):
+        page = self.add_review(1)
+        page.write_text("Original published text")
+        path = self.public / page.with_suffix(".json").name
+        snapshot = json.loads(path.read_text())
+        for finding in (
+            {"severity": "major", "title": "No summary"},
+            {"severity": "retired", "title": "Old label", "summary": "Details"},
+        ):
+            with self.subTest(finding=finding):
+                snapshot["findings"] = [finding]
+                path.write_text(json.dumps(snapshot))
+                summary = self.refresh(True)
+                self.assertEqual(summary["unsupported"], 1)
+                self.assertEqual(summary["unrecoverable"], 0)
+                self.assertEqual(page.read_text(), "Original published text")
+
     def test_multiple_candidates_preserve_original_pages_on_every_refresh(self):
         pages = [self.add_review(1), self.add_review(2)]
         summary = self.refresh(True)

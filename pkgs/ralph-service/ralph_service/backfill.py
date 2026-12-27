@@ -7,6 +7,8 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from ralph.final_comment import SEVERITY_ORDER
+
 from . import config, report
 
 
@@ -63,6 +65,7 @@ def backfill(
     legacy = _legacy_sections(database.parent, report_dir) if refresh_existing else {}
     if refresh_existing:
         counts["formal_migrations"] = 0
+        counts["unsupported"] = 0
     errors = []
     saved = set()
     # Public snapshots are authoritative even if the durable job is gone.
@@ -123,6 +126,14 @@ def backfill(
             ):
                 # Never erase an audit whose source review cannot be established.
                 counts["skipped"] += 1
+                continue
+            if refresh_existing and any(
+                item.get("severity") not in SEVERITY_ORDER
+                or not (item.get("presented_summary") or "summary" in item)
+                for item in public.get("findings") or []
+            ):
+                # The archived review cannot supply these fields without guessing.
+                counts["unsupported"] += 1
                 continue
             html = report._html_report(
                 public,

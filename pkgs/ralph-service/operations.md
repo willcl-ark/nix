@@ -138,7 +138,9 @@ It leaves the Run archives and public JSON unchanged. It also copies historical
 per-head formal sections to per-report files when exactly one completed,
 non-skipped review predates the audit for that repository, PR and head.
 A report that displays an audit without a reliable source keeps its existing
-HTML. Existing per-report sections take precedence. Neither database is modified.
+HTML. The refresh also leaves pages with missing finding summaries or obsolete
+severity labels untouched and counts them as `unsupported`. Existing per-report
+sections take precedence. Neither database is modified.
 
 Before switching links to `/report`, preview the offline backfill using the
 installed service Python environment:
