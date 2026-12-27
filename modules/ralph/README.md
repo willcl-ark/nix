@@ -86,6 +86,54 @@ CLIProxyAPI strips Codex's `max_output_tokens`, so the requested output cap
 is not enforced on that path. Subscription limits are enforced upstream.
 Ralph records returned usage without estimating charges or remaining quota.
 
+## Private review evidence
+
+Each worker family writes to its own `usage.sqlite3` in the state root,
+`formal`, `followup` or `post-mortem`. Keep each ledger together with the
+`evidence/objects` directory beside it. These objects contain private prompts,
+source material, tool output and responses. Only the explicit report projection
+belongs in `reportDir`. Back up SQLite with its online backup API before
+snapshotting the immutable objects.
+
+In the review ledger, `review_id` identifies the job and generation. Each fresh
+run gets an `attempt_id`. A delivery retry reuses the saved result. One model
+call can have multiple network attempts with the same `call_id` and separate
+request tokens. Always join within one ledger. For example, inspect request
+outcomes and the associated review stages with this query.
+
+```sql
+SELECT r.review_id, e.attempt_id, r.stage, s.status AS stage_status,
+       r.model, e.call_id, r.token, r.status AS request_status, r.http_status,
+       e.request_sha256, e.response_sha256
+FROM requests AS r
+LEFT JOIN request_evidence AS e USING (token)
+LEFT JOIN review_stages AS s ON s.attempt_id = e.attempt_id AND s.name = r.stage
+WHERE r.review_id = :review_id
+ORDER BY r.requested_at, r.rowid;
+```
+
+`review_attempts` links the result object and revision identities to the
+attempt. Its counts distinguish missing evidence (NULL) from zero records.
+`review_findings`, `review_challenges` and `review_decisions` use the same
+attempt ID. Decisions can cover several candidate IDs. A completed request can
+still produce an invalid stage or a refusal. For usage totals, count completed
+requests only.
+
+Read objects with `ralph.artifacts.get(ledger.parent / "evidence" / "objects", digest)`.
+The reader checks the SHA-256 digest of the decompressed JSON. Capture excludes
+transport headers and provider reasoning blocks. HTTP tool results appear in
+the next request if it runs. CLI evidence covers a conversation, with the tool
+names and outcomes reported by the CLI. A missing response or storage failure
+can leave a NULL digest. A killed worker may have requests without a final
+result.
+
+The one-time `pkgs/ralph-service/migrations/import_traces.py` importer runs
+offline on a private, restored state tree with SQLite backups in place.
+Its arguments are the state and report directories. It skips unreadable JSON
+and unsupported diagnostics and aborts on conflicting identities. Historical
+request rows have no exchange bodies or reliable attempt links. Retain them
+as recorded. The running service never reads the old trace directory.
+
 ## Options
 
 Required deployment options:
@@ -221,7 +269,7 @@ an absolute public directory separate from private state. Set
 `https://reviews.example.org/report`, and `services.ralph.archiveBaseUrl` to the
 URL serving `reportDir`, such as `https://reviews.example.org/traces`.
 Configure the web server to serve both static directories without directory
-browsing. Never serve private `stateDir` or its `review-traces` directory.
+browsing. Never serve private `stateDir`, including its evidence and database files.
 New PR comments and
 Telegram notifications link to the Review report; diagnostic links and history
 use the Run archive. See the [cutover and backfill instructions](../../pkgs/ralph-service/operations.md).
