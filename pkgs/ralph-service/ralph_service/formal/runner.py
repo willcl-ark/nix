@@ -695,7 +695,9 @@ def run_manifest(manifest_path):
             )
 
         ledger = usage.Ledger(formal_dir / "usage.sqlite3")
-        req_usage = usage.RequestUsage(ledger, f"formal:{repo_id}:{number}:{job_id}")
+        req_usage = usage.RequestUsage(
+            ledger, f"formal:{repo_id}:{number}:{job_id}", capture=True
+        )
 
         pass1_timeout = int(manifest.get("pass1_timeout", PASS1_TIMEOUT_SECONDS))
         pass1_prompt = build_pass1_prompt(

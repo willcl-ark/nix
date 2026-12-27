@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from unittest.mock import ANY, patch
 
 from ralph import config as core_config
-from ralph import engine, model, pipeline, usage
+from ralph import artifacts, engine, model, pipeline, usage
 from ralph import repository as local_repository
 from ralph_service import badge, config, forgejo, repository, service
 from ralph_service.jobs import JobStore
@@ -518,6 +518,15 @@ class ServiceTests(unittest.TestCase):
 
     def test_publication_retry_reuses_saved_result(self):
         job = self.enqueue()
+
+        def interrupted_delivery(*args, **kwargs):
+            with closing(sqlite3.connect(self.ledger.path)) as db:
+                self.assertEqual(
+                    db.execute("SELECT status FROM review_attempts").fetchall(),
+                    [("completed",)],
+                )
+            raise urllib.error.URLError("connection lost")
+
         with (
             patch.object(service.repository, "current_head", return_value="a" * 40),
             patch.object(service.forgejo, "find_comment", return_value=None),
@@ -556,7 +565,7 @@ class ServiceTests(unittest.TestCase):
             patch.object(
                 service.forgejo,
                 "publish_review",
-                side_effect=urllib.error.URLError("connection lost"),
+                side_effect=interrupted_delivery,
             ),
         ):
             with self.assertLogs(level="ERROR"):
@@ -596,6 +605,11 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(publish.call_args.kwargs["merge_sha"], "d" * 40)
         saved = restarted.latest_completed_result(42)
         self.assertEqual(saved["run"]["elapsed_seconds"], duration)
+        with closing(sqlite3.connect(self.ledger.path)) as db:
+            self.assertEqual(
+                db.execute("SELECT attempt_id FROM review_attempts").fetchall(),
+                [(review.call_args.args[1].usage.attempt_id,)],
+            )
         self.assertIsNone(restarted.claim())
 
     def test_saved_review_with_changed_metadata_is_published_without_rerun(self):
@@ -1033,7 +1047,14 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(self.process(job), "failed")
         run.assert_called_once()
         self.assertIsNone(self.jobs.claim())
-        self.assertTrue(list((self.state_dir / "review-traces").rglob("*.json")))
+        with closing(sqlite3.connect(self.ledger.path)) as db:
+            attempt, status, digest = db.execute(
+                "SELECT attempt_id, status, result_sha256 FROM review_attempts"
+            ).fetchone()
+        self.assertEqual(status, "failed")
+        result = artifacts.get(self.state_dir / "evidence" / "objects", digest)
+        self.assertEqual(result["run"]["attempt_id"], attempt)
+        self.assertFalse((self.state_dir / "review-traces").exists())
 
     def test_worker_restarts_unfinished_review_with_saved_configuration(self):
         previous = {

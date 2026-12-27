@@ -5,9 +5,9 @@ from html.parser import HTMLParser
 from pathlib import Path
 from unittest.mock import patch
 
-from ralph import repository
+from ralph import artifacts, repository
 
-from ralph_service import comments, report, trace
+from ralph_service import comments, evidence, report
 
 
 class ReportTests(unittest.TestCase):
@@ -340,17 +340,19 @@ class ReportTests(unittest.TestCase):
                 result = self.review_result("Approved explanation.")
                 result["output"]["data"]["stages"] = {"historical_context": stage}
                 root = Path(directory)
-                saved = json.loads(
-                    trace.save_review_trace(root, 123, result).read_text()
-                )
+                result["run"]["review_id"] = "pr:core:123:42:1"
+                digest = evidence.save(root / "usage.sqlite3", "private-attempt", result)
+                saved = artifacts.get(root / "evidence" / "objects", digest)
                 self.assertEqual(
-                    saved["trace"]["stages"]["historical_context"][
+                    saved["output"]["data"]["stages"]["historical_context"][
                         "historical_research"
                     ],
                     stage["historical_research"],
                 )
                 report.save_report(root, 123, result, "research-selection")
                 public = json.loads((root / "research-selection.json").read_text())
+                self.assertNotIn(digest, json.dumps(public))
+                self.assertNotIn("private-attempt", json.dumps(public))
                 projected = public["stages"]["historical_context"]
                 self.assertEqual(projected["status"], status)
                 self.assertEqual(projected["historical_research"], selection)

@@ -364,7 +364,7 @@ class Client:
                 },
             },
             stage,
-            usage=usage_tracking.RequestUsage(self.ledger, review_id),
+            usage=usage_tracking.RequestUsage(self.ledger, review_id, capture=True),
             api_base=self.api_base,
         )
         if result.get("status") != "completed":

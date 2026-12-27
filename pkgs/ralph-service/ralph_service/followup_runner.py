@@ -229,7 +229,7 @@ def assess_job(
         prior_assessments,
         prompt,
         stage_model,
-        usage_tracking.RequestUsage(ledger, _review_id(job)),
+        usage_tracking.RequestUsage(ledger, _review_id(job), capture=True),
         api_base=api_base,
         submodules=submodules,
     )

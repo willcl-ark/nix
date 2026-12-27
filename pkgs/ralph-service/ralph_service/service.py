@@ -20,13 +20,13 @@ from . import (
     comments,
     delivery,
     discussions,
+    evidence,
     forgejo,
     github,
     history,
     http_server,
     report,
     repository,
-    trace,
 )
 from ralph import repository as local_repository
 from ralph import engine, model, runner
@@ -245,7 +245,52 @@ def process_job(
     usage = usage_tracking.RequestUsage(
         ledger,
         review_id=f"pr:{bot_config.repo_id}:{number}:{job['id']}:{job['generation']}",
+        capture=True,
     )
+
+    def save_evidence(record):
+        try:
+            if record is None:
+                record = {
+                    "schema_version": 1,
+                    "engine": engine_identity,
+                    "base_sha": base_sha,
+                    "head_sha": head_sha,
+                    "merge_base": merge_base,
+                    "merge_sha": merge_sha,
+                    "content": content or None,
+                    "output": (
+                        None
+                        if output is None
+                        else {
+                            "schema_version": output.schema_version,
+                            "data": output.data,
+                            "exports": output.exports,
+                        }
+                    ),
+                    "run": {
+                        "review_id": usage.review_id,
+                        "status": run_status,
+                        "metrics": runtime.metrics(),
+                        "skipped": False,
+                        "usage": _usage_summary(usage, debug, "usage"),
+                        "attempt": debug,
+                    },
+                }
+            # Terminal publication records deliberately omit failed stage details.
+            run = {**record["run"], "attempt_id": usage.attempt_id}
+            if runtime is not None and run["status"] != "completed":
+                run["attempt"] = runtime.attempt
+            evidence.save(
+                ledger.path, usage.attempt_id, {**record, "run": run}
+            )
+        except Exception as exc:
+            # Evidence failures must never cause a second delivery or model run.
+            logging.warning(
+                "Could not save private review evidence for PR %d: %s",
+                number,
+                type(exc).__name__,
+            )
 
     def is_current():
         return (
@@ -471,6 +516,7 @@ def process_job(
                 saved["run"]["review_fingerprint"] = review_fingerprint
                 run_status = saved["run"]["status"]
                 result_record = saved
+                save_evidence(saved)
                 if not jobs.save_result(job, saved):
                     outcome = "superseded"
                     return outcome
@@ -669,6 +715,7 @@ def process_job(
                     "repository": bot_config.repository,
                 },
             }
+            save_evidence(result_record)
             if jobs.save_result(job, result_record):
                 logging.warning(
                     "terminal review failure repo=%s pr=%d stage=%s error_type=%s",
@@ -714,42 +761,8 @@ def process_job(
                     number,
                     type(exc).__name__,
                 )
-        if runtime is not None and job["review_result"] is None:
-            try:
-                if result_record is None:
-                    result_record = {
-                        "schema_version": 1,
-                        "engine": engine_identity,
-                        "base_sha": base_sha,
-                        "head_sha": head_sha,
-                        "merge_base": merge_base,
-                        "merge_sha": merge_sha,
-                        "content": content or None,
-                        "output": (
-                            None
-                            if output is None
-                            else {
-                                "schema_version": output.schema_version,
-                                "data": output.data,
-                                "exports": output.exports,
-                            }
-                        ),
-                        "run": {
-                            "review_id": usage.review_id,
-                            "status": run_status,
-                            "metrics": runtime.metrics() if runtime else {},
-                            "skipped": False,
-                            "usage": _usage_summary(usage, debug, "usage"),
-                            "attempt": debug,
-                        },
-                    }
-                trace.save_review_trace(state_dir, number, result_record)
-            except (OSError, TypeError, ValueError) as exc:
-                logging.warning(
-                    "Could not save private review trace for PR %d: %s",
-                    number,
-                    type(exc).__name__,
-                )
+        if runtime is not None and result_record is None:
+            save_evidence(None)
         http_status = (
             failure.code if isinstance(failure, urllib.error.HTTPError) else None
         )
