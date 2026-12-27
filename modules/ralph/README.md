@@ -95,6 +95,22 @@ source material, tool output and responses. Only the explicit report projection
 belongs in `reportDir`. Back up SQLite with its online backup API before
 snapshotting the immutable objects.
 
+The result object indexed by `review_attempts` is the authoritative review.
+For a captured run, `jobs.review_result` contains a small receipt with the
+attempt ID, revision metadata and delivery URL. First publication, retries,
+Telegram, statistics, badges, follow-ups and formal selection resolve that
+same attempt. They never need the private request and response bodies.
+Per-review usage comes from the attempts linked to that run. Existing
+public JSON stays fixed for layout changes and formal updates.
+
+If the initial evidence write fails, the queue retains the result inline
+so delivery can complete. Once a receipt exists, an unreadable object or
+identity mismatch prevents publication. Restore the ledger and objects
+from the same backup before retrying delivery. Take the queue snapshot
+before the usage ledger, then back up the object directory. Older inline
+jobs remain untouched. Offline recovery of a missing page snapshot can
+use a unique imported result matching the same job and report.
+
 In the review ledger, `review_id` identifies the job and generation. Each fresh
 run gets an `attempt_id`. A delivery retry reuses the saved result. One model
 call can have multiple network attempts with the same `call_id` and separate
