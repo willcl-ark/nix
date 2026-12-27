@@ -278,7 +278,9 @@ def _page(number, records):
             if record["report_url"]
             else "Review report unavailable"
         )
-        archive_link = f'<a href="{html.escape(record["archive_url"], quote=True)}">Run archive</a>'
+        archive_link = (
+            f'<a href="{html.escape(record["archive_url"], quote=True)}">Execution</a>'
+        )
         formal = html.escape(record.get("formal") or "–")
         if record.get("formal") and record["report_url"]:
             formal = (
@@ -286,9 +288,9 @@ def _page(number, records):
                 f'#formal-verification">{formal}</a>'
             )
         rows.append(
-            f'<tr data-commit="{escaped_head}"><td>{date}</td>'
+            f'<tr id="run-{html.escape(name)}" data-commit="{escaped_head}"><td>{date}</td>'
             f'<td><a href="?commit={quote(head, safe="")}"><code>'
-            f"{escaped_head}</code></a>{revisions}</td>"
+            f"{escaped_head[:12]}</code></a>{revisions}</td>"
             f"<td>{html.escape(str(record.get('status') or 'unknown'))}</td>"
             f"<td>{count}</td><td>{formal}</td>"
             f"<td>{review_link} · {archive_link}</td></tr>"
@@ -306,7 +308,7 @@ A saved report does not necessarily mean its review was posted.</p>
 <form><label>Commit <input name="commit" placeholder="Full SHA or prefix" aria-label="Commit hash"></label>
 <button type="submit">Filter</button> <a href="./">All reports</a></form>
 <p id="filter-status" role="status"></p>
-<div class="table-scroll"><table><thead><tr><th>Reviewed</th><th>PR head</th>
+<div class="table-scroll run-history"><table><thead><tr><th>Reviewed</th><th>PR head</th>
 <th>Outcome</th><th>Findings</th><th>Formal</th><th>Report</th></tr></thead>
 <tbody>{"".join(rows)}</tbody></table></div>
 <noscript>Commit filtering requires JavaScript. All reports are listed above.</noscript>
@@ -331,6 +333,16 @@ def _date(timestamp):
 
 def _history_style():
     return """body { margin: 2rem auto; padding: 0 1rem; max-width: 90rem; font-size: 16px; }
+.run-history tr:target { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (max-width: 750px) {
+  .run-history thead { position: absolute; clip-path: inset(50%); }
+  .run-history tr:not([hidden]) { display: grid; grid-template-columns: 1fr auto; padding: .75rem; gap: .3rem; border-bottom: 1px solid var(--rule); }
+  .run-history td { border: 0; padding: 0; font-size: .875rem; }
+  .run-history td:is(:nth-child(1), :nth-child(2), :nth-child(5), :nth-child(6)) { grid-column: 1 / -1; }
+  .run-history td:nth-child(2)::before { content: "Head "; }
+  .run-history td:nth-child(4)::before { content: "Findings "; }
+  .run-history td:nth-child(5)::before { content: "Verification "; }
+}
 .table-scroll { overflow-x: auto; border: 1px solid var(--border); }
 code { font-size: .85em; }
 form { margin: 1rem 0; }

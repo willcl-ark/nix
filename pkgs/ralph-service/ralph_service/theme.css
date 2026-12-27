@@ -44,3 +44,7 @@ th { color: var(--muted); font-weight: 400; text-transform: lowercase; border-bo
 tbody tr:hover { background: var(--raised); }
 code, pre { font-family: var(--mono); }
 pre { background: var(--surface); border: 1px solid var(--border); padding: 1rem; overflow-x: auto; }
+.run-nav { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; margin: 0 0 1rem; font-size: .875rem; }
+.run-nav > * { padding: .35rem 0; }
+.run-nav [aria-current] { color: var(--accent); border-bottom: 2px solid; font-weight: 700; }
+@media (max-width: 500px) { .run-nav { gap: .25rem .65rem; font-size: .8rem; } }

@@ -74,6 +74,28 @@ def finding_anchor(candidate_id):
     return f"finding-{candidate_id}"
 
 
+def _run_navigation(trace):
+    urls = trace.get("review_urls") or {}
+    source = trace.get("source_report_id")
+    if (
+        not source
+        or not urls.get("report_base_url")
+        or not urls.get("archive_base_url")
+    ):
+        return ""
+    paths = config.RepositoryPaths(Path("."), trace["repo_id"])
+    page = paths.report_relpath(source + ".html")
+    archive = urls["archive_base_url"].rstrip("/")
+    return theme.run_nav(
+        "Verification",
+        review=urls["report_base_url"].rstrip("/") + "/" + page,
+        execution=f"{archive}/{page}",
+        history=archive
+        + "/"
+        + paths.report_relpath(f"{trace['number']}/#run-{source}"),
+    )
+
+
 def render_formal_report_html(trace_data, model_patch):
     bugs = trace_data["verdict"] == "BUGS FOUND"
     verdict = "Bugs found" if bugs else "No surviving findings"
@@ -88,7 +110,9 @@ def render_formal_report_html(trace_data, model_patch):
     pass1, pass2 = trace_data["pass1"], trace_data["pass2"]
     verification = trace_data["verification"]
     evidence = (
-        "Required checks passed" if verification["complete"] else "Verification incomplete"
+        "Required checks passed"
+        if verification["complete"]
+        else "Verification incomplete"
     )
     limitations = "".join(
         f"<li>{html.escape(item)}</li>" for item in verification["limitations"]
@@ -185,6 +209,7 @@ def render_formal_report_html(trace_data, model_patch):
 </head>
 <body>
   {theme.BUTTON}
+  {_run_navigation(trace_data)}
   <p><a href="../">All formal verification runs</a> · <a href="model.patch">Download model.patch</a> · <a href="trace.json">trace.json</a></p>
   <h1>PR #{pr}: {title}</h1>
   <p><span class="badge {badge_cls}">{verdict}</span>

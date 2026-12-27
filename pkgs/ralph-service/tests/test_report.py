@@ -659,7 +659,7 @@ class ReportTests(unittest.TestCase):
             original_html = (root / name).read_bytes()
             original_review = (root / "reports" / name).read_bytes()
             original_json = (root / "123-first.json").read_bytes()
-            self.assertIn(b'href="123/"', original_html)
+            self.assertIn(b'href="123/#run-123-first"', original_html)
             result["content"] = "Changed on retry"
             result["output"]["exports"]["findings"][0]["body"] = "Changed on retry"
             report.save_report(root, 123, result, "123-first")

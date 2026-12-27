@@ -1185,19 +1185,19 @@ def _stage_table(stages, stage_metrics):
         status = stage.get("failure_kind") or stage.get("status", "unknown")
         rows.append(
             f'<tr><th scope="row"><a href="#stage-{quote(name, safe="")}">{_escape(name)}</a></th>'
-            f'<td>{_escape(stage.get("model") or "—")}</td>'
             f'<td class="stage-status {_stage_marker(stage)}">{_escape(status)}</td>'
-            f'<td>{count(metrics.get("model_turns"))}</td>'
-            f'<td>{count(metrics.get("tool_calls"))}</td>'
-            f'<td>{duration}</td>'
-            f'<td>{count(metrics.get("total_input_tokens"))}</td>'
-            f'<td>{count(metrics.get("total_output_tokens"))}</td></tr>'
+            f"<td>{_escape(stage.get('model') or '—')}</td>"
+            f"<td>{count(metrics.get('model_turns'))}</td>"
+            f"<td>{count(metrics.get('tool_calls'))}</td>"
+            f"<td>{duration}</td>"
+            f"<td>{count(metrics.get('total_input_tokens'))}</td>"
+            f"<td>{count(metrics.get('total_output_tokens'))}</td></tr>"
         )
     return (
         '<div class="stage-table-wrap"><table class="stage-table"><thead><tr>'
-        '<th>Stage</th><th>Model</th><th>Status</th><th>Turns</th><th>Tools</th>'
-        '<th>Model time</th><th>Input tokens</th><th>Output tokens</th>'
-        '</tr></thead><tbody>' + "".join(rows) + '</tbody></table></div>'
+        "<th>Stage</th><th>Status</th><th>Model</th><th>Turns</th><th>Tools</th>"
+        "<th>Model time</th><th>Input tokens</th><th>Output tokens</th>"
+        "</tr></thead><tbody>" + "".join(rows) + "</tbody></table></div>"
     )
 
 
@@ -1259,7 +1259,10 @@ def _pr_link(record):
     return f'<a href="{_escape(url)}">{label}</a>'
 
 
-def _html_archive(record, json_name, report_url):
+def _html_archive(record, json_name, report_url, *, formal_section=None):
+    verification_url = _safe_http_url((formal_section or {}).get("report_url"))
+    if formal_section and not verification_url:
+        verification_url = report_url + "#formal-verification"
     status = record.get("status", "unknown")
     outcome = (
         '<p class="notice"><strong>Review failed.</strong> '
@@ -1326,25 +1329,36 @@ def _html_archive(record, json_name, report_url):
 <body>
 {theme.BUTTON}
 <header>
+{
+        theme.run_nav(
+            "Execution",
+            review=report_url,
+            verification=verification_url,
+            history=f"{record['pr']}/#run-{record.get('report_id', '')}",
+        )
+    }
 <h1>Execution</h1>
-<p>Repository: {
-        _escape(record.get("repository") or record.get("repository_id") or "core")
-    }</p>
+<p>{_escape(record.get("repository") or record.get("repository_id") or "core")} · {
+        _pr_link(record)
+    } · {_escape_with_code(record.get("pr_title") or "")}</p>
 {outcome}
-<p>{_pr_link(record)} at <code>{_escape(record["head"])}</code><br>
+<details><summary>Revisions and profile</summary>
+<p>Head: <code>{_escape(record["head"])}</code><br>
 Target: <code>{_escape(record["base"])}</code>
 {_merge_metadata(record, full=True)}</p>
-{profile}
-<p><a href="{_escape(json_name)}" download>Download run JSON</a></p>
-<p><a href="{_escape(record["pr"])}/">Previous runs</a> · <a href="{
+{profile}</details>
+<p><a href="{_escape(json_name)}" download>Download run JSON</a> · <a href="{
         "../" if record.get("repository_id", "core") != "core" else ""
     }stats/">Review statistics</a></p>
 </header>
 <p class="notice">{_escape(record["notice"])}</p>
-<p><a href="{_escape(report_url)}">Read the Review report</a></p>
 <p>{_escape(review_usage.summary(record))}</p>
-<details><summary>Coverage · {_escape((record.get("coverage") or {}).get("status", "unknown"))}</summary>
-<section id="coverage">{_coverage_html(record.get("coverage"), detailed=True)}</section></details>
+<details><summary>Coverage · {
+        _escape((record.get("coverage") or {}).get("status", "unknown"))
+    }</summary>
+<section id="coverage">{
+        _coverage_html(record.get("coverage"), detailed=True)
+    }</section></details>
 {engine_sections}
 {
         "<details><summary>Previous findings and replies</summary>"
@@ -1748,7 +1762,7 @@ summary:has(.stage-status) { color: var(--text); }
 .stage-table { font-size: .875rem; white-space: nowrap; }
 .stage-table :is(th, td) { padding: .45rem .6rem; }
 .stage-table td:nth-child(n+4) { text-align: right; }
-.stage-table th[scope=row] { text-transform: none; color: var(--text); }
+.stage-table th[scope=row] { position: sticky; left: 0; background: var(--surface); text-transform: none; color: var(--text); }
 .stage-status { white-space: pre; color: var(--muted); }
 .stage-status.ok { color: var(--accent); }
 .stage-status.fail { color: var(--red); }

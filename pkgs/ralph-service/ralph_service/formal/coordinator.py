@@ -177,6 +177,7 @@ def run_coordinator(
                     "state_dir": str(state_dir),
                     "report_dir": str(report_dir),
                     "report_base_url": report_base_url,
+                    "review_urls": review_urls,
                     "formal_repo_url": formal_repo_url,
                     "formal_repo_token_file": (
                         str(formal_repo_token_file) if formal_repo_token_file else None
