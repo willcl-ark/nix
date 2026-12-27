@@ -363,7 +363,7 @@ def build_pass1_prompt(
     models_note = (
         ", ".join(matched_models)
         if matched_models
-        else "(none matched automatically; inspect models/*/scope to select relevant models)"
+        else "(none matched automatically)"
     )
     timeout_minutes = max(1, int(timeout_seconds) // 60)
     return f"""You are formally verifying Bitcoin Core PR #{number} ({pr_title}) using the
@@ -371,12 +371,10 @@ bitcoin-core-formal-methods repository (your current working directory) against
 the checked-out PR merge in $BITCOIN_CORE (`{base_sha[:12]}..{merge_sha[:12]}`).
 
 ## Environment & Scope
-- `BITCOIN_CORE`, `BITCOIN_BUILD`, `SCHED_BUILD`, `NIX_ENFORCE_PURITY=0`, and a
-  non-`/tmp` `TMPDIR` are already set, `/bin/bash` is available, and the Nix
-  toolchain (`clang`, `cmake`, `ninja`, `ccache`, `jdk21_headless`, `just`,
-  `which`, `TLA2TOOLS`, `lean`, `lake`, `leanc`) is on PATH. Do NOT run `nix develop`.
-- Both TLA+ (`tlac`, `link`) and Lean 4 (`just lean <model>`, `link`,
-  `just fuzz-<model> 60`) are enabled.
+- `BITCOIN_CORE`, `BITCOIN_BUILD`, `NIX_ENFORCE_PURITY=0`, and a non-`/tmp`
+  `TMPDIR` are already set. Bash and the Nix toolchain are on PATH.
+  Do NOT run `nix develop`. The Core revision override is intentional because
+  the target is the PR merge. Do not switch to the revision in `tools/core-rev`.
 - Resource caps are active (`TLAC_THREADS=4`, `TLAC_BFS_JOBS=4`,
   `TLAC_DISK_MEM=4`, `TLAC_BFS_MAX_STATES=50000`, `CMAKE_BUILD_PARALLEL_LEVEL=6`).
   Respect them and do not raise `TLAC_BFS_MAX_STATES`.
@@ -389,37 +387,30 @@ the checked-out PR merge in $BITCOIN_CORE (`{base_sha[:12]}..{merge_sha[:12]}`).
 - Do **NOT** exhaustively run every scope-matched model or every heavy round.
   Narrow the list down to the **1-2 models** whose invariants and modeled
   functions are directly affected by the PR diff.
-- Prefer **targeted** `tlac`, `lean`, and `link` runs over `just check-all`:
-  - For TLA+ models, inspect `models/<name>/cfgs.py` and `models/<name>/link/configs`
-    and run only the configs/rounds that exercise the PR's changed code paths first.
-  - Skip heavy unrelated rounds (e.g., large multi-node crash/variation rounds
-    unrelated to the changed mechanism) unless a targeted failure points there.
-  - For Lean 4 models (`models/<name>/lean/`), update the Lean spec/proofs, run
-    `just lean <model>`, and run the Lean differential link (`FRESH=1 just link <model>`)
-    or a capped `timeout 120 just fuzz-<model> 60` when applicable.
-  - Only run `bfs-link` or `fuzz-tlac` if a directly affected model has them,
-    and ALWAYS cap each invocation with `timeout 120` (keeping
-    `TLAC_BFS_MAX_STATES=50000`).
-  - Only run `just dos-manifest` / `just dos-calc` / `just dos-bounds` when the
-    PR modifies P2P/mempool/DoS bounds or resource limits.
-- Once you have updated the directly affected model(s), run the targeted checks,
-  and confirmed/reproduced any candidate bugs (keep repro iteration brief), stop
-  exploring and emit your structured JSON output.
+- Skip heavy unrelated rounds. Stop exploring once you have run the targeted
+  checks and briefly confirmed or reproduced candidate bugs.
 
 ## Workflow
-1. Inspect the PR diff below and read `models/<name>/scope` to pick the 1-2
-   models directly affected by the PR's changed functions and invariants.
-2. `just core` has already been built in `$BITCOIN_BUILD` (only re-run `just core`
-   if you edit Core, or run `just core-ipc` only if IPC/mining is touched).
-3. Update the directly affected TLA+ spec(s) (`specs/*.tla`, `cfgs.py`, `.cfg`),
-   Lean 4 spec(s) (`lean/*.lean`), and C++ `link/` harnesses in this worktree to
-   faithfully reflect the PR's new behavior. Do NOT weaken existing invariants
+1. Inspect the PR diff below. Run `just models` and read the relevant `scope`
+   files under `components/`, `models/` (TLA+) and `lean/` (Lean 4).
+   Use the full model directory as <model> if names are ambiguous.
+2. `just core` has already built the PR merge in `$BITCOIN_BUILD`.
+3. Update the selected models' `specs/*.tla`, `cfgs.py`, `lean/*.lean` or C++
+   `link/` harnesses to reflect the PR's behavior. Do NOT weaken invariants
    or proofs (`sorry`) to hide a violation.
-4. Run `just spec-lint --strict <model>` on every modified TLA+ model and
-   `just lean <model>` on every modified Lean 4 model.
-5. Run targeted `just tlac` and `FRESH=1 just link` configs covering the
-   changed behavior (plus `timeout 120` bounded `bfs-link`/`fuzz-tlac`/`fuzz-<model>`
-   or `dos-*` only when directly relevant to the PR).
+4. Run `just spec-lint --strict <model>` on each modified TLA+ model.
+   Select relevant configs from `cfgs.py` and run `just check <model> <config>`.
+   For Lean proofs run `just check <model>`. Compare results to expected
+   verdicts. An expected invariant violation alone is not evidence of a bug.
+5. Select relevant entries in `link/configs.txt` and run
+   `timeout 120 just differential-check <model> <config>` against Core.
+   Calibration cases can expect mismatches. If further fuzzing is warranted,
+   run `timeout 120 just differential-fuzz <model> 60`.
+   In verification_summary use `check_all` for check results, `link` for
+   differential checks, `bfs_link` for TLA+ BFS details and `fuzz_tlac` for
+   TLA+ fuzzing. Include Lean fuzz results and exact configs in `notes`.
+   Mark unused fields (including `dos`) as `n/a` and report failed or
+   timed-out commands explicitly.
 6. Report every real candidate bug with exact C++ `path` and 1-based `line`,
    provenance (`MODEL-FOUND` vs `CODE-READING`), concrete counterexample/trigger,
    impact, and minimal fix. A separate hostile audit pass will challenge every
@@ -504,6 +495,7 @@ def run_pass1_agy(
         wrapper_command=(formal_shell,) if formal_shell else (),
         env_extra={
             "BITCOIN_CORE": str(bitcoin_slot),
+            "ALLOW_CORE_REV_MISMATCH": "1",
             "BITCOIN_BUILD": str(Path(bitcoin_slot) / "build-links"),
             "SCHED_BUILD": str(Path(bitcoin_slot) / "build-ipc"),
             "CCACHE_DIR": str(ccache_dir),

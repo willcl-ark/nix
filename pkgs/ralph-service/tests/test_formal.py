@@ -233,6 +233,7 @@ class FormalVerificationTests(unittest.TestCase):
                 "msg = json.loads(sys.stdin.read().strip())\n"
                 "assert (Path(os.environ['BITCOIN_CORE']) / 'target').is_file()\n"
                 "assert msg['event'] == 'user'\n"
+                "assert os.environ['ALLOW_CORE_REV_MISMATCH'] == '1'\n"
                 "assert os.environ['TLAC_THREADS'] == '4'\n"
                 "assert os.environ['NIX_ENFORCE_PURITY'] == '0'\n"
                 "assert os.environ['TLAC_BFS_MAX_STATES'] == '50000'\n"
