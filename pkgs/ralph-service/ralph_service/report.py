@@ -1470,6 +1470,7 @@ def _html_report(
         coverage.get("status") != "complete" or verification.get("status") != "complete"
     )
     finding_markers = {}
+    finding_links = []
 
     def finding_marker(markup):
         # Substitute trusted controls only after sanitizing all review prose.
@@ -1481,9 +1482,16 @@ def _html_report(
         if not finding.get("id"):
             return ""
         anchor = "finding-" + finding["id"]
+        href = "#" + quote(anchor, safe="")
+        title = finding.get("presented_title") or finding["title"]
+        severity = _escape(finding["severity"])
+        finding_links.append(
+            f'<li><span class="severity-tag {severity}">[{severity}]</span> '
+            f'<a href="{href}">{_escape_with_code(title)}</a></li>'
+        )
         return finding_marker(
             f'<section id="{_escape(anchor)}" class="report-finding">'
-            f'<a class="finding-permalink" href="#{quote(anchor, safe="")}" '
+            f'<a class="finding-permalink" href="{href}" '
             'aria-label="Link to this finding">Link</a>'
         )
 
@@ -1588,6 +1596,13 @@ def _html_report(
         )
     for marker, markup in finding_markers.items():
         content = content.replace(f"<p>{marker}</p>", markup)
+    navigation = ""
+    if len(finding_links) >= 5:
+        navigation = (
+            '<nav aria-label="Findings"><details>'
+            f"<summary>Jump to a finding ({len(finding_links)})</summary>"
+            f"<ol>{''.join(finding_links)}</ol></details></nav>"
+        )
     usage = review_usage.summary(record)
     feedback_url = (
         "/feedback/"
@@ -1613,6 +1628,7 @@ def _html_report(
 <h1>{_escape_with_code(record.get("pr_title") or "Review report")}</h1>
 <p>{_escape(record.get("repository") or record.get("repository_id") or "core")}: {_pr_link(record)}</p>
 {_formal_banner(verdict, formal_section)}
+{navigation}
 </header>
 <main data-feedback-url="{_escape(feedback_url)}">{content}</main>
 <footer>
@@ -1667,6 +1683,10 @@ footer { border-top: 1px solid var(--border); margin-top: 2rem; padding-top: .5r
 .formal-verdict.cancelled { color: var(--muted); }
 .formal-verdict.incomplete, main a[href="#review-limitations"] { color: var(--amber); }
 header:has(.formal-verdict.bugs) + main #formal-verification h2 { color: var(--red); }
+header nav { font-size: .875rem; }
+header nav details { border: 0; padding: .5rem 0; }
+header nav ol { margin-bottom: 0; padding-left: 2rem; }
+header nav li + li { margin-top: .35rem; }
 .report-metadata { font-size: .875rem; }
 .report-finding { display: flow-root; scroll-margin-top: 1rem; }
 .report-finding > p:first-of-type { margin-top: 0; }

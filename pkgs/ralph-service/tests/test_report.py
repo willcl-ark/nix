@@ -100,6 +100,33 @@ class ReportTests(unittest.TestCase):
                 "Formal status", (root / "reports" / f"{second}.html").read_text()
             )
 
+    def test_long_report_navigation_uses_published_titles_and_anchors(self):
+        result = self.review_result("Example")
+        findings = result["output"]["exports"]["findings"]
+
+        def render():
+            record = report._public_record(123, result, "navigation")
+            return report._html_report(record, "/archive", "/history")
+
+        self.assertNotIn("Jump to a finding", render())
+        for index in range(2, 6):
+            findings.append(
+                dict(
+                    findings[0], id=f"finding:{index}", presented_title=f"Other {index}"
+                )
+            )
+        findings[-1].update(severity="major", presented_title="Check `x` <unsafe>")
+        page = render()
+        navigation = page.split('<nav aria-label="Findings">')[1].split("</nav>")[0]
+        self.assertIn("Jump to a finding", navigation)
+        self.assertIn("Check <code>x</code> &lt;unsafe&gt;", navigation)
+        self.assertLess(navigation.index("Check"), navigation.index("Approved finding"))
+        for index in range(1, 6):
+            self.assertIn(f'href="#finding-finding%3A{index}"', navigation)
+            self.assertEqual(page.count(f'id="finding-finding:{index}"'), 1)
+        result["run"]["status"] = "failed"
+        self.assertNotIn("Jump to a finding", render())
+
     def test_review_footer_shows_elapsed_time_and_usage(self):
         result = self.review_result("Approved explanation.")
         result["run"].update(
