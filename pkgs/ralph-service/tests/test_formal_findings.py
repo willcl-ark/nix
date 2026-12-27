@@ -1,6 +1,7 @@
 import unittest
 
 from ralph_service import formal_findings
+from ralph_service.formal.checks import verification_summary
 from ralph_service.formal.report import render_formal_report_html
 
 
@@ -22,6 +23,7 @@ class FormalFindingTests(unittest.TestCase):
         trace = {
             "number": 42,
             "verdict": "BUGS FOUND",
+            "verification": verification_summary([], {}),
             "pr_title": "Test",
             "head_sha": "a" * 40,
             "base_sha": "b" * 40,

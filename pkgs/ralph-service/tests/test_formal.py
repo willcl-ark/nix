@@ -245,9 +245,8 @@ class FormalVerificationTests(unittest.TestCase):
                 "'---- MODULE Mempool ----\\n\\\\* updated\\n====\\n')\n"
                 "out = {\n"
                 "  'models_updated': ['mempool'],\n"
-                "  'verification_summary': [{'model': 'mempool', 'check_all': '1 fail', "
-                "'link': '0 mismatches', 'bfs_link': 'crash', 'fuzz_tlac': 'n/a', "
-                "'dos': 'n/a', 'notes': 'caught bug'}],\n"
+                "  'verification_summary': [{'model': 'mempool', 'kind': 'check', "
+                "'status': 'failed', 'detail': '1 unexpected mismatch'}],\n"
                 "  'candidates': [{\n"
                 "    'id': 'c1', 'title': 'Return mismatch', 'severity': 'must_fix',\n"
                 "    'provenance': 'MODEL-FOUND', 'path': 'src/txmempool.cpp', 'line': 1,\n"
@@ -325,6 +324,8 @@ class FormalVerificationTests(unittest.TestCase):
             self.assertEqual(trace["source_report_id"], "review-id")
             self.assertEqual(trace["surviving_findings"][0]["head_line"], 1)
             self.assertEqual(trace["verdict"], "BUGS FOUND")
+            self.assertFalse(trace["verification"]["complete"])
+            self.assertEqual(trace["verification"]["checked"], ["mempool"])
             self.assertEqual(len(trace["surviving_findings"]), 1)
             self.assertEqual(queue.get(job_id)["matched_models"], ["mempool"])
             with closing(

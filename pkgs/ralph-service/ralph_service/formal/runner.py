@@ -17,6 +17,7 @@ from ralph import agy, model, protocol, repository, usage
 
 from .. import comments
 from .. import report as review_report
+from .checks import CHECK_KINDS, CHECK_STATUSES, verification_summary
 from .queue import (
     DEFAULT_FORMAL_REPO,
     DEFAULT_PASS1_MODEL,
@@ -66,12 +67,9 @@ PASS1_CANDIDATE_SCHEMA = protocol.object_schema(
 PASS1_VERIFICATION_SCHEMA = protocol.object_schema(
     {
         "model": protocol.STRING,
-        "check_all": protocol.STRING,
-        "link": protocol.STRING,
-        "bfs_link": protocol.STRING,
-        "fuzz_tlac": protocol.STRING,
-        "dos": protocol.STRING,
-        "notes": protocol.STRING,
+        "kind": {"type": "string", "enum": list(CHECK_KINDS)},
+        "status": {"type": "string", "enum": list(CHECK_STATUSES)},
+        "detail": protocol.STRING,
     }
 )
 
@@ -407,11 +405,14 @@ the checked-out PR merge in $BITCOIN_CORE (`{base_sha[:12]}..{merge_sha[:12]}`).
    `timeout 120 just differential-check <model> <config>` against Core.
    Calibration cases can expect mismatches. If further fuzzing is warranted,
    run `timeout 120 just differential-fuzz <model> 60`.
-   In verification_summary use `check_all` for check results, `link` for
-   differential checks, `bfs_link` for TLA+ BFS details and `fuzz_tlac` for
-   TLA+ fuzzing. Include Lean fuzz results and exact configs in `notes`.
-   Mark unused fields (including `dos`) as `n/a` and report failed or
-   timed-out commands explicitly.
+   In verification_summary report each command separately using its recipe
+   name as kind and full model path (e.g. components/addrman) as model.
+   Use the same full paths for models_updated. Include check and differential-check
+   for each selected model and spec-lint for modified TLA+ models. Fuzzing is
+   optional. Record exact configs and observed results in detail. Use passed
+   or failed only for completed checks against their expected outcomes, error
+   for command or build errors, timeout for interrupted checks, skipped or
+   not_applicable with a reason for checks not run. Never infer a pass.
 6. Report every real candidate bug with exact C++ `path` and 1-based `line`,
    provenance (`MODEL-FOUND` vs `CODE-READING`), concrete counterexample/trigger,
    impact, and minimal fix. A separate hostile audit pass will challenge every
@@ -548,7 +549,7 @@ def run_pass2_audit(
         return {
             "output": {
                 "decisions": [],
-                "summary": "No candidate findings reported by Pass 1; verified CLEAN.",
+                "summary": "Pass 1 reported no candidates for audit.",
             },
             "skipped": True,
             "elapsed_seconds": 0.0,
@@ -759,6 +760,8 @@ def run_manifest(manifest_path):
             "merge_sha": merge_sha,
             "source_report_id": manifest["source_report_id"],
             "formal_methods_rev": fm_rev,
+            "review_urls": manifest.get("review_urls") or {},
+            "verification": verification_summary(matched_models, pass1["output"]),
             "matched_models": matched_models,
             "pass1_model": manifest.get("pass1_model", DEFAULT_PASS1_MODEL),
             "pass2_model": manifest.get("pass2_model", DEFAULT_PASS2_MODEL),
@@ -779,18 +782,12 @@ def run_manifest(manifest_path):
             render_formal_report_html(trace_data, model_patch),
         )
 
-        checked_models = [
-            m.strip()
-            for m in (pass1["output"].get("models_updated") or [])
-            if isinstance(m, str) and m.strip()
-        ] or matched_models
-
         relpath = f"{slug}/report.html"
         queue.complete(
             job_id,
             verdict=verdict,
             report_relpath=relpath,
-            matched_models=checked_models,
+            matched_models=matched_models,
         )
         write_formal_index(report_dir, queue.recent_completed())
         return trace_data

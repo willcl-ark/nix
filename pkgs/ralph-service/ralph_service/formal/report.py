@@ -3,7 +3,6 @@
 import html
 import json
 import logging
-import re
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,57 +21,32 @@ FORMAL_SECTION_START = "<!-- ralph-formal:start -->"
 FORMAL_SECTION_END = "<!-- ralph-formal:end -->"
 
 
-_CHECK_FIELDS = (
-    ("check_all", "check-all"),
-    ("link", "link"),
-    ("bfs_link", "bfs-link"),
-    ("fuzz_tlac", "fuzz-tlac"),
-    ("dos", "dos"),
-)
-_STATUS_RE = re.compile(r"\b(PASS|FAIL(?:ED)?|VIOLATED)\b")
-_STATUS_CLASS = {"PASS": "ok", "FAIL": "fail", "FAILED": "fail", "VIOLATED": "warn"}
-
-
-def _mark_status(text):
-    """Escape text and colour the PASS/FAIL/VIOLATED results Pass 1 reports."""
-    return _STATUS_RE.sub(
-        lambda m: f"<b class='{_STATUS_CLASS[m.group(1)]}'>{m.group(1)}</b>",
-        html.escape(text),
-    )
-
-
 # Model prose marks code with backticks, as in the review report.
 _prose = review_report._escape_with_code
 
 
-def _check_result(text):
-    text = text.strip()
-    if not text or text.lower().startswith("not applicable"):
-        return f"<dd class='na'>{html.escape(text or 'not reported')}</dd>"
-    parts = [part.strip() for part in text.split("; ") if part.strip()]
-    if len(parts) == 1:
-        return f"<dd>{_mark_status(parts[0])}</dd>"
-    items = "".join(f"<li>{_mark_status(part)}</li>" for part in parts)
-    return f"<dd><ul>{items}</ul></dd>"
-
-
 def _verification_cards(rows):
     if not rows:
-        return "<p>No verification rows reported.</p>"
-    cards = []
+        return "<p>No model checks reported.</p>"
+    by_model = {}
     for row in rows:
-        checks = "".join(
-            f"<dt>{label}</dt>{_check_result(row.get(key, ''))}"
-            for key, label in _CHECK_FIELDS
+        status = row["status"]
+        color = {
+            "passed": "ok",
+            "failed": "fail",
+            "error": "fail",
+            "timeout": "warn",
+        }.get(status, "na")
+        by_model.setdefault(row["model"], []).append(
+            f"<dt>{html.escape(row['kind'])}</dt>"
+            f"<dd><strong class='{color}'>{html.escape(status.replace('_', ' '))}</strong>"
+            f" · {_prose(row['detail'])}</dd>"
         )
-        notes = row.get("notes", "").strip()
-        cards.append(
-            "<section class='card'>"
-            f"<h3>{html.escape(row.get('model', ''))}</h3>"
-            + (f"<p>{_prose(notes)}</p>" if notes else "")
-            + f"<dl class='fields'>{checks}</dl></section>"
-        )
-    return "\n".join(cards)
+    return "".join(
+        f"<section class='card'><h3>{html.escape(model)}</h3>"
+        f"<dl class='fields'>{''.join(checks)}</dl></section>"
+        for model, checks in by_model.items()
+    )
 
 
 def _patch_html(model_patch):
@@ -101,8 +75,9 @@ def finding_anchor(candidate_id):
 
 
 def render_formal_report_html(trace_data, model_patch):
-    verdict = trace_data["verdict"]
-    badge_cls = "bug" if verdict == "BUGS FOUND" else "clean"
+    bugs = trace_data["verdict"] == "BUGS FOUND"
+    verdict = "Bugs found" if bugs else "No surviving findings"
+    badge_cls = "bug" if bugs else ""
     pr = trace_data["number"]
     title = html.escape(trace_data["pr_title"])
     head = html.escape(trace_data["head_sha"][:12])
@@ -111,7 +86,15 @@ def render_formal_report_html(trace_data, model_patch):
     surviving = trace_data["surviving_findings"]
     dropped = trace_data["dropped_candidates"]
     pass1, pass2 = trace_data["pass1"], trace_data["pass2"]
-    verification = pass1["output"].get("verification_summary") or []
+    verification = trace_data["verification"]
+    evidence = (
+        "Required checks passed" if verification["complete"] else "Verification incomplete"
+    )
+    limitations = "".join(
+        f"<li>{html.escape(item)}</li>" for item in verification["limitations"]
+    )
+    if limitations:
+        limitations = f"<ul>{limitations}</ul>"
     pass1_notes = (pass1["output"].get("notes") or "").strip()
     titles = {
         cand["id"]: cand.get("title") or ""
@@ -172,8 +155,9 @@ def render_formal_report_html(trace_data, model_patch):
         "<dl class='fields meta'>"
         f"<dt>PR head</dt><dd><code>{head}</code></dd>"
         f"<dt>Target to merge</dt><dd><code>{base}..{merge}</code></dd>"
-        f"<dt>matched</dt><dd>{_codes(trace_data.get('matched_models') or [])}</dd>"
-        f"<dt>updated</dt><dd>{_codes(pass1['output'].get('models_updated') or [])}</dd>"
+        f"<dt>Matched</dt><dd>{_codes(verification['matched'])}</dd>"
+        f"<dt>Updated</dt><dd>{_codes(verification['updated'])}</dd>"
+        f"<dt>Checked</dt><dd>{_codes(verification['checked'])}</dd>"
         f"<dt>pass 1</dt><dd><code>{html.escape(trace_data['pass1_model'])}</code>"
         f" · {pass1['elapsed_seconds']}s · {pass1['tool_calls']} tool calls</dd>"
         f"<dt>pass 2</dt><dd><code>{html.escape(trace_data['pass2_model'])}</code>"
@@ -203,18 +187,20 @@ def render_formal_report_html(trace_data, model_patch):
   {theme.BUTTON}
   <p><a href="../">All formal verification runs</a> · <a href="model.patch">Download model.patch</a> · <a href="trace.json">trace.json</a></p>
   <h1>PR #{pr}: {title}</h1>
-  <p><span class="badge {badge_cls}">{html.escape(verdict)}</span></p>
+  <p><span class="badge {badge_cls}">{verdict}</span>
+  · <a href="#checks">{evidence}</a> · Reported by Pass 1</p>
+  {limitations}
   {meta}
   <h2>Summary</h2>
   <p class="prose">{_prose(pass1_notes) or "No summary reported."}</p>
   <h2>Surviving findings ({len(surviving)})</h2>
   {_finding_cards(surviving)}
-  <h2>Hostile audit summary</h2>
+  <h2 id="checks">Verification by model</h2>
+  {_verification_cards(verification["checks"])}
+  <h2>Adversarial audit</h2>
   <p class="prose">{_prose(pass2["output"].get("summary", ""))}</p>
-  <h2>Discarded candidates ({len(dropped)})</h2>
-  {_finding_cards(dropped)}
-  <h2>Verification by model</h2>
-  {_verification_cards(verification)}
+  <details><summary>Discarded candidates ({len(dropped)})</summary>
+  {_finding_cards(dropped)}</details>
   <h2>Model patch</h2>
   {patch_section}
 </body>
@@ -225,14 +211,13 @@ def render_formal_report_html(trace_data, model_patch):
 _FORMAL_CSS = """body { margin: 2rem auto; max-width: 72rem; padding: 0 1rem; font-size: 16px; overflow-wrap: anywhere; }
 .badge { display: inline-block; padding: .15rem .55rem; font-weight: 700; border: 1px solid var(--border); }
 .bug { color: var(--bg); background: var(--red); border-color: var(--red); }
-.clean { color: var(--bg); background: var(--accent); border-color: var(--accent); }
 .card { border: 1px solid var(--border); background: var(--raised); padding: .9rem 1rem; margin: .8rem 0; }
 .card { scroll-margin-top: 1rem; }
 .card h3 { margin: 0 0 .5rem; color: var(--accent); }
 .finding-permalink { float: right; margin-left: 1rem; font-size: .875rem; }
 .tags { margin: 0; font-size: .875rem; }
 .prose { white-space: pre-wrap; }
-.fields { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: .4rem 1rem; margin: .75rem 0 0; }
+.fields { display: grid; grid-template-columns: 10rem minmax(0, 1fr); gap: .4rem 1rem; margin: .75rem 0 0; }
 .fields dt { color: var(--muted); }
 .fields dd { margin: 0; }
 .fields ul { margin: 0; padding-left: 1.2rem; }
