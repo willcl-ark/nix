@@ -280,6 +280,7 @@ def ralph_decisions(jobs):
             decisions[key] = {
                 "decision_id": f"{job['id']}.{index}",
                 "head": _head(job)[:12],
+                "merge_sha": job["review_result"]["merge_sha"],
                 "disposition": decision.get("disposition"),
                 "title": title,
                 "location": f"{finding['path']}:{finding.get('line')}"
@@ -500,14 +501,14 @@ def _mentioned(text, pattern):
     return list(dict.fromkeys(re.findall(pattern, text)))
 
 
-def source_evidence(checkout, origin, case, item, final_head):
+def source_evidence(checkout, origin, case, item, final_head, review_checkout):
     """Show the reviewed source, uses of named symbols and the later change."""
+    merge = item["merge_sha"]
     try:
         followup_runner.prepare_checkout(checkout, origin)
-        _git(checkout, "fetch", "--no-tags", "origin", case["head"], final_head)
-        files = set(
-            _git(checkout, "ls-tree", "-r", "--name-only", case["head"]).split()
-        )
+        _git(checkout, "fetch", "--no-tags", "origin", final_head)
+        followup_runner.fetch_merges(checkout, review_checkout, [merge])
+        files = set(_git(checkout, "ls-tree", "-r", "--name-only", merge).split())
     except (OSError, ValueError, subprocess.SubprocessError):
         return {"gap": "The reviewed source could not be read."}
     text = f"{case['point']}\n{item['body']}"
@@ -521,12 +522,18 @@ def source_evidence(checkout, origin, case, item, final_head):
         for symbol in _mentioned(text, r"\b[A-Za-z_]\w{3,}\b")
         if "_" in symbol or re.search(r"[a-z][A-Z]", symbol)
     ]
-    evidence = {"reviewed_head": case["head"], "files": [], "symbol_uses": {}}
+    evidence = {
+        "reviewed_head": case["head"],
+        "reviewed_merge": merge,
+        "final_head": final_head,
+        "files": [],
+        "symbol_uses": {},
+    }
     for path in paths[:3]:
         entry = {"path": path}
         try:
             if path in files:
-                lines = _git(checkout, "show", f"{case['head']}:{path}").splitlines()
+                lines = _git(checkout, "show", f"{merge}:{path}").splitlines()
                 center = item.get("line") if path == item.get("path") else None
                 if center is None:
                     center = next(
@@ -555,9 +562,7 @@ def source_evidence(checkout, origin, case, item, final_head):
     for symbol in symbols[:6]:
         # git grep exits 1 when a symbol has no uses, which is itself evidence.
         try:
-            found = _git(
-                checkout, "grep", "-n", "-w", "-F", "-I", "-e", symbol, case["head"]
-            )
+            found = _git(checkout, "grep", "-n", "-w", "-F", "-I", "-e", symbol, merge)
         except subprocess.CalledProcessError as exc:
             found = "" if exc.returncode == 1 else "[search failed]"
         uses = [line.split(":", 1)[-1][:160] for line in found.splitlines()]
@@ -565,11 +570,11 @@ def source_evidence(checkout, origin, case, item, final_head):
     return evidence
 
 
-def _stage_status(jobs, head):
+def _stage_status(jobs, merge):
     return {
         name: stage.get("status")
         for job in jobs
-        if _head(job) == head
+        if job["review_result"]["merge_sha"] == merge
         for name, stage in (_result_data(job).get("stages") or {}).items()
         if isinstance(stage, dict) and stage.get("status") != "completed"
     }
@@ -580,6 +585,7 @@ def candidate_cases(path, repo_id):
     with db_util.connection(path, write=False) as db:
         rows = db.execute(
             "SELECT * FROM cases WHERE repo_id = ? AND status = 'candidate' "
+            "AND json_extract(detail, '$.item.merge_sha') IS NOT NULL "
             "ORDER BY CASE impact WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, "
             "json_extract(detail, '$.item.path') IS NULL, relation != 'withheld', "
             "CASE outcome WHEN 'fixed' THEN 0 WHEN 'acknowledged' THEN 1 ELSE 2 END, id",
@@ -600,8 +606,15 @@ def confirm(client, prompt, path, jobs_db, checkout, origin, case, final_head):
         "point": case["point"],
         "human_item": {k: v for k, v in detail["item"].items() if k != "url"},
         "ralph_decision": detail["decision"],
-        "incomplete_stages": _stage_status(jobs, case["head"]),
-        "source": source_evidence(checkout, origin, case, detail["item"], final_head),
+        "incomplete_stages": _stage_status(jobs, detail["item"]["merge_sha"]),
+        "source": source_evidence(
+            checkout,
+            origin,
+            case,
+            detail["item"],
+            final_head,
+            config.RepositoryPaths(jobs_db.parent, case["repo_id"]).checkout,
+        ),
     }
     rows = client.ask(
         "post_mortem_confirm",
@@ -734,7 +747,12 @@ def run(
         if not jobs:
             continue
         summary["merged"] += 1
-        items = human_items(metadata, {_head(job) for job in jobs})
+        # A forced rerun can review one push against several target tips.
+        # Freeze the latest reviewed merge for each push before triage.
+        by_head = {_head(job): job["review_result"]["merge_sha"] for job in jobs}
+        items = human_items(metadata, by_head)
+        for item in items:
+            item["merge_sha"] = by_head[item["head"]]
         if not items:
             summary["quiet"] += 1
             quiet.append(metadata)

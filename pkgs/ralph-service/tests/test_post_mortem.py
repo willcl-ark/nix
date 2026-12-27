@@ -80,6 +80,7 @@ class PostMortemTests(unittest.TestCase):
     def review(self, job_id, number, decisions=()):
         result = {
             "head_sha": HEAD,
+            "merge_sha": "c" * 40,
             "output": {"data": {"decisions": list(decisions), "stages": {}}},
         }
         with closing(sqlite3.connect(self.jobs)) as db, db:
@@ -200,18 +201,24 @@ class PostMortemTests(unittest.TestCase):
             ).stdout.strip()
 
         git("init", "-q")
-        (checkout / "a.py").write_text("def scan_tx(): pass\n")
+        (checkout / "a.py").write_text("pass\n")
         git("add", "a.py")
         git("commit", "-qm", "a")
         head = git("rev-parse", "HEAD")
+        (checkout / "a.py").write_text("def scan_tx(): pass\n")
+        git("commit", "-qam", "merged source")
+        merge = git("rev-parse", "HEAD")
         git("remote", "add", "origin", str(checkout))
         evidence = post_mortem.source_evidence(
             checkout,
             str(checkout),
             {"head": head, "point": "scan_tx is unused, missing_name too"},
-            {"path": None, "body": "in a.py"},
+            {"path": None, "body": "in a.py", "merge_sha": merge},
             head,
+            checkout,
         )
+        self.assertEqual(evidence["files"][0]["diff_to_final_head"], "")
+        self.assertEqual(evidence["reviewed_merge"], merge)
         self.assertEqual(evidence["symbol_uses"]["scan_tx"]["count"], 1)
         self.assertEqual(evidence["symbol_uses"]["missing_name"]["count"], 0)
         self.assertIn("def scan_tx", evidence["files"][0]["reviewed_source"])
