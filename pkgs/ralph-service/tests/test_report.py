@@ -100,6 +100,22 @@ class ReportTests(unittest.TestCase):
                 "Formal status", (root / "reports" / f"{second}.html").read_text()
             )
 
+    def test_review_footer_shows_elapsed_time_and_usage(self):
+        result = self.review_result("Approved explanation.")
+        result["run"].update(
+            elapsed_seconds=123.1,
+            usage={
+                "tokens": {"input_tokens": 1200, "output_tokens": 300},
+                "usage_complete": True,
+            },
+        )
+        record = report._public_record(123, result, "footer")
+        footer = report._html_report(record, "/archive", "/history").split("<footer>")[
+            1
+        ]
+        self.assertIn("Review time 2m 3s", footer)
+        self.assertIn("1,200 input / 300 output", footer)
+
     def test_formal_bugs_precede_minor_findings_and_suggestions(self):
         result = self.review_result("Approved explanation.")
         findings = result["output"]["exports"]["findings"]

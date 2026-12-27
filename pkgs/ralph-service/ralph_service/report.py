@@ -16,7 +16,7 @@ from markdown_it import MarkdownIt
 from ralph import coverage as core_coverage, refusals
 from ralph import trace as core_trace
 
-from . import comments, config, formal_findings, theme
+from . import comments, config, formal_findings, review_usage, theme
 
 
 REPORT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -655,6 +655,7 @@ def _public_record(
         "repository_url": _safe_http_url(repository_url),
         "github_repository": github_repository,
         "review_completed_at": (result.get("run") or {}).get("review_completed_at"),
+        "elapsed_seconds": (result.get("run") or {}).get("elapsed_seconds"),
         "status": (result.get("run") or {}).get("status", "unknown"),
         "pr": number,
         "pr_title": (result.get("run") or {}).get("pr_title")
@@ -1587,6 +1588,7 @@ def _html_report(
         )
     for marker, markup in finding_markers.items():
         content = content.replace(f"<p>{marker}</p>", markup)
+    usage = review_usage.summary(record)
     feedback_url = (
         "/feedback/"
         + quote(record.get("repository_id") or "core", safe="")
@@ -1615,7 +1617,7 @@ def _html_report(
 <main data-feedback-url="{_escape(feedback_url)}">{content}</main>
 <footer>
 <p class="report-metadata">PR head: {_commit_link(record, record.get("head"))} · Target: {_commit_link(record, record.get("base"))}{_merge_metadata(record)}<br>
-{"Run ended" if failed else "Completed"}: {_escape(record.get("review_completed_at") or "unknown")}</p>
+{"Run ended" if failed else "Completed"}: {_escape(record.get("review_completed_at") or "unknown")}{" · " + _escape(usage) if usage else ""}</p>
 <p><a href="{_escape(archive_url)}">Run archive</a> · <a href="{_escape(history_url)}">Previous runs</a></p>
 </footer>
 </body>
