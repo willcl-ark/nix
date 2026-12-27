@@ -100,6 +100,83 @@ class ReportTests(unittest.TestCase):
                 "Formal status", (root / "reports" / f"{second}.html").read_text()
             )
 
+    def test_formal_bugs_precede_minor_findings_and_suggestions(self):
+        result = self.review_result("Approved explanation.")
+        findings = result["output"]["exports"]["findings"]
+        for severity in ("critical", "major", "suggestion"):
+            findings.append(
+                dict(
+                    findings[0],
+                    id=f"finding:{severity}",
+                    severity=severity,
+                    title=f"Approved {severity}",
+                )
+            )
+        record = report._public_record(123, result, "formal-bugs")
+        url = "https://reports.example/formal/123/report.html"
+        rendered = report._html_report(
+            record,
+            "/archive",
+            "/history",
+            formal_section=(
+                "### Formal verification (TLA+): Bugs found\n\n"
+                "A formal finding.\n\n"
+                f"[Formal verification report](<{url}>)"
+            ),
+        )
+        summary, details = rendered.split("1 critical finding", 1)
+        self.assertIn("Bugs found", summary)
+        self.assertIn('href="#formal-verification"', summary)
+        self.assertIn(f'href="{url}"', summary)
+        self.assertEqual(rendered.count('id="formal-verification"'), 1)
+        self.assertEqual(rendered.count("A formal finding."), 1)
+        self.assertEqual(rendered.count('class="finding-feedback"'), 4)
+        formal = details.index("A formal finding.")
+        self.assertLess(details.index("Approved critical"), formal)
+        self.assertLess(details.index("Approved major"), formal)
+        self.assertLess(formal, details.index("Approved finding"))
+        self.assertLess(formal, details.index("Optional improvements"))
+
+    def test_formal_bugs_prevent_a_clean_summary_without_code_findings(self):
+        result = self.review_result("")
+        result["output"]["exports"]["findings"] = []
+        record = report._public_record(123, result, "formal-only")
+        rendered = report._html_report(
+            record,
+            "/archive",
+            "/history",
+            formal_section=(
+                "### Formal verification (TLA+): Bugs found\n\n"
+                "A formal finding.\n\n"
+                "[Formal verification report](<javascript:alert(1)>)"
+            ),
+        )
+        self.assertNotIn("no actionable findings", rendered.lower())
+        self.assertIn("A formal finding.", rendered)
+        self.assertNotIn('href="javascript:', rendered)
+        self.assertNotIn('class="finding-feedback"', rendered)
+
+    def test_other_formal_verdicts_link_to_the_detail_after_findings(self):
+        result = self.review_result("Approved explanation.")
+        record = report._public_record(123, result, "formal-status")
+        plain = report._html_report(record, "/archive", "/history")
+        self.assertNotIn("#formal-verification", plain)
+        for verdict in ("Clean", "Incomplete", "In progress", "Cancelled"):
+            with self.subTest(verdict=verdict):
+                rendered = report._html_report(
+                    record,
+                    "/archive",
+                    "/history",
+                    formal_section=(
+                        f"### Formal verification (TLA+): {verdict}\n\nAudit details."
+                    ),
+                )
+                summary, details = rendered.split("Approved finding", 1)
+                self.assertIn(verdict, summary)
+                self.assertIn('href="#formal-verification"', summary)
+                self.assertIn('id="formal-verification"', details)
+                self.assertIn("Audit details.", details)
+
     def test_historical_context_is_projected_and_rendered_with_safe_links(self):
         result = self.review_result("Approved explanation.")
         item = {
@@ -790,8 +867,12 @@ if (value < 1) return;
         rendered = report._html_report(
             public, "https://reports.example/archive", "/history"
         )
-        self.assertIn("Approved finding", rendered)
-        self.assertIn("conservative full-review plan", rendered)
+        summary, details = rendered.split("Approved finding", 1)
+        self.assertIn('href="#review-limitations"', summary)
+        self.assertIn('id="review-limitations"', details)
+        self.assertIn("Review limitations", details)
+        self.assertNotIn("Provider refusals", summary)
+        self.assertIn("conservative full-review plan", details)
         self.assertIn("Experiments remain incomplete", rendered)
         self.assertIn("cybersecurity restriction", rendered)
         self.assertNotIn("Review failed", rendered)
