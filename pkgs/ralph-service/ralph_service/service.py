@@ -14,6 +14,7 @@ import threading
 import time
 import urllib.error
 import urllib.parse
+from pathlib import Path
 
 from ralph import trace as core_trace
 from . import (
@@ -185,6 +186,7 @@ def retryable_error(exc):
             TimeoutError,
             subprocess.TimeoutExpired,
             repository.FetchError,
+            evidence.EvidenceError,
         ),
     )
 
@@ -281,9 +283,8 @@ def process_job(
             run = {**record["run"], "attempt_id": usage.attempt_id}
             if runtime is not None and run["status"] != "completed":
                 run["attempt"] = runtime.attempt
-            evidence.save(
-                ledger.path, usage.attempt_id, {**record, "run": run}
-            )
+            evidence.save(ledger.path, usage.attempt_id, {**record, "run": run})
+            record["run"]["attempt_id"] = usage.attempt_id
         except Exception as exc:
             # Evidence failures must never cause a second delivery or model run.
             logging.warning(
@@ -520,21 +521,21 @@ def process_job(
                 if not jobs.save_result(job, saved):
                     outcome = "superseded"
                     return outcome
-            else:
-                result_record = saved
-                run_status = saved["run"]["status"]
-                engine_identity = saved["engine"]
-                base_sha = saved["base_sha"]
-                head_sha = saved["head_sha"]
-                content = saved["content"]
-                debug = core_trace.current_diagnostics(saved)
-                expected_context = saved["run"].get("review_context")
-                review_fingerprint = saved["run"].get("review_fingerprint")
-                if not expected_context or not expected_context.get("base_ref"):
-                    raise ValueError(
-                        "saved review lacks target identity; explicit recapture required"
-                    )
+            # First delivery and retries consume the same committed evidence.
+            stage = "delivery"
+            saved = evidence.resolve_job(Path(ledger.path).parent, job, saved)
             result_record = saved
+            run_status = saved["run"]["status"]
+            base_sha = saved["base_sha"]
+            head_sha = saved["head_sha"]
+            content = saved["content"]
+            debug = core_trace.current_diagnostics(saved)
+            expected_context = saved["run"].get("review_context")
+            review_fingerprint = saved["run"].get("review_fingerprint")
+            if not expected_context or not expected_context.get("base_ref"):
+                raise ValueError(
+                    "saved review lacks target identity; explicit recapture required"
+                )
             forgejo_delivery = delivery.Session(
                 jobs, job, "forgejo:" + bot_config.forgejo_api
             )
@@ -601,7 +602,7 @@ def process_job(
             if (
                 github_publication != "full"
                 and not forgejo_delivery.has_intent()
-                and engine_identity["name"] == "current"
+                and saved["engine"]["name"] == "current"
                 and not saved["run"].get("skipped")
             ):
                 content = comments.review_comment(saved, bot_config=bot_config)
@@ -618,7 +619,7 @@ def process_job(
                     content,
                     merge_sha=result_record["merge_sha"],
                     report_id=report_id,
-                    engine_identity=engine_identity,
+                    engine_identity=saved["engine"],
                     report_url=result_record["run"].get("report_url"),
                     review_fingerprint=review_fingerprint,
                     expected_context=expected_context,

@@ -7,10 +7,11 @@ import os
 import re
 import time
 import uuid
+from pathlib import Path
 
 from ralph import progress, stats_changes
 from . import db as db_util
-from . import delivery
+from . import delivery, evidence
 
 
 def _profile_name(identity):
@@ -729,9 +730,9 @@ class JobStore:
             return cursor.rowcount == 1
 
     def save_result(self, job, result):
-        """Commit the review payload before attempting to publish it."""
+        """Commit the attempt reference before attempting to publish it."""
         self._check_job(job)
-        payload = json.dumps(result)
+        payload = json.dumps(evidence.receipt(result))
         review_status, finding_counts = _result_metadata(result)
         with self._connection(write=True) as db:
             cursor = db.execute(
@@ -831,7 +832,8 @@ class JobStore:
         with self._connection() as db:
             row = db.execute(
                 """
-                SELECT status, review_result FROM jobs WHERE repo_id = ? AND number = ?
+                SELECT id, repo_id, number, head, generation, status, review_result
+                FROM jobs WHERE repo_id = ? AND number = ?
                 ORDER BY generation DESC LIMIT 1
             """,
                 (self.repo_id, number),
@@ -842,7 +844,9 @@ class JobStore:
                 or row["review_result"] is None
             ):
                 return None
-            return json.loads(row["review_result"])
+        return evidence.resolve_job(
+            Path(self.path).parent, row, json.loads(row["review_result"])
+        )
 
     def completed_results_before(self, job):
         """Return older published results, newest first, within this PR."""
@@ -850,14 +854,19 @@ class JobStore:
         with self._connection() as db:
             rows = db.execute(
                 """
-                SELECT review_result FROM jobs
+                SELECT id, repo_id, number, head, generation, review_result FROM jobs
                 WHERE repo_id = ? AND number = ? AND generation < ?
                     AND status = 'complete' AND review_result IS NOT NULL
                 ORDER BY generation DESC
                 """,
                 (job["repo_id"], job["number"], job["generation"]),
             ).fetchall()
-        return [json.loads(row["review_result"]) for row in rows]
+        return [
+            evidence.resolve_job(
+                Path(self.path).parent, row, json.loads(row["review_result"])
+            )
+            for row in rows
+        ]
 
     def supersede(self, job):
         return self._finish(job, "superseded")

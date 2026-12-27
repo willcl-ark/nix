@@ -23,7 +23,7 @@ from unittest.mock import ANY, patch
 from ralph import config as core_config
 from ralph import artifacts, engine, model, pipeline, usage
 from ralph import repository as local_repository
-from ralph_service import badge, config, forgejo, repository, service
+from ralph_service import badge, config, evidence, forgejo, repository, service
 from ralph_service.jobs import JobStore
 
 
@@ -579,10 +579,13 @@ class ServiceTests(unittest.TestCase):
 
         restarted = JobStore(self.state_dir / "jobs.sqlite3", retry_base_seconds=0)
         retry_job = restarted.claim()
-        self.assertEqual(retry_job["review_result"]["content"], "Review content")
-        self.assertEqual(retry_job["review_result"]["run"]["pr_title"], "Title")
-        duration = retry_job["review_result"]["run"]["elapsed_seconds"]
-        self.assertGreaterEqual(duration, 0)
+        receipt = retry_job["review_result"]
+        self.assertEqual(
+            receipt["run"]["attempt_id"], review.call_args.args[1].usage.attempt_id
+        )
+        self.assertNotIn("content", receipt)
+        self.assertNotIn("output", receipt)
+        self.assertNotIn("engine", receipt)
         self.jobs = restarted
         with (
             patch.object(service.repository, "current_head", return_value="a" * 40),
@@ -604,7 +607,9 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(publish.call_count, 1)
             self.assertEqual(publish.call_args.kwargs["merge_sha"], "d" * 40)
         saved = restarted.latest_completed_result(42)
-        self.assertEqual(saved["run"]["elapsed_seconds"], duration)
+        self.assertEqual(saved["content"], "Review content")
+        self.assertEqual(saved["run"]["pr_title"], "Title")
+        self.assertGreaterEqual(saved["run"]["elapsed_seconds"], 0)
         with closing(sqlite3.connect(self.ledger.path)) as db:
             self.assertEqual(
                 db.execute("SELECT attempt_id FROM review_attempts").fetchall(),
@@ -780,6 +785,7 @@ class ServiceTests(unittest.TestCase):
         job = self.enqueue()
         result = self.saved_result()
         result["diff_base_sha"] = result["merge_base"]
+        result["run"]["review_id"] = f"pr:core:42:{job['id']}:{job['generation']}"
         with (
             patch.object(repository, "current_head", return_value="a" * 40),
             patch.object(forgejo, "find_comment") as find,
@@ -865,8 +871,24 @@ class ServiceTests(unittest.TestCase):
         full_review = "\n\n".join(finding["body"] for finding in findings)
         job = self.enqueue()
         result = self.saved_result(full_review, findings=findings)
-        job["review_result"] = result
+        review_id = f"pr:core:42:{job['id']}:{job['generation']}"
+        calls = usage.RequestUsage(self.ledger, review_id, capture=True)
+        token = calls.start(
+            "audit", {"model": "test", "instructions": "PRIVATE request"}
+        )
+        calls.complete(token, {"id": "one", "usage": {"output_tokens": 29}})
+        result["run"].update(
+            review_id=review_id,
+            report_id=f"42-{job['head']}-{job['id']}-{job['generation']}",
+            attempt_id=calls.attempt_id,
+            attempt={
+                "schema_version": 2,
+                "stages": {"audit": {"raw_output": "PRIVATE stage"}},
+            },
+        )
+        evidence.save(self.ledger.path, calls.attempt_id, result)
         self.jobs.save_result(job, result)
+        job["review_result"] = evidence.receipt(result)
         with (
             patch.object(repository, "current_head", return_value="a" * 40),
             patch.object(forgejo, "publish_review", return_value="updated") as publish,
@@ -885,6 +907,36 @@ class ServiceTests(unittest.TestCase):
         report = json.loads(reports[0].read_text())
         self.assertEqual(report["review"], full_review)
         self.assertEqual(len(report["findings"]), 8)
+        self.assertEqual(report["usage"]["tokens"]["output_tokens"], 29)
+        for text in [
+            comment,
+            *(
+                p.read_text()
+                for p in self.bot_config.report_dir.rglob("*")
+                if p.suffix in {".json", ".html"}
+            ),
+        ]:
+            self.assertNotIn("PRIVATE", text)
+            self.assertNotIn(calls.attempt_id, text)
+
+    def test_missing_bound_result_retries_delivery_without_another_model_call(self):
+        job = self.enqueue()
+        result = self.saved_result()
+        result["run"].update(
+            review_id=f"pr:core:42:{job['id']}:{job['generation']}",
+            report_id=f"42-{job['head']}-{job['id']}-{job['generation']}",
+            attempt_id="missing",
+        )
+        self.jobs.save_result(job, result)
+        job["review_result"] = evidence.receipt(result)
+        with (
+            patch.object(service.runner, "run_review") as run,
+            patch.object(forgejo, "publish_review") as publish,
+            self.assertLogs(level="ERROR"),
+        ):
+            self.assertEqual(self.process(job), "retry")
+        run.assert_not_called()
+        publish.assert_not_called()
 
     def test_stale_forgejo_result_never_publishes_to_github(self):
         self.bot_config = replace(
