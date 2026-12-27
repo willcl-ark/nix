@@ -41,3 +41,46 @@ class FormalFindingTests(unittest.TestCase):
         self.assertEqual(rendered.count("TLA+ model checking"), 1)
         self.assertEqual(rendered.count("Source inspection"), 1)
         self.assertIn("Origin unavailable", rendered)
+
+    def test_nearby_links_use_matching_revision_and_published_location(self):
+        finding = {
+            "id": "finding:1",
+            "severity": "major",
+            "path": "src/view.cpp",
+            "line": 1470,
+            "side": "head",
+        }
+        record = {
+            "status": "completed",
+            "findings_export_status": "supported",
+            "findings": [
+                finding,
+                dict(finding, path="src/other.cpp", id="elsewhere"),
+                dict(finding, side="base", id="base"),
+                dict(finding, side="commit", id="commit"),
+                dict(finding, severity="suggestion", id="suggestion"),
+                dict(finding, id="distant", line=1520),
+                dict(finding, id=None),
+            ],
+        }
+        header = "**First** (`should_fix`, `MODEL-FOUND`, `a`)\n\n"
+
+        def check(location, expected):
+            text = formal_findings.annotate(header + location, record)
+            self.assertEqual(text.count("#finding-"), int(expected))
+            if expected:
+                self.assertIn("[Nearby major finding](#finding-finding%3A1)", text)
+
+        check("Location: [`src/view.cpp:1464`](<https://example.org>)", True)
+        record["merge_sha"] = "d" * 40
+        check("Merge: `src/view.cpp:1464`", True)
+        check("PR head: [`src/view.cpp:1464`](<https://example.org>)", False)
+        finding["merge_location"] = {"head_line": 11}
+        check("PR head: [`src/view.cpp:11`](<https://example.org>)", True)
+        check("PR head: [`src/view.cpp:1464`](<https://example.org>)", False)
+        check("Location: [`src/view.cpp:1464`](<https://example.org>)", False)
+        record["status"] = "failed"
+        check("Merge: `src/view.cpp:1464`", False)
+        record["status"] = "completed"
+        record["coverage"] = {"verification": {"status": "failed"}}
+        check("Merge: `src/view.cpp:1464`", False)
