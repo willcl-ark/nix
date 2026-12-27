@@ -27,6 +27,7 @@ class ReviewFeedbackTests(unittest.TestCase):
             "review_result": {
                 "schema_version": 1,
                 "head_sha": "a" * 40,
+                "merge_sha": "c" * 40,
                 "output": {
                     "schema_version": 1,
                     "exports": {
@@ -58,6 +59,7 @@ class ReviewFeedbackTests(unittest.TestCase):
                 self.config,
                 directory,
                 "b" * 40,
+                merge_sha="d" * 40,
                 **kwargs,
             )
 
@@ -105,6 +107,7 @@ class ReviewFeedbackTests(unittest.TestCase):
             "id": 2,
             "generation": 2,
             "review_result": {
+                "merge_sha": "e" * 40,
                 "output": {"exports": {"findings": [], "review_memory": [carried]}},
                 "run": {"report_url": "https://reports.example/newer.html"},
             },
@@ -147,6 +150,7 @@ class ReviewFeedbackTests(unittest.TestCase):
             "id": 2,
             "generation": 2,
             "review_result": {
+                "merge_sha": "e" * 40,
                 "schema_version": 1,
                 "output": {
                     "schema_version": 1,
@@ -179,12 +183,13 @@ class ReviewFeedbackTests(unittest.TestCase):
             "id": 3,
             "generation": 3,
             "review_result": {
+                "merge_sha": "e" * 40,
                 "output": {
                     "exports": {
                         "findings": [],
                         "review_memory": [{**current, "current_finding_ids": []}],
                     }
-                }
+                },
             },
         }
         following = self.collect(
@@ -273,3 +278,7 @@ class ReviewFeedbackTests(unittest.TestCase):
             packet = self.collect([self.old], git_lock=lock)
         self.assertEqual(events, ["comments", "enter", "git_diff", "exit"])
         self.assertEqual(packet["revisions"]["diff"], "+change\n")
+        self.assertEqual(packet["revisions"]["new_head"], "b" * 40)
+        self.assertEqual(packet["revisions"]["old_merge"], "c" * 40)
+        self.assertEqual(packet["revisions"]["new_merge"], "d" * 40)
+        self.assertEqual(packet["findings"][0]["source_merge"], "c" * 40)

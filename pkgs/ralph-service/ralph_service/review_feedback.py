@@ -141,6 +141,7 @@ def collect_review_feedback(
     checkout,
     head_sha,
     *,
+    merge_sha,
     github_token=None,
     cutoff=None,
     allow_discussions=True,
@@ -210,6 +211,7 @@ def collect_review_feedback(
                 "source_job_id": row["id"],
                 "source_generation": row["generation"],
                 "source_head": result.get("head_sha") or row["head"],
+                "source_merge": result["merge_sha"],
                 "source_report_url": result.get("run", {}).get("report_url"),
                 "status": "unclear",
                 "key": f"{row['id']}:{row['generation']}:{item['id']}",
@@ -274,6 +276,8 @@ def collect_review_feedback(
         "revisions": {
             "old_head": history[0]["review_result"].get("head_sha"),
             "new_head": head_sha,
+            "old_merge": history[0]["review_result"]["merge_sha"],
+            "new_merge": merge_sha,
         },
         "errors": [],
     }

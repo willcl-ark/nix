@@ -8,7 +8,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ralph import model, repository, usage
+
 from ralph_service import followup, followup_runner, stats, stats_page
+from ralph_service import repository as review_repository
 from ralph_service.jobs import JobStore
 
 
@@ -21,7 +23,7 @@ class FollowupIntegrationTests(unittest.TestCase):
             followup_runner.history_before([core, gui, current], current), [gui]
         )
 
-    def test_fetch_heads_hydrates_existing_filtered_checkout_for_offline_evidence(self):
+    def test_fetch_merges_hydrates_filtered_checkout_for_offline_evidence(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             origin = root / "origin"
@@ -64,9 +66,7 @@ class FollowupIntegrationTests(unittest.TestCase):
                 "?", git(checkout, "rev-list", "--objects", "--missing=print", old_head)
             )
 
-            followup_runner.fetch_heads(
-                checkout, origin.as_uri(), 1, old_head, new_head
-            )
+            followup_runner.fetch_merges(checkout, origin, [old_head, new_head])
             missing = git(
                 checkout, "rev-list", "--objects", "--missing=print", old_head, new_head
             )
@@ -148,8 +148,8 @@ class FollowupIntegrationTests(unittest.TestCase):
             result = followup.assess_completed_review(
                 "key",
                 Path("unused"),
-                {"head": "b" * 40},
-                [{"head": "a" * 40}],
+                {"head": "b" * 40, "review_result": {"merge_sha": "d" * 40}},
+                [{"head": "a" * 40, "review_result": {"merge_sha": "c" * 40}}],
                 {},
                 "prompt",
                 "model",
@@ -196,9 +196,30 @@ class FollowupIntegrationTests(unittest.TestCase):
                 "-qm",
                 "Original implementation",
             )
+            target = git("rev-parse", "HEAD")
+            git(
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "Review head",
+            )
             old_head = git("rev-parse", "HEAD")
             state = root / "state"
             state.mkdir()
+            git("clone", "-q", str(origin), str(state / "checkout"))
+            merges = {}
+
+            def pin_merge(head):
+                checkout = state / "checkout"
+                repository.git(checkout, "fetch", "origin")
+                merge = review_repository._create_merge(checkout, target, head)
+                merges[head] = merge
+                return merge
+
             jobs = JobStore(state / "jobs.sqlite3")
             usage.Ledger(state / "usage.sqlite3")
             prompts = followup_runner.load_settings()
@@ -245,12 +266,15 @@ class FollowupIntegrationTests(unittest.TestCase):
                             "presented_summary": finding.get("summary", ""),
                         }
                     )
+                merge = pin_merge(head)
+                jobs.pin_merge(job, target, merge)
                 jobs.save_result(
                     job,
                     {
                         "schema_version": 1,
-                        "base_sha": old_head,
+                        "base_sha": target,
                         "head_sha": head,
+                        "merge_sha": merge,
                         "content": "Reject a zero divisor." if debug else "No issues.",
                         "engine": identity,
                         "output": {
@@ -399,6 +423,8 @@ class FollowupIntegrationTests(unittest.TestCase):
             saved = addressed["findings"][0]["source_evidence"][0]
             self.assertEqual(saved["old_head"], old_head)
             self.assertEqual(saved["new_head"], new_head)
+            self.assertEqual(saved["old_merge"], merges[old_head])
+            self.assertEqual(saved["new_merge"], merges[new_head])
             self.assertIn("+if (divisor == 0)", saved["text"])
             rendered = stats_page._addressed_table(
                 addressed["findings"], "https://example.invalid/repo", ""
@@ -496,10 +522,26 @@ class FollowupIntegrationTests(unittest.TestCase):
                 "Remove operation",
             )
             deleted_head = git("rev-parse", "HEAD")
+            target = new_head
             candidate["line"] = 1
             packet, deleted_registry = followup._model_input(
-                origin, old, {"head": deleted_head}, [candidate], old_head, deleted_head
+                state / "checkout",
+                old,
+                {
+                    "head": deleted_head,
+                    "review_result": {
+                        "base_sha": target,
+                        "merge_sha": pin_merge(deleted_head),
+                    },
+                },
+                [candidate],
+                old_head,
+                deleted_head,
             )
+            self.assertIn(
+                "+if (divisor == 0)", json.loads(packet)["findings"][0]["target_diff"]
+            )
+            self.assertNotIn("+if (divisor == 0)", json.loads(packet)["head_diff"])
             self.assertFalse(
                 any(item["kind"] == "new_source" for item in deleted_registry.values())
             )

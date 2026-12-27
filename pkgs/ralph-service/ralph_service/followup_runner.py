@@ -62,6 +62,7 @@ def list_completed_jobs(jobs_db):
             SELECT id, repo_id, number, generation, action
             FROM jobs
             WHERE status = 'complete' AND review_result IS NOT NULL
+                AND merge_sha IS NOT NULL
             ORDER BY id
         """).fetchall()
 
@@ -82,7 +83,9 @@ def completed_jobs(jobs_db, repo_id, number):
             (repo_id, number),
         ).fetchall()
     return [
-        job for job in (_job(row) for row in rows) if job["review_result"] is not None
+        job
+        for job in (_job(row) for row in rows)
+        if job["review_result"] and job["review_result"].get("merge_sha")
     ]
 
 
@@ -172,19 +175,17 @@ def prepare_checkout(checkout, origin):
         raise ValueError("follow-up checkout origin does not match configured origin")
 
 
-def fetch_heads(checkout, origin, job_id, old_head, new_head):
-    prepare_checkout(checkout, origin)
-    ref_prefix = f"refs/ralph/followup/{job_id}"
-    # Hydrate blobs omitted by earlier follow-up fetches before offline reads.
+def fetch_merges(checkout, source, merges):
+    # Synthetic merges exist only in Ralph's checkout. Their parents include
+    # the original PR heads, even after a force push.
     _git(
         checkout,
         "fetch",
         "--refetch",
         "--no-tags",
         "--no-filter",
-        "origin",
-        f"+{old_head}:{ref_prefix}/old",
-        f"+{new_head}:{ref_prefix}/new",
+        str(source),
+        *(f"+{merge}:refs/ralph/merges/{merge}" for merge in merges),
     )
 
 
@@ -203,26 +204,23 @@ def assess_job(
     submodules=None,
 ):
     history = history_before(jobs, job)
-    followup_dir = config.RepositoryPaths(state_dir, job["repo_id"]).followup_state_dir(
-        state_dir / FOLLOWUP_DIR
-    )
+    paths = config.RepositoryPaths(state_dir, job["repo_id"])
+    followup_dir = paths.followup_state_dir(state_dir / FOLLOWUP_DIR)
     checkout = followup_dir / CHECKOUT_DIR
-    if history:
-        old_head = followup._head(history[0])
-        new_head = followup._head(job)
-        if old_head != new_head:
-            try:
-                fetch_heads(checkout, origin, job["id"], old_head, new_head)
-                if submodules:
-                    repository.prepare_submodules(
-                        checkout, [old_head, new_head], submodules
-                    )
-            except (OSError, subprocess.SubprocessError, ValueError) as exc:
-                logging.warning(
-                    "Could not fetch follow-up commits for job %d: %s",
-                    job["id"],
-                    type(exc).__name__,
-                )
+    if history and followup._head(history[0]) != followup._head(job):
+        reviews = [job, *followup._relevant_history(history, prior_assessments)]
+        merges = {review["review_result"]["merge_sha"] for review in reviews}
+        try:
+            prepare_checkout(checkout, origin)
+            fetch_merges(checkout, paths.checkout, merges)
+            if submodules:
+                repository.prepare_submodules(checkout, sorted(merges), submodules)
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            logging.warning(
+                "Could not fetch follow-up commits for job %d: %s",
+                job["id"],
+                type(exc).__name__,
+            )
     return followup.assess_completed_review(
         api_key,
         checkout,

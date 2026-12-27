@@ -111,6 +111,8 @@ def _published_findings(job):
             "summary": item.get("presented_summary") or item.get("summary", ""),
             "body": item.get("presented_body") or item.get("body", ""),
             "source_head": _head(job) or "",
+            "source_merge": result["merge_sha"],
+            "source_base": result["base_sha"],
         }
         finding["fingerprint"] = _fingerprint(finding)
         findings.append(finding)
@@ -167,6 +169,7 @@ def _candidate_from_assessment(item, sources):
         "line": 1,
         "body": "",
         "source_head": item.get("old_head", ""),
+        "source_merge": item.get("old_merge"),
     }
     finding.update(sources.get(key, {}))
     finding["fingerprint"] = _fingerprint(finding)
@@ -277,6 +280,7 @@ def _output_record(candidate, assessed_from_head, new_head, status, reason, evid
         "title": candidate["title"],
         "path": candidate["path"],
         "old_head": candidate.get("source_head") or assessed_from_head,
+        "old_merge": candidate.get("source_merge"),
         "new_head": new_head,
         "assessed_from_head": assessed_from_head,
         "status": status,
@@ -304,6 +308,7 @@ def _model_input(
     *,
     submodules=None,
 ):
+    new_merge = current_job["review_result"]["merge_sha"]
     diff = repository.diff_between_heads(checkout, assessed_from_head, new_head)
     registry = {}
     snapshots = {}
@@ -317,10 +322,17 @@ def _model_input(
         sources = []
         gaps = []
 
-        source_available = repository.has_commit(checkout, source_head)
+        source_merge = candidate["source_merge"]
+        source_base = candidate.get("source_base")
+        target_diff = ""
+        if source_base and source_base != _base(current_job):
+            target_diff = repository.diff_path_between_heads(
+                checkout, source_base, _base(current_job), candidate["path"]
+            )
+        source_available = repository.has_commit(checkout, source_merge)
         if source_available:
             path_diff = repository.diff_path_between_heads(
-                checkout, source_head, new_head, candidate["path"]
+                checkout, source_merge, new_merge, candidate["path"]
             )
             if path_diff.startswith("diff --git "):
                 sources.append(
@@ -334,7 +346,7 @@ def _model_input(
             gaps.append(
                 "Original finding commit is unavailable; the change cannot be compared."
             )
-        for side, revision in (("old", source_head), ("new", new_head)):
+        for side, revision in (("old", source_merge), ("new", new_merge)):
             if side == "old" and not source_available:
                 continue
             try:
@@ -374,6 +386,8 @@ def _model_input(
                 path=candidate["path"],
                 old_head=source_head,
                 new_head=new_head,
+                old_merge=source_merge,
+                new_merge=new_merge,
             )
             registry[source["evidence_id"]] = source
         finding_inputs.append(
@@ -383,6 +397,9 @@ def _model_input(
                 "title": candidate["title"],
                 "path": candidate["path"],
                 "source_head": source_head,
+                "source_merge": source_merge,
+                "source_base": source_base,
+                "target_diff": target_diff,
                 "summary": candidate.get("summary", ""),
                 "body": candidate.get("body", ""),
                 "evidence": sources,
@@ -401,7 +418,8 @@ def _model_input(
             "previous_review_content": _truncate(
                 previous_result.get("content", ""), MAX_CONTENT_BYTES
             ),
-            "old_to_new_diff": diff,
+            "head_diff": diff,
+            "new_merge": new_merge,
             "findings": finding_inputs,
         },
         sort_keys=True,
@@ -539,9 +557,10 @@ def assess_completed_review(
             new_head=new_head,
         )
         return record
-    if not repository.has_commit(
-        checkout, assessed_from_head
-    ) or not repository.has_commit(checkout, new_head):
+    if not all(
+        repository.has_commit(checkout, job["review_result"]["merge_sha"])
+        for job in (previous, current_job)
+    ):
         record.update(
             status="complete",
             old_head=assessed_from_head,
@@ -552,8 +571,8 @@ def assess_completed_review(
             candidates,
             assessed_from_head,
             new_head,
-            "Old or new head object is unavailable.",
-            "Ralph cannot compare the old and new heads in the local checkout.",
+            "Old or new review merge is unavailable.",
+            "Ralph cannot compare the old and new reviewed trees in the local checkout.",
         )
         return record
     record.update(
