@@ -318,6 +318,8 @@ def render_report(
     failure_reason=None,
     finding_prefix=None,
     finding_suffix=None,
+    formal_findings="",
+    overview_notice="",
     historical_context=None,
     draft=False,
 ):
@@ -364,22 +366,21 @@ def render_report(
             content += finding_suffix(finding)
         return content
 
-    if findings:
+    if findings or formal_findings:
         groups = []
-        for heading, suggestions in (
-            ("Findings", False),
-            ("Optional improvements", True),
-        ):
-            selected = [
-                finding
-                for finding in findings
-                if (finding["severity"] == "suggestion") == suggestions
-            ]
-            if selected:
-                groups.append(
-                    f"## {heading}\n\n"
-                    + "\n\n".join(finding_text(finding) for finding in selected)
-                )
+
+        def add_group(heading, severities):
+            items = [finding_text(f) for f in findings if f["severity"] in severities]
+            if items:
+                groups.append(f"## {heading}\n\n" + "\n\n".join(items))
+
+        if formal_findings:
+            add_group("Findings", ("critical", "major"))
+            groups.append(formal_findings)
+            add_group("Minor findings", ("minor",))
+        else:
+            add_group("Findings", ("critical", "major", "minor"))
+        add_group("Optional improvements", ("suggestion",))
         sections["findings"] = fill("findings", findings="\n\n".join(groups))
     if concept_summary and not verification_failed:
         sections["design"] = fill("design", design=concept_summary)
@@ -401,7 +402,9 @@ def render_report(
             details="\n\n" + "\n\n".join(details) if details else "",
         )
     unconfirmed = _unconfirmed_history(memory)
-    sections["overview"] = _severity_counts(findings)
+    sections["overview"] = " · ".join(
+        part for part in (_severity_counts(findings), overview_notice) if part
+    )
     if draft:
         sections["overview"] = "\n\n".join(
             part for part in (DRAFT_NOTICE, sections["overview"]) if part
@@ -429,6 +432,7 @@ def render_report(
         )
     if (
         not findings
+        and not formal_findings
         and not concept_summary
         and not backport
         and not verification_failed

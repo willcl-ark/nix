@@ -247,10 +247,9 @@ def _formal_status(report_dir, record, report_id):
         source_report_id=report_id,
     )
     try:
-        heading = path.read_text(encoding="utf-8").partition("\n")[0]
+        return report.formal_status(path.read_text(encoding="utf-8"))
     except OSError:
         return None
-    return heading.partition("): ")[2].strip() or None
 
 
 def _page(number, records):
