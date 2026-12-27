@@ -62,6 +62,14 @@ class FormalCheckTests(unittest.TestCase):
         self.assertFalse(missing_model["complete"])
         self.assertEqual(missing_model["checked"], [])
 
+    def test_audit_must_cover_each_candidate_once(self):
+        candidates = [{"id": "one"}, {"id": "two"}]
+        decisions = [{"candidate_id": "two"}, {"candidate_id": "one"}]
+        runner._validate_audit(candidates, decisions)
+        for partial in ([], decisions[:1], [decisions[0]] * 2):
+            with self.assertRaises(ValueError):
+                runner._validate_audit(candidates, partial)
+
     def test_no_findings_does_not_imply_all_checks_passed(self):
         data = summary(check("check", "timeout", "<script>oops</script>"))
         trace = {

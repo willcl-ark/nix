@@ -592,6 +592,14 @@ def run_pass2_audit(
     }
 
 
+def _validate_audit(candidates, decisions):
+    """An omitted decision must not silently count as a dropped finding."""
+    expected = [item["id"] for item in candidates]
+    actual = [item["candidate_id"] for item in decisions]
+    if len(set(expected)) != len(expected) or sorted(actual) != sorted(expected):
+        raise ValueError("Formal audit must decide each candidate exactly once")
+
+
 def run_manifest(manifest_path):
     """Execute one formal verification job described by manifest.json."""
     manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
@@ -731,6 +739,7 @@ def run_manifest(manifest_path):
         )
 
         decisions = pass2["output"].get("decisions") or []
+        _validate_audit(pass1["output"]["candidates"], decisions)
         surviving = [
             d.copy()
             for d in decisions
