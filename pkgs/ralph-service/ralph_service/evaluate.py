@@ -30,7 +30,7 @@ from ralph import usage as usage_tracking
 from ralph import research as frozen_research
 
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 
 def private_dir(path):
@@ -134,7 +134,7 @@ def verify_local_objects(checkout, base_sha, head_sha, *originals):
 
 def verify_case_pins(checkout, manifest):
     case_id = manifest["case_id"]
-    for role in ("base", "head"):
+    for role in ("base", "head", "merge"):
         pin = manifest[f"{role}_pin"]
         if pin != f"refs/review-cases/{case_id}/{role}":
             raise ValueError("Frozen case ref is invalid")
@@ -225,7 +225,7 @@ def capture_case(
     expected_head = repository.current_head(bot_config, number)
     if not local_repository.SHA.fullmatch(expected_head):
         raise ValueError(f"PR {number} has no mirrored pull head")
-    base_sha, head_sha, review, skip = repository.collect_review(
+    base_sha, head_sha, merge_sha, review, skip = repository.collect_review(
         checkout,
         number,
         # The target branch may already contain the PR when capturing a merged case.
@@ -240,12 +240,13 @@ def capture_case(
     case_id = uuid.uuid4().hex
     base_pin = f"refs/review-cases/{case_id}/base"
     head_pin = f"refs/review-cases/{case_id}/head"
+    merge_pin = f"refs/review-cases/{case_id}/merge"
     source_prefix = f"refs/review-cases/{case_id}"
     try:
         local_repository.git(checkout, "update-ref", base_pin, base_sha)
         local_repository.git(checkout, "update-ref", head_pin, head_sha)
-        # collect_review uses a partial fetch. Request the captured object IDs,
-        # so a force push cannot quietly replace the case with a newer head.
+        local_repository.git(checkout, "update-ref", merge_pin, merge_sha)
+        # The merge is local. Only fetch its parents from the remote.
         try:
             local_repository.git(
                 checkout,
@@ -262,11 +263,12 @@ def capture_case(
                 "Captured Git objects could not be fetched after PR refs moved"
             ) from exc
         with offline_git():
-            verify_local_objects(checkout, base_sha, head_sha)
+            verify_local_objects(checkout, base_sha, head_sha, merge_sha)
             snapshot = local_repository.snapshot_repository(
                 checkout,
                 base_sha,
-                head_sha,
+                merge_sha,
+                pr_head_sha=head_sha,
                 submodules=bot_config.submodules,
                 experiment_shell=bot_config.experiment_shell,
             )
@@ -297,6 +299,7 @@ def capture_case(
             bot_config,
             checkout,
             head_sha,
+            merge_sha=merge_sha,
             cutoff=discussion_cutoff,
             historical_cutoff=research_cutoff is not None,
         )
@@ -315,6 +318,8 @@ def capture_case(
             "head_sha": head_sha,
             "base_pin": base_pin,
             "head_pin": head_pin,
+            "merge_sha": merge_sha,
+            "merge_pin": merge_pin,
             "merge_base": snapshot.merge_base,
             "dependencies": local_repository.dependency_provenance(snapshot),
             "title": details["title"],
@@ -340,7 +345,7 @@ def capture_case(
         return path
     except Exception:
         repository.release_source_refs(checkout, source_prefix)
-        for pin in (base_pin, head_pin):
+        for pin in (base_pin, head_pin, merge_pin):
             subprocess.run(
                 ["git", "-C", str(checkout), "update-ref", "-d", pin],
                 capture_output=True,
@@ -378,7 +383,7 @@ def run_case(
     attempt = {}
     runtime = None
     review_id = None
-    base_sha = head_sha = merge_base = None
+    base_sha = head_sha = merge_sha = merge_base = None
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if manifest.get("schema_version") != SCHEMA_VERSION:
@@ -411,6 +416,7 @@ def run_case(
             or feedback.get("new_head") != manifest["head_sha"]
             or not isinstance(feedback.get("revisions"), dict)
             or feedback["revisions"].get("new_head") != manifest["head_sha"]
+            or feedback["revisions"].get("new_merge") != manifest["merge_sha"]
         ):
             raise ValueError("Frozen review feedback scope mismatch")
         captured_engine = frozen_config["engine"]
@@ -476,6 +482,7 @@ def run_case(
         )
         checkout = Path(manifest["checkout"])
         base_sha, head_sha = manifest["base_sha"], manifest["head_sha"]
+        merge_sha = manifest["merge_sha"]
         merge_base = manifest["merge_base"]
         review = manifest["review_input"]
         if (
@@ -499,12 +506,13 @@ def run_case(
                 ):
                     raise ValueError("Frozen backport ref no longer pins its original")
             verify_local_objects(
-                checkout, base_sha, head_sha, *manifest["backport_pins"]
+                checkout, base_sha, head_sha, merge_sha, *manifest["backport_pins"]
             )
             snapshot = local_repository.snapshot_repository(
                 checkout,
                 base_sha,
-                head_sha,
+                merge_sha,
+                pr_head_sha=head_sha,
                 submodules=bot_config.submodules,
                 experiment_shell=bot_config.experiment_shell,
             )
@@ -539,8 +547,8 @@ def run_case(
                 attempt=attempt,
             )
             result = runner.run_review(case, runtime, loaded_engine)
-            if result.pop("diff_base_sha") != snapshot.merge_base:
-                raise ValueError("frozen PR review must use the merge base")
+            if result["diff_base_sha"] != base_sha or result["merge_sha"] != merge_sha:
+                raise ValueError("Frozen PR review must use the pinned target and merge")
             attempt = runtime.attempt
             artifact.update(result)
             artifact.update(
@@ -561,6 +569,7 @@ def run_case(
                     "engine": engine_identity,
                     "base_sha": base_sha,
                     "head_sha": head_sha,
+                    "merge_sha": merge_sha,
                     "merge_base": merge_base,
                     "content": None,
                     "output": None,

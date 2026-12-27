@@ -412,8 +412,13 @@ class EvaluateTests(unittest.TestCase):
             "comments": [{"id": "2", "body": "Addressing elsewhere"}],
             "revisions": {"new_head": head, "diff": "Frozen revision difference"},
         }
+
+        def collect(*args, merge_sha, **kwargs):
+            packet["revisions"]["new_merge"] = merge_sha
+            return packet
+
         with patch.object(
-            evaluate.review_feedback, "collect_review_feedback", return_value=packet
+            evaluate.review_feedback, "collect_review_feedback", side_effect=collect
         ) as capture:
             manifest = self.capture()
         self.assertEqual(
@@ -452,13 +457,14 @@ class EvaluateTests(unittest.TestCase):
                 ("number", 43),
                 ("repository", "other/repo"),
                 ("head", "a" * 40),
+                ("merge", "b" * 40),
                 ("hash", "changed"),
             ):
                 with self.subTest(field=field):
                     changed = json.loads(json.dumps(original))
                     feedback = changed["review_feedback"]
-                    if field == "head":
-                        feedback["revisions"]["new_head"] = value
+                    if field in {"head", "merge"}:
+                        feedback["revisions"][f"new_{field}"] = value
                     elif field == "hash":
                         feedback["comments"][0]["body"] = value
                     else:
@@ -604,6 +610,11 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(case["base_ref"], "master")
         self.assertEqual(case["base_sha"], self.api_base)
         self.assertEqual(case["merge_base"], merge_base)
+        self.assertEqual(case["head_sha"], head)
+        self.assertEqual(
+            self.git(self.checkout, "show", "-s", "--format=%P", case["merge_sha"]),
+            f"{self.api_base} {head}",
+        )
         self.assertIn("-base\n+head", case["review_input"])
         labels = {case["case_id"]: ["Expected issue held out of model input"]}
         self.git(self.work, "commit", "--allow-empty", "-qm", "New PR head")
@@ -633,7 +644,10 @@ class EvaluateTests(unittest.TestCase):
                 review_case.source["url"], "https://github.com/example/repo/pull/42"
             )
             self.assertNotIn("Expected issue", review_case.review)
-            self.assertEqual(review_case.snapshot.head_sha, case["head_sha"])
+            self.assertEqual(review_case.snapshot.head_sha, case["merge_sha"])
+            self.assertEqual(review_case.snapshot.pr_head_sha, head)
+            self.assertEqual(review_case.snapshot.diff_base_sha, self.api_base)
+            self.assertIn("target.txt", review_case.snapshot.head_files)
             self.assertEqual(review_case.snapshot.merge_base, case["merge_base"])
             self.assertEqual(review_case.snapshot.changed_paths, {"code.txt"})
             self.assertEqual(prompt_config.models, self.prompt_config.models)
@@ -684,6 +698,8 @@ class EvaluateTests(unittest.TestCase):
                 result["output"]["data"]["stage_outputs"]["verifier"], "raw verifier"
             )
             self.assertEqual(result["expected_findings"], labels[case["case_id"]])
+            for name in ("base_sha", "head_sha", "merge_sha", "merge_base"):
+                self.assertEqual(result[name], case[name])
             self.assertIn("Final review.", result["content"])
             self.assertEqual(
                 result["effective_config_sha256"],
@@ -694,6 +710,12 @@ class EvaluateTests(unittest.TestCase):
             )
             self.assertFalse(result["code_changed_since_capture"])
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+        self.git(self.checkout, "update-ref", case["merge_pin"], head)
+        failed = evaluate.run_case(manifest, "openai-key", self.root / "runs", ledger)
+        self.assertIn(
+            "no longer pins", json.loads(failed.read_text())["error"]["message"]
+        )
 
 
 if __name__ == "__main__":

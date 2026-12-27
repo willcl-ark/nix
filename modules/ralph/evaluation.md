@@ -30,10 +30,15 @@ default; pass the same options to override it for a comparison. Use
 `--agents-dir DIR` to load another complete directory of agent prompts and TOML
 settings. The current-engine agent, routing and blind-alternative switches
 cannot be combined with another engine. Configuration changes produce a distinct
-effective configuration group. Recapture manifests from incompatible older schema versions. Core and
-engine hashes are separate from companion presentation code, and captures record
-the resolved archaeology setting. Frozen evidence never falls back to live reads.
-Configured submodule snapshots retain their trusted source URL, exact base/head
+effective configuration group. Core and engine hashes are separate from
+companion presentation code, and captures record the resolved archaeology setting.
+
+Schema 9 pins the target commit, PR head and local merge commit. Replay uses the
+same target and merge for every engine and keeps the PR head for commit history.
+Recapture earlier manifests before replay. A merge conflict blocks capture.
+
+Frozen evidence never falls back to live reads. Configured submodule snapshots
+retain their trusted source URL, exact target and merged dependency
 commit IDs and file evidence. Keep the evaluation checkout and its dependency
 Git objects with the manifests. Replay verifies dependency provenance and reads
 only retained objects; it does not fetch a current upstream revision. Missing

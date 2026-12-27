@@ -29,7 +29,8 @@ def _stub_runner(status, content, expected_prompt=None):
         "        'schema_version': 1,\n"
         "        'engine': selected_engine.identity,\n"
         "        'base_sha': snapshot.base_sha,\n"
-        "        'head_sha': snapshot.head_sha,\n"
+        "        'head_sha': snapshot.pr_head_sha,\n"
+        "        'merge_sha': snapshot.head_sha,\n"
         "        'merge_base': snapshot.merge_base,\n"
         "        'diff_base_sha': snapshot.diff_base_sha,\n"
         f"        'content': {content!r},\n"
@@ -170,9 +171,14 @@ class ComparisonTests(unittest.TestCase):
         (checkout / "file.txt").write_text("head\n")
         self.git("commit", "-qam", "Head", repo=checkout)
         head_sha = self.git("rev-parse", "HEAD", repo=checkout)
+        self.git("checkout", "--detach", base_sha, repo=checkout)
+        self.git("merge", "--no-ff", head_sha, "-m", "Merge PR", repo=checkout)
+        merge_sha = self.git("rev-parse", "HEAD", repo=checkout)
         case_id = "0" * 32
         base_pin = f"refs/review-cases/{case_id}/base"
         head_pin = f"refs/review-cases/{case_id}/head"
+        merge_pin = f"refs/review-cases/{case_id}/merge"
+        self.git("update-ref", merge_pin, merge_sha, repo=checkout)
         self.git("update-ref", base_pin, base_sha, repo=checkout)
         self.git("update-ref", head_pin, head_sha, repo=checkout)
         frozen_config = {"bot": asdict(bot), "engine": selected.identity}
@@ -197,6 +203,8 @@ class ComparisonTests(unittest.TestCase):
             "head_sha": head_sha,
             "base_pin": base_pin,
             "head_pin": head_pin,
+            "merge_pin": merge_pin,
+            "merge_sha": merge_sha,
             "merge_base": base_sha,
             "dependencies": [],
             "title": "Test",
