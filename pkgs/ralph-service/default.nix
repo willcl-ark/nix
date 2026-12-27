@@ -85,6 +85,9 @@ stdenvNoCC.mkDerivation {
       ${lib.optionalString (
         ralph.writeVerifierEnvironment != null
       ) "--set-default RALPH_WRITE_VERIFIER_SHELL ${lib.getExe ralph.writeVerifierEnvironment}"}
+    makeWrapper ${python.interpreter} $out/bin/ralph-backfill \
+      --add-flags "-m ralph_service.backfill" \
+      --prefix PYTHONPATH : "$out/libexec/ralph-service:${ralph}/libexec/ralph"
     makeWrapper ${python.interpreter} $out/bin/ralph-job \
       --add-flags $out/libexec/ralph-service/job.py \
       --prefix PYTHONPATH : ${ralph}/libexec/ralph \

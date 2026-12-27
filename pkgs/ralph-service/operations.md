@@ -123,6 +123,23 @@ reports; their assessments stay in the archive. Agent attribution and publicatio
 count exported findings. When this counting changes, bump `VERSION` in
 `stats_cache.py` so cached counts are rebuilt.
 
+For a presentation change, preview the existing Review reports as the service
+user with the deployed package and its repository registry.
+
+```sh
+ralph-backfill --refresh-existing --state-dir STATE --report-dir PUBLIC \
+  --repositories REPOSITORIES --report-base-url https://reviews.example.org/report \
+  --archive-base-url https://reviews.example.org/traces
+```
+
+Check `formal_migrations`, `skipped` and `errors` before repeating with `--apply`.
+This mode only refreshes existing human pages, their stylesheet and navigation.
+It leaves the Run archives and public JSON unchanged. It also copies historical
+per-head formal sections to per-report files when exactly one completed,
+non-skipped review predates the audit for that repository, PR and head.
+A report that displays an audit without a reliable source keeps its existing
+HTML. Existing per-report sections take precedence. Neither database is modified.
+
 Before switching links to `/report`, preview the offline backfill using the
 installed service Python environment:
 

@@ -2,11 +2,46 @@
 
 import argparse
 import json
-from pathlib import Path
 import re
 import sqlite3
+from contextlib import closing
+from pathlib import Path
 
 from . import config, report
+
+
+def _legacy_sections(state_dir, report_dir):
+    """Identify a unique completed source job for each pre-cutover audit."""
+    sections = report_dir / "formal/sections"
+    jobs = state_dir / "jobs.sqlite3"
+    formal = state_dir / "formal/queue.sqlite3"
+    if not jobs.is_file() or not formal.is_file():
+        return {}
+    with closing(sqlite3.connect(jobs.as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("ATTACH DATABASE ? AS audits", (formal.as_uri() + "?mode=ro",))
+        rows = db.execute("""
+            WITH last_audit AS (
+                SELECT repo_id, number, head_sha, max(created_at) AS started
+                FROM audits.formal_jobs WHERE source_report_id IS NULL
+                GROUP BY repo_id, number, head_sha
+            )
+            SELECT j.repo_id, j.number, j.head, j.id, j.generation
+            FROM last_audit AS a JOIN jobs AS j
+              ON j.repo_id = a.repo_id AND j.number = a.number AND j.head = a.head_sha
+            WHERE j.status = 'complete'
+              AND json_extract(j.review_result, '$.run.status') = 'completed'
+              AND NOT coalesce(json_extract(j.review_result, '$.run.skipped'), 0)
+              AND json_extract(j.review_result, '$.merge_sha') IS NULL
+              AND coalesce(j.completed_at,
+                    unixepoch(json_extract(j.review_result, '$.run.review_completed_at'))) <= a.started
+            GROUP BY j.repo_id, j.number, j.head HAVING count(*) = 1
+        """)
+        return {
+            (repo, f"{number}-{head}-{job}-{generation}"): sections
+            / repo
+            / f"{number}-{head}.md"
+            for repo, number, head, job, generation in rows
+        }
 
 
 def backfill(
@@ -15,6 +50,7 @@ def backfill(
     *,
     apply=False,
     refresh=False,
+    refresh_existing=False,
     repositories=None,
     report_base_url="/report",
     archive_base_url="/traces",
@@ -24,11 +60,18 @@ def backfill(
     report_dir = Path(report_dir)
     database = (Path(state_dir) / "jobs.sqlite3").resolve()
     counts = dict(existing=0, eligible=0, written=0, skipped=0, unrecoverable=0)
+    legacy = _legacy_sections(database.parent, report_dir) if refresh_existing else {}
+    if refresh_existing:
+        counts["formal_migrations"] = 0
     errors = []
     saved = set()
     # Public snapshots are authoritative even if the durable job is gone.
     for path in sorted([*report_dir.glob("*.json"), *report_dir.glob("*/*.json")]):
         if path.parent != report_dir and path.parent.name in ("reports", "stats"):
+            continue
+        relative = path.relative_to(report_dir).with_suffix(".html")
+        page = report_dir / "reports" / relative
+        if refresh_existing and not page.is_file():
             continue
         try:
             public = json.loads(path.read_text())
@@ -45,23 +88,63 @@ def backfill(
                 or not isinstance(public.get("pr"), int)
             ):
                 raise ValueError("inconsistent public report identity")
-            relative = path.relative_to(report_dir).with_suffix(".html")
             if (
                 not refresh
+                and not refresh_existing
                 and path.with_suffix(".html").is_file()
-                and (report_dir / "reports" / relative).is_file()
+                and page.is_file()
             ):
                 counts["existing"] += 1
                 continue
             github_repository = (repositories.get(repository_id) or {}).get(
                 "github_repository"
             )
-            report._html_report(
-                public,
-                archive_base_url,
-                archive_base_url,
-                github_repository=github_repository,
+            dest = report.formal_section_path(
+                report_dir, repository_id, source_report_id=report_id
             )
+            source = legacy.get((repository_id, report_id))
+            migrate = (
+                source is not None
+                and source.is_file()
+                and not dest.exists()
+                and public.get("status") == "completed"
+                and not public.get("merge_sha")
+                and source.stem == f"{public['pr']}-{public.get('head')}"
+            )
+            formal_section = None
+            if migrate:
+                formal_section = source.read_text()
+            elif dest.is_file():
+                formal_section = dest.read_text()
+            if (
+                not formal_section
+                and page.is_file()
+                and 'id="formal-verification"' in page.read_text()
+            ):
+                # Never erase an audit whose source review cannot be established.
+                counts["skipped"] += 1
+                continue
+            html = report._html_report(
+                public,
+                f"{archive_base_url.rstrip('/')}/{relative}",
+                f"{archive_base_url.rstrip('/')}/{relative.parent / str(public['pr'])}/",
+                github_repository=github_repository,
+                formal_section=formal_section,
+            )
+            if refresh_existing:
+                counts["eligible"] += 1
+                counts["formal_migrations"] += int(migrate)
+                if apply:
+                    if migrate:
+                        report._write_public_file(dest, formal_section, replace=False)
+                    report._write_public_file(
+                        page.parent / "report.css",
+                        report._report_style(),
+                        skip_unchanged=True,
+                    )
+                    report._write_public_file(page, html, skip_unchanged=True)
+                    counts["written"] += 1
+                continue
             report._html_archive(public, path.name, report_base_url)
             counts["eligible"] += 1
             if apply:
@@ -81,7 +164,7 @@ def backfill(
             counts["unrecoverable"] += 1
             errors.append(f"Snapshot {path.name}: {type(exc).__name__}")
     # Do not instantiate JobStore: its constructor performs migrations.
-    if database.is_file():
+    if not refresh_existing and database.is_file():
         with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as db:
             rows = db.execute(
                 "SELECT id, repo_id, number, generation, head, review_result FROM jobs "
@@ -188,7 +271,13 @@ def main():
     parser.add_argument("--report-base-url", default="/report")
     parser.add_argument("--archive-base-url", default="/traces")
     parser.add_argument("--apply", action="store_true", help="Write eligible reports")
-    parser.add_argument(
+    refresh = parser.add_mutually_exclusive_group()
+    refresh.add_argument(
+        "--refresh-existing",
+        action="store_true",
+        help="Refresh published review pages and bind unambiguous historical formal sections",
+    )
+    refresh.add_argument(
         "--refresh",
         action="store_true",
         help="Regenerate existing pages from saved snapshots",
@@ -199,6 +288,7 @@ def main():
         args.report_dir,
         apply=args.apply,
         refresh=args.refresh,
+        refresh_existing=args.refresh_existing,
         report_base_url=args.report_base_url,
         archive_base_url=args.archive_base_url,
         repositories=config.load_repositories(args.repositories)
