@@ -5,7 +5,90 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from ralph_service import backfill, report
+from ralph import usage
+from ralph_service import backfill, db, evidence, report
+
+
+class EvidenceBackfillTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.reports = self.root / "reports"
+        self.ledger = self.root / "usage.sqlite3"
+        usage.Ledger(self.ledger)
+        head = "a" * 40
+        self.report_id = f"123-{head}-7-2"
+        self.result = {
+            "schema_version": 1,
+            "head_sha": head,
+            "content": "Saved review",
+            "engine": {"name": "current"},
+            "output": {"schema_version": 2, "exports": {"findings": []}},
+            "run": {
+                "review_id": "pr:core:123:7:2",
+                "report_id": self.report_id,
+                "status": "completed",
+            },
+            "private_request": "PRIVATE",
+        }
+
+    def save_job(self, saved):
+        with db.connection(self.root / "jobs.sqlite3", write=True) as conn:
+            conn.execute(
+                "CREATE TABLE jobs (id, number, generation, head, status, review_result, repo_id)"
+            )
+            conn.execute(
+                "INSERT INTO jobs VALUES (7, 123, 2, ?, 'complete', ?, 'core')",
+                (self.result["head_sha"], json.dumps(saved)),
+            )
+
+    def test_missing_snapshot_uses_unique_imported_result(self):
+        evidence.save(self.ledger, "imported", self.result)
+        del self.result["run"]["report_id"]
+        self.save_job({**self.result, "content": "Compacted job"})
+        self.assertEqual(backfill.backfill(self.root, self.reports)["eligible"], 1)
+        self.assertFalse(self.reports.exists())
+        written = backfill.backfill(self.root, self.reports, apply=True)
+        self.assertEqual(written["written"], 1)
+        snapshot = self.reports / f"{self.report_id}.json"
+        self.assertEqual(json.loads(snapshot.read_text())["review"], "Saved review")
+        self.assertNotIn("PRIVATE", snapshot.read_text())
+
+    def test_ambiguous_import_is_not_published(self):
+        for attempt in ("a", "b"):
+            evidence.save(self.ledger, attempt, self.result)
+        self.save_job(self.result)
+        result = backfill.backfill(self.root, self.reports, apply=True)
+        self.assertEqual(result["unrecoverable"], 1)
+        self.assertEqual(result["written"], 0)
+
+    def test_corrupt_bound_object_is_not_published(self):
+        self.result["run"]["attempt_id"] = "chosen"
+        evidence.save(self.ledger, "chosen", self.result)
+        self.save_job(evidence.receipt(self.result))
+        next(self.root.rglob("*.json.gz")).write_bytes(b"PRIVATE")
+        result = backfill.backfill(self.root, self.reports, apply=True)
+        self.assertEqual(result["unrecoverable"], 1)
+        self.assertEqual(result["written"], 0)
+        self.assertNotIn("PRIVATE", str(result["errors"]))
+
+    def test_receipt_binds_exact_attempt_and_existing_snapshot_is_final(self):
+        self.result["run"]["attempt_id"] = "chosen"
+        evidence.save(self.ledger, "chosen", self.result)
+        self.save_job(evidence.receipt(self.result))
+        self.result["run"]["attempt_id"] = "other"
+        self.result["content"] = "Other attempt"
+        evidence.save(self.ledger, "other", self.result)
+        result = backfill.backfill(self.root, self.reports, apply=True)
+        self.assertEqual(result["written"], 1)
+        snapshot = self.reports / f"{self.report_id}.json"
+        self.assertEqual(json.loads(snapshot.read_text())["review"], "Saved review")
+        with patch.object(evidence, "resolve", side_effect=AssertionError):
+            result = backfill.backfill(
+                self.root, self.reports, refresh=True, apply=True
+            )
+        self.assertEqual(result["written"], 1)
 
 
 class BackfillTests(unittest.TestCase):

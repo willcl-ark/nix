@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from ralph.final_comment import SEVERITY_ORDER
 
-from . import config, report, theme
+from . import config, evidence, report, theme
 
 
 def _legacy_sections(state_dir, report_dir):
@@ -333,6 +333,16 @@ def backfill(
                     result = json.loads(raw) if raw else None
                     if not isinstance(result, dict):
                         raise ValueError("no saved result")
+                    result = evidence.resolve(
+                        database.parent,
+                        result,
+                        repo_id=repository_id,
+                        number=number,
+                        job_id=job_id,
+                        generation=generation,
+                        head=head,
+                        indexed=True,
+                    )
                     run = result.get("run")
                     if not isinstance(run, dict):
                         raise ValueError("unsupported saved result schema")
