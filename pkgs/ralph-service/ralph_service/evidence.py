@@ -1,13 +1,15 @@
 """Index review attempts while keeping the full private result in object storage."""
 
 import json
+import sqlite3
+import zlib
 from contextlib import closing
 from pathlib import Path
 
-from ralph import artifacts, trace
+from ralph import artifacts, trace, usage
 from ralph.refusals import failure_kind
 
-from .db import connect_rw
+from .db import connect_rw, readonly
 
 
 def install(db):
@@ -231,3 +233,143 @@ def save(ledger_path: Path, attempt_id: str, result: dict) -> str:
         install(db)
         insert(db, attempt_id, result, digest)
     return digest
+
+
+class EvidenceError(ValueError):
+    """The referenced review could not be safely retrieved."""
+
+
+def receipt(result):
+    """Keep delivery metadata and the immutable attempt binding in the queue."""
+    run = result.get("run") or {}
+    if "attempt_id" not in run:
+        # An uncaptured review must still be deliverable after a storage failure.
+        return result
+    return {
+        "schema_version": 1,
+        "head_sha": result["head_sha"],
+        "base_sha": result.get("base_sha"),
+        "merge_sha": result.get("merge_sha"),
+        "run": {
+            key: run[key]
+            for key in (
+                "review_id",
+                "attempt_id",
+                "report_id",
+                "report_url",
+                "status",
+                "skipped",
+                "review_completed_at",
+            )
+            if key in run
+        },
+    }
+
+
+def resolve_job(state_dir, job, saved):
+    """Use the queue row for identity, independently of the saved payload."""
+    return resolve(
+        state_dir,
+        saved,
+        repo_id=job["repo_id"],
+        number=job["number"],
+        job_id=job["id"],
+        generation=job["generation"],
+        head=job["head"],
+    )
+
+
+def resolve(
+    state_dir, saved, *, repo_id, number, job_id, generation, head, indexed=False
+):
+    """Resolve a delivery receipt. Offline recovery may also use a unique import."""
+    if not isinstance(saved, dict) or not isinstance(saved.get("run", {}), dict):
+        raise EvidenceError("invalid review receipt")
+    run = saved.get("run", {})
+    ledger = Path(state_dir) / "usage.sqlite3"
+    bound = "attempt_id" in run
+    if not bound and not (indexed and ledger.is_file()):
+        return saved
+    report_id = f"{number}-{head}-{job_id}-{generation}"
+    review_id = f"pr:{repo_id}:{number}:{job_id}:{generation}"
+    try:
+        with readonly(ledger) as db:
+            if bound:
+                rows = db.execute(
+                    "SELECT * FROM review_attempts WHERE attempt_id = ?",
+                    (run["attempt_id"],),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT * FROM review_attempts WHERE report_id = ? LIMIT 2",
+                    (report_id,),
+                ).fetchall()
+                if not rows:
+                    return saved
+                # Imported core reviews can predate repository-qualified IDs.
+                original = f"pr:{number}:{job_id}:{generation}"
+                if repo_id == "core" and run.get("review_id") == original:
+                    review_id = original
+            if len(rows) != 1:
+                raise EvidenceError("missing or ambiguous review attempt")
+            row = rows[0]
+            attempt_id = row["attempt_id"]
+            if (
+                row["review_id"] != review_id
+                or row["report_id"] != report_id
+                or row["head_sha"] != head
+                or saved.get("head_sha") != head
+                or row["merge_sha"] != saved.get("merge_sha")
+                or row["base_sha"] != saved.get("base_sha")
+                or row["status"] != run.get("status")
+                or run.get("review_id", review_id) != review_id
+                or run.get("report_id", report_id) != report_id
+            ):
+                raise EvidenceError("review receipt does not match the job")
+            summary = (
+                usage.attempt_summary(db, review_id, attempt_id) if bound else None
+            )
+
+        result = artifacts.get(
+            ledger.parent / "evidence" / "objects", row["result_sha256"]
+        )
+        source = result["run"]
+        if (
+            source["review_id"] != review_id
+            or source["report_id"] != report_id
+            or source.get("attempt_id", attempt_id) != attempt_id
+            or (bound and "attempt_id" not in source)
+            or source.get("repository_id", repo_id) != repo_id
+            or source["status"] != row["status"]
+            or result["head_sha"] != head
+            or result.get("merge_sha") != row["merge_sha"]
+            or result.get("base_sha") != row["base_sha"]
+        ):
+            raise EvidenceError("review object does not match its index")
+    except EvidenceError:
+        raise
+    except (
+        OSError,
+        EOFError,
+        zlib.error,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        sqlite3.Error,
+    ):
+        raise EvidenceError("unreadable review evidence") from None
+
+    # Failed runs retain private diagnostics here. Public diagnostics can only
+    # come from validated output.data. Links belong to the delivery, not the run.
+    source.pop("attempt", None)
+    source.pop("review_feedback", None)
+    config = (result.get("engine") or {}).get("config")
+    if isinstance(config, dict):
+        config.pop("prompts", None)
+    source.pop("report_url", None)
+    if run.get("report_url"):
+        source["report_url"] = run["report_url"]
+    if bound:
+        source["usage"] = summary
+    return result

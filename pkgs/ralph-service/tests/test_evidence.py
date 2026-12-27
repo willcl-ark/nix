@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ralph import artifacts
+from ralph import artifacts, usage
 
 from ralph_service import evidence
 
@@ -178,3 +178,63 @@ class EvidenceTests(unittest.TestCase):
             ).fetchall(),
             [],
         )
+
+
+class ResolveTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.path = self.root / "usage.sqlite3"
+        self.job = dict(repo_id="core", number=7, job_id=42, generation=1, head="head")
+        self.result = review()
+        self.usage = usage.RequestUsage(
+            usage.Ledger(self.path), "pr:core:7:42:1", capture=True
+        )
+        self.result["run"].update(
+            attempt_id=self.usage.attempt_id,
+            report_id="7-head-42-1",
+            usage={"request_count": 999},
+            attempt={"secret": "PRIVATE"},
+        )
+        self.result["content"] = "Canonical review"
+        self.result["run"]["review_feedback"] = {"details": "PRIVATE"}
+        self.result["engine"]["config"] = {"prompts": {"system": "PRIVATE"}}
+        self.digest = evidence.save(self.path, self.usage.attempt_id, self.result)
+        self.result["run"]["report_url"] = "https://example.org/report"
+
+    def test_receipt_resolves_exact_attempt_and_its_own_usage(self):
+        token = self.usage.start("verifier", {"model": "test"})
+        self.usage.complete(token, {"id": "one", "usage": {"output_tokens": 42}})
+        receipt = evidence.receipt(self.result)
+        self.assertNotIn("content", receipt)
+        self.assertNotIn("attempt", receipt["run"])
+        other = {**self.result, "run": {**self.result["run"], "attempt_id": "other"}}
+        evidence.save(self.path, "other", other)
+        saved = evidence.resolve(self.root, receipt, **self.job)
+        self.assertEqual(saved["content"], "Canonical review")
+        self.assertNotIn("PRIVATE", json.dumps(saved))
+        self.assertEqual(saved["run"]["usage"]["request_count"], 1)
+        self.assertEqual(saved["run"]["usage"]["tokens"]["output_tokens"], 42)
+        self.assertEqual(saved["run"]["report_url"], "https://example.org/report")
+        with self.assertRaises(evidence.EvidenceError):
+            evidence.resolve(self.root, review(), indexed=True, **self.job)
+
+    def test_bad_binding_cannot_fall_back_to_embedded_content(self):
+        for key, value in (("repo_id", "gui"), ("generation", 2), ("head", "other")):
+            with self.subTest(key=key), self.assertRaises(evidence.EvidenceError):
+                evidence.resolve(self.root, self.result, **{**self.job, key: value})
+        with self.assertRaises(evidence.EvidenceError):
+            evidence.resolve(
+                self.root, {**self.result, "merge_sha": "other"}, **self.job
+            )
+        self.result["run"]["attempt_id"] = "missing"
+        with self.assertRaises(evidence.EvidenceError):
+            evidence.resolve(self.root, self.result, **self.job)
+
+    def test_corrupt_object_does_not_expose_contents(self):
+        path = next(self.root.rglob(f"{self.digest}.json.gz"))
+        path.write_bytes(b"PRIVATE")
+        with self.assertRaises(evidence.EvidenceError) as caught:
+            evidence.resolve(self.root, self.result, **self.job)
+        self.assertNotIn("PRIVATE", str(caught.exception))
