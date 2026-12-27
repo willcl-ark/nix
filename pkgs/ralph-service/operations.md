@@ -275,9 +275,15 @@ freshness request, in addition to the existing same-origin script permission.
 
 ## Requesting another review
 
-Automatic events schedule a new review only when the authoritative PR head SHA
-changes. Engine upgrades, metadata edits and base-branch changes do not rerun an
-unchanged head or replace its pending, running or retrying job.
+A push or a change of target branch schedules a new review. An ordinary
+advance of the same target branch, metadata edits and engine upgrades leave the
+existing job alone. A forced review resolves a fresh target tip. Once a worker
+pins a merge, retries use that same merge.
+
+Keep the checkout's `refs/ralph/merges/<sha>` refs. These retain the local
+merges used by formal audits, follow-ups and post-mortems. A formal audit
+attaches to its source report, even when several reports share one PR head.
+To audit a review that predates merge capture, request a fresh review first.
 
 Failures fetching the required PR refs retry the existing job up to three total
 attempts, with 30-second and 60-second delays. Each attempt rechecks the PR head
@@ -290,9 +296,10 @@ webhook with `"ralph_force": true`. Normal Forgejo webhooks omit this field.
 For a historical review, also supply `pull_request.base.sha` with the recorded
 base commit. Merged PRs use the merge commit's first parent; closed, unmerged
 PRs use their recorded base SHA. Only forced requests honor this field. Open
-PRs omit it so the worker fetches the current target branch. Every review uses
-`merge-base(base, head)..head` for its patch and file tools. Historical reviews
-remain retrospective: discussion and web research are not time-filtered.
+PRs omit it so the worker fetches the current target branch. Ralph lists commits in
+`base_sha..head_sha` and reviews the patch from `base_sha` to `merge_sha`.
+The `merge_base` field records the common ancestor of the original parents.
+Historical reviews include discussion and research without a time filter.
 Changing prompts does not automatically rerun previously reviewed heads.
 
 Addressed-finding assessments cite IDs attached to captured source and path diffs.

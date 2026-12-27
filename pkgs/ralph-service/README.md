@@ -85,8 +85,8 @@ flowchart TD
     webhook --> hints["Durable reconciliation hints"]
     hints --> queue["Read authoritative PR state, then coalesce desired work"]
     queue --> workers["Review workers: default 3 concurrent PRs"]
-    workers --> collect["Fetch current branch or pinned historical base and collect merge-base/head snapshot"]
-    collect --> existing{"Same base and head already reviewed?"}
+    workers --> collect["Merge the PR head locally into the current or historical target"]
+    collect --> existing{"Same merge and review inputs already reviewed?"}
     existing -->|yes| done["Complete without model calls"]
     existing -->|no| pipeline["Run selected review engine"]
     pipeline --> saved["Save result before publication"]
@@ -97,14 +97,22 @@ flowchart TD
     workers --> stale["Changed head: supersede and enqueue latest head"]
 ```
 
+The author head identifies the PR revision in report URLs, publication checks
+and commit history. Ralph builds a local two-parent merge with the target tip
+first and the author head second. File tools, experiments and formal audits
+compare the target tip with this merge. A conflict skips review before model
+work starts. Reports show both parents and the merge. Source links use a
+verified author line when available, with merged source excerpts for ambiguous
+locations.
+
 Only one attempt runs per repository and PR. Each repository has its own checkout;
 fetch and snapshot preparation share that checkout's Git lock;
 model calls run outside it. Each attempt pins its Git objects with separate refs.
 PR target, head and local generation checks guard publication. Webhooks and
 stale-head refreshes record durable hints; the coordinator resolves current PR
 state before advancing the desired generation. Reconciliation continues while
-review workers are busy. Same-head metadata changes do not automatically request
-another paid review. Publication retries reuse saved results without another
+review workers are busy. Retargeting requests another review. Changes to the title,
+description or target tip alone do not. Publication retries reuse saved results without another
 model run. Transient transport failures have bounded job retries. Oversized inputs use a changed-file manifest and diff
 tools; if the PR prelude and manifest still exceed 200,000 bytes, review is skipped.
 
@@ -367,7 +375,7 @@ abbreviated `Rebased-From` trailers, then pins the acquired history for the revi
 Unavailable or ambiguous provenance appears in the report as a limitation.
 
 Reuse includes a fingerprint of review metadata and backport evidence alongside
-the engine identity and base/head. Metadata is checked again during review and
+the engine identity and pinned revisions. Metadata is checked again during review and
 before publication. Publication retries reuse the saved result when its reviewed
 context remains current. Installing the feature does not enqueue historical PRs.
 
