@@ -10,10 +10,11 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from ralph import model
+from ralph import model, usage
 from ralph_service import (
     commands,
     config,
+    evidence,
     forgejo,
     formal,
     monitor,
@@ -181,24 +182,45 @@ class FormalVerificationTests(unittest.TestCase):
             checkout.parent.mkdir(parents=True, exist_ok=True)
             btc.rename(checkout)
             result = {
+                "schema_version": 1,
+                "engine": {"name": "current"},
                 "base_sha": base,
                 "merge_base": ancestor,
                 "head_sha": head,
                 "merge_sha": merge,
-                "run": {"report_id": "review-id"},
+                "run": {
+                    "report_id": f"12-{head}-1-3",
+                    "review_id": "pr:core:12:1:3",
+                    "repository_id": "core",
+                    "status": "completed",
+                    "attempt_id": "a",
+                    "pr_title": "Canonical title",
+                },
+                "output": {"schema_version": 2, "data": {"schema_version": 2}},
             }
+            ledger = root / "usage.sqlite3"
+            usage.Ledger(ledger)
+            evidence.save(ledger, "a", result)
             with closing(sqlite3.connect(root / "jobs.sqlite3")) as db, db:
                 db.execute(
-                    "CREATE TABLE jobs(id, repo_id, number, head, status, review_result)"
+                    "CREATE TABLE jobs(id, repo_id, number, generation, head, status, review_result)"
                 )
                 db.execute(
-                    "INSERT INTO jobs VALUES(1, 'core', 12, ?, 'complete', ?)",
-                    (head, json.dumps(result)),
+                    "INSERT INTO jobs VALUES(1, 'core', 12, 3, ?, 'complete', ?)",
+                    (head, json.dumps(evidence.receipt(result))),
                 )
-            with patch.object(
-                formal.queue, "match_models_for_diff", return_value=["mempool"]
-            ) as match:
+                db.execute(
+                    "INSERT INTO jobs VALUES(2, 'core', 13, 1, ?, 'complete', ?)",
+                    (head, json.dumps(evidence.receipt(result))),
+                )
+            with (
+                patch.object(
+                    formal.queue, "match_models_for_diff", return_value=["mempool"]
+                ) as match,
+                self.assertLogs(formal.queue.LOGGER, level="WARNING"),
+            ):
                 (auto,) = formal._poll_completed_reviews(root, queue, "core", fm)
+            match.assert_called_once()
             self.assertEqual(
                 match.call_args.args[1].strip(),
                 _git(checkout, "diff", "-U0", f"{base}..{merge}"),
@@ -206,11 +228,21 @@ class FormalVerificationTests(unittest.TestCase):
             store = monitor.NotificationStore(root / "telegram.sqlite3")
             with closing(sqlite3.connect(store.path)) as db, db:
                 db.execute(
-                    "INSERT INTO formal_requests (id, repo_id, number) VALUES (1, 'core', 12)"
+                    "INSERT INTO formal_requests (id, repo_id, number) "
+                    "VALUES (1, 'core', 13), (2, 'core', 12)"
                 )
-            (manual,) = formal._poll_manual_requests(root, queue, {}, fm)
+            with self.assertLogs(formal.queue.LOGGER, level="WARNING"):
+                (manual,) = formal._poll_manual_requests(root, queue, {}, fm)
+            with closing(sqlite3.connect(store.path)) as db:
+                self.assertEqual(
+                    db.execute(
+                        "SELECT processed FROM formal_requests ORDER BY id"
+                    ).fetchall(),
+                    [(0,), (1,)],
+                )
             for job in (auto, manual):
-                self.assertEqual(job["source_report_id"], "review-id")
+                self.assertEqual(job["source_report_id"], f"12-{head}-1-3")
+                self.assertEqual(job["pr_title"], "Canonical title")
                 self.assertEqual(job["head_sha"], head)
                 self.assertEqual(job["base_sha"], base)
                 self.assertEqual(job["merge_sha"], merge)

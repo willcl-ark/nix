@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote, urljoin
 
-from . import commands, config, db as db_util, post_mortem, telegram
+from . import commands, config, db as db_util, evidence, post_mortem, telegram
 
 LOGGER = logging.getLogger(__name__)
 LOGIN_MESSAGES = {
@@ -126,6 +126,20 @@ class NotificationStore:
                         if row is None:
                             # It changed since the listing; observe it next scan.
                             continue
+                        try:
+                            result = evidence.resolve(
+                                Path(state_dir),
+                                json.loads(row[0]),
+                                repo_id=repo_id,
+                                number=number,
+                                job_id=job_id,
+                                generation=generation,
+                                head=head,
+                            )
+                        except (json.JSONDecodeError, evidence.EvidenceError):
+                            # Leave just this job unobserved for the next scan.
+                            LOGGER.warning("Cannot read evidence for review %s", job_id)
+                            continue
                     db.execute(
                         "INSERT OR IGNORE INTO events VALUES (?, ?, ?, ?)",
                         (job_id, generation, status, str(period_day)),
@@ -135,7 +149,6 @@ class NotificationStore:
                             (job_id, generation, number, repo_id, repository_url)
                         )
                     else:
-                        result = json.loads(row[0])
                         db.execute(
                             "INSERT OR IGNORE INTO outbox (key, text) VALUES (?, ?)",
                             (

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from ralph.usage import Ledger
 
-from ralph_service import finding_feedback, monitor
+from ralph_service import evidence, finding_feedback, monitor
 
 
 def timestamp(value):
@@ -30,15 +30,16 @@ class MonitorTests(unittest.TestCase):
         self.store = monitor.NotificationStore(self.root / "telegram.sqlite3")
         self.day = timestamp("2026-10-26T12:00:00")
 
-    def job(self, job_id, status, *, result=None, repo_id="core"):
+    def job(self, job_id, status, *, result=None, repo_id="core", head="abc"):
         with closing(sqlite3.connect(self.jobs_path)) as db, db:
             db.execute(
-                "INSERT OR REPLACE INTO jobs VALUES (?, 1, ?, ?, ?, 'abc', ?)",
+                "INSERT OR REPLACE INTO jobs VALUES (?, 1, ?, ?, ?, ?, ?)",
                 (
                     job_id,
                     job_id + 100,
                     status,
                     json.dumps(result) if result else None,
+                    head,
                     repo_id,
                 ),
             )
@@ -90,6 +91,56 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual(len(reads), 2)
             self.assertIn("id = 2", reads[1])
         self.assertIn("review:2:1", self.messages())
+
+    def test_unreadable_review_is_retried_without_blocking_other_notifications(self):
+        self.observe()
+        self.job(1, "complete", result={"run": {}})
+        with closing(sqlite3.connect(self.jobs_path)) as db, db:
+            db.execute("UPDATE jobs SET review_result = '{' WHERE id = 1")
+        self.job(2, "complete", result={"run": {"pr_title": "Other review"}})
+        with self.assertLogs(monitor.LOGGER, level="WARNING"):
+            self.observe()
+        self.assertNotIn("review:1:1", self.messages())
+        self.assertIn("Other review", self.messages()["review:2:1"])
+        self.job(1, "complete", result={"run": {"pr_title": "Recovered review"}})
+        self.observe()
+        self.assertIn("Recovered review", self.messages()["review:1:1"])
+
+    def test_notification_reads_saved_attempt_and_delivery_link(self):
+        self.observe()
+        ledger = self.root / "usage.sqlite3"
+        Ledger(ledger)
+        head = "a" * 40
+        result = {
+            "schema_version": 1,
+            "engine": {"name": "current"},
+            "head_sha": head,
+            "base_sha": "b" * 40,
+            "merge_sha": "d" * 40,
+            "run": {
+                "review_id": "pr:gui:101:1:1",
+                "report_id": f"101-{head}-1-1",
+                "repository_id": "gui",
+                "attempt_id": "attempt",
+                "status": "completed",
+                "pr_title": "Canonical title",
+            },
+            "output": {
+                "schema_version": 2,
+                "data": {"schema_version": 2},
+                "exports": {"findings": [{"severity": "major", "id": "finding:1"}]},
+            },
+        }
+        evidence.save(ledger, "attempt", result)
+        result["run"]["report_url"] = "https://reports.example/gui/1.html"
+        self.job(
+            1, "complete", result=evidence.receipt(result), repo_id="gui", head=head
+        )
+        self.observe()
+        message = self.messages()["review:1:1"]
+        self.assertIn("Canonical title", message)
+        self.assertIn("Major finding", message)
+        self.assertIn(result["run"]["report_url"], message)
 
     def test_feedback_reminder_is_private_and_once_per_utc_week(self):
         self.store.observe_feedback(self.root, now=self.day)

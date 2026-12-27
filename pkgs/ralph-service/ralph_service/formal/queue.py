@@ -10,7 +10,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from .. import config, db as db_util, job_units
+from .. import config, db as db_util, evidence, job_units
 from .report import _insert_telegram_notice
 
 LOGGER = logging.getLogger(__name__)
@@ -22,10 +22,6 @@ PASS1_TIMEOUT_SECONDS = 2400
 PASS2_TIMEOUT_SECONDS = 900
 MAX_PATCH_BYTES = 1024 * 1024
 _POLL_SECONDS = 0.25
-
-
-def _readonly(path):
-    return db_util.connect_ro(path, row_factory=None)
 
 
 def _parse_diff_touched(diff_text):
@@ -519,6 +515,14 @@ def cleanup_orphaned_runs(formal_dir, queue):
     return removed
 
 
+def _review_result(state_dir, job):
+    try:
+        return evidence.resolve_job(state_dir, job, json.loads(job["review_result"]))
+    except (json.JSONDecodeError, evidence.EvidenceError):
+        LOGGER.warning("Cannot read evidence for review %s", job["id"])
+        return None
+
+
 def _review_snapshot(parsed):
     run = parsed.get("run") or {}
     if not (
@@ -549,9 +553,9 @@ def _poll_manual_requests(state_dir, queue, repositories, formal_repo_dir):
             "WHERE processed = 0 ORDER BY id ASC"
         ).fetchall()
         for req_id, repo_id, number in rows:
-            with closing(_readonly(jobs_path)) as jobs:
+            with db_util.readonly(jobs_path) as jobs:
                 job = jobs.execute(
-                    "SELECT head, review_result FROM jobs "
+                    "SELECT id, repo_id, number, generation, head, review_result FROM jobs "
                     "WHERE repo_id = ? AND number = ? AND status = 'complete' "
                     "AND review_result IS NOT NULL "
                     "ORDER BY id DESC LIMIT 1",
@@ -567,8 +571,9 @@ def _poll_manual_requests(state_dir, queue, repositories, formal_repo_dir):
                     f"⚠️ Cannot run formal verification for {repo_id}#{number}: no completed Ralph review found yet.",
                 )
                 continue
-            head_sha, raw_result = job
-            parsed = json.loads(raw_result)
+            parsed = _review_result(state_dir, job)
+            if parsed is None:
+                continue
             snapshot = _review_snapshot(parsed)
             if snapshot is None:
                 _insert_telegram_notice(
@@ -582,9 +587,9 @@ def _poll_manual_requests(state_dir, queue, repositories, formal_repo_dir):
                 continue
             pr_title = parsed["run"].get("pr_title") or f"Pull request #{number}"
             created = queue.enqueue(
-                repo_id=repo_id,
+                repo_id=job["repo_id"],
                 number=number,
-                head_sha=head_sha,
+                head_sha=job["head"],
                 **snapshot,
                 pr_title=pr_title,
                 matched_models=[],
@@ -604,14 +609,14 @@ def _poll_completed_reviews(state_dir, queue, target_repo_id, mirror_dir):
     if not jobs_path.exists():
         return []
     last_id_raw = queue.get_meta("last_observed_job_id")
-    with closing(_readonly(jobs_path)) as jobs:
+    with db_util.readonly(jobs_path) as jobs:
         if last_id_raw is None:
             max_id = jobs.execute("SELECT COALESCE(MAX(id), 0) FROM jobs").fetchone()[0]
             queue.set_meta("last_observed_job_id", max_id)
             return []
         last_id = int(last_id_raw)
         rows = jobs.execute(
-            "SELECT id, repo_id, number, head, review_result FROM jobs "
+            "SELECT id, repo_id, number, generation, head, review_result FROM jobs "
             "WHERE id > ? AND repo_id = ? AND status = 'complete' "
             "AND review_result IS NOT NULL ORDER BY id ASC",
             (last_id, target_repo_id),
@@ -629,8 +634,10 @@ def _poll_completed_reviews(state_dir, queue, target_repo_id, mirror_dir):
             text=True,
             timeout=120,
         )
-        for job_id, repo_id, number, head_sha, raw_result in rows:
-            parsed = json.loads(raw_result)
+        for job in rows:
+            parsed = _review_result(state_dir, job)
+            if parsed is None:
+                continue
             run = parsed.get("run") or {}
             if run.get("skipped") or run.get("status") == "failed":
                 continue
@@ -646,7 +653,7 @@ def _poll_completed_reviews(state_dir, queue, target_repo_id, mirror_dir):
                 continue
             snapshot = _review_snapshot(parsed)
             if snapshot is None:
-                LOGGER.warning("Skipping review %s without a pinned merge", job_id)
+                LOGGER.warning("Skipping review %s without a pinned merge", job["id"])
                 continue
             diff_u0 = subprocess.run(
                 [
@@ -672,11 +679,12 @@ def _poll_completed_reviews(state_dir, queue, target_repo_id, mirror_dir):
             matched = match_models_for_diff(fm_tmp, diff_u0.stdout)
             if not matched:
                 continue
+            number = job["number"]
             pr_title = run.get("pr_title") or f"Pull request #{number}"
             created = queue.enqueue(
-                repo_id=repo_id,
+                repo_id=job["repo_id"],
                 number=number,
-                head_sha=head_sha,
+                head_sha=job["head"],
                 **snapshot,
                 pr_title=pr_title,
                 matched_models=matched,
@@ -684,5 +692,5 @@ def _poll_completed_reviews(state_dir, queue, target_repo_id, mirror_dir):
             )
             if created is not None:
                 enqueued.append(queue.get(created))
-    queue.set_meta("last_observed_job_id", rows[-1][0])
+    queue.set_meta("last_observed_job_id", rows[-1]["id"])
     return [job for job in enqueued if job is not None]
