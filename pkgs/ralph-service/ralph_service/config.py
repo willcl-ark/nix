@@ -142,10 +142,6 @@ class RepositoryPaths:
     def checkout(self):
         return self.state_dir / "checkout"
 
-    @property
-    def traces_dir(self):
-        return self.state_dir / "review-traces"
-
     def followup_state_dir(self, followup_root):
         followup_root = Path(followup_root)
         return followup_root if self.is_core else followup_root / "repos" / self.repo_id

@@ -37,7 +37,6 @@ PUBLIC_LIMITATION_NOTES = [
 ]
 REVIEW_ID_PREFIX = "pr:"
 SHA = re.compile(r"[0-9a-fA-F]{40}")
-TRACE_FILENAME = re.compile(r"(\d+)-([0-9a-fA-F]{40})-(\d+)\.json")
 ADDRESSED_STATUSES = ("addressed", "partially_addressed", "still_present", "unclear")
 COVERAGE_STATUSES = ("complete", "partial", "failed", "unknown")
 
@@ -346,7 +345,7 @@ def _summarize(state_dir, report_dir, sources, repositories, *, repository_id=No
         "time_series": time_series,
         "time_series_undated": time_series_undated,
         "time_series_notes": [
-            "Review days use UTC timestamps from private trace filenames and are present only when trace files can be unambiguously matched to saved result rows by PR and head.",
+            "Review days use the UTC review completion time, falling back to the job completion time when unavailable.",
             "Addressed days use the UTC new_head commit committer timestamp in the follow-up checkout; assessed_at is not used for trend bucketing.",
         ],
         "addressed_findings": addressed_summary,
@@ -628,11 +627,7 @@ def _review_summary(row):
     review_records.append(record)
     review_time_records.append(
         {
-            "number": row["number"],
-            "repository_id": row.get("repo_id", "core"),
-            "job_id": row["id"],
-            "generation": row["generation"],
-            "head": record["head"],
+            "day": _review_day(row, result),
             "verified": _verifier_completed(debug) if debug else None,
             "published_findings": (
                 (len(findings) if row["status"] == "complete" else 0)
@@ -988,12 +983,11 @@ def _time_series_summary(state_dir, review_records, addressed_findings):
             "findings_unknown": False,
         }
     )
-    review_days, review_undated = _review_days(
-        state_dir / "review-traces", review_records
-    )
+    review_undated = 0
     for record in review_records:
-        period = review_days.get((record["job_id"], record["generation"]))
+        period = record["day"]
         if period is None:
+            review_undated += 1
             continue
         series[period]["reviews"] += 1
         if record["verified"] is None:
@@ -1025,7 +1019,7 @@ def _time_series_summary(state_dir, review_records, addressed_findings):
             **({"findings": None} if series[period]["findings_unknown"] else {}),
         }
         for period in _day_range(series)
-    ], {**review_undated, **addressed_undated}
+    ], {"reviews": review_undated, **addressed_undated}
 
 
 def _day_range(series):
@@ -1039,90 +1033,17 @@ def _day_range(series):
     ]
 
 
-def _review_days(trace_dir, records):
-    repositories = {record.get("repository_id", "core") for record in records}
-    traces = {}
-    malformed_traces = 0
-    for repository_id in repositories:
-        directory = (
-            trace_dir
-            if repository_id == "core"
-            else config.RepositoryPaths(trace_dir.parent, repository_id).state_dir
-            / trace_dir.name
-        )
-        found, malformed = _trace_days(directory)
-        traces.update({(repository_id, *key): value for key, value in found.items()})
-        malformed_traces += malformed
-    grouped = defaultdict(list)
-    invalid_heads = 0
-    for record in records:
-        head = record.get("head")
-        if not isinstance(head, str):
-            invalid_heads += 1
-            continue
-        grouped[
-            (record.get("repository_id", "core"), record["number"], head.lower())
-        ].append(record)
-
-    days = {}
-    undated = invalid_heads
-    missing_groups = 0
-    ambiguous_groups = 0
-    for key, rows in grouped.items():
-        trace_times = sorted(traces.get(key, []))
-        if len(rows) == 1 and len(trace_times) == 1:
-            row = rows[0]
-            days[(row["job_id"], row["generation"])] = trace_times[0][1]
-            continue
-        undated += len(rows)
-        if trace_times:
-            ambiguous_groups += 1
-        else:
-            missing_groups += 1
-
-    return days, {
-        "reviews": undated,
-        "review_missing_trace_groups": missing_groups,
-        "review_ambiguous_trace_groups": ambiguous_groups,
-        "review_unmatched_trace_groups": len(set(traces) - set(grouped)),
-        "review_invalid_head_rows": invalid_heads,
-        "review_malformed_trace_filenames": malformed_traces,
-    }
-
-
-def _trace_days(trace_dir):
-    traces = defaultdict(list)
-    malformed = 0
-    if not trace_dir.exists():
-        return traces, malformed
-    try:
-        paths = sorted(trace_dir.iterdir())
-    except OSError:
-        return traces, malformed
-    for path in paths:
-        if not path.is_file():
-            continue
-        match = TRACE_FILENAME.fullmatch(path.name)
-        if match is None:
-            if path.suffix == ".json":
-                malformed += 1
-            continue
-        period = _time_ns_period(match.group(3))
-        if period is None:
-            malformed += 1
-            continue
-        traces[(int(match.group(1)), match.group(2).lower())].append(
-            (int(match.group(3)), period)
-        )
-    return traces, malformed
-
-
-def _time_ns_period(value):
-    try:
-        seconds = int(value) // 1_000_000_000
-        return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%d")
-    except (OverflowError, OSError, ValueError):
-        return None
+def _review_day(row, result):
+    # Publication retries can finish on a later day than the review.
+    value = (result.get("run") or {}).get("review_completed_at")
+    if isinstance(value, str):
+        try:
+            completed = datetime.fromisoformat(value)
+            if completed.tzinfo is not None:
+                return completed.astimezone(timezone.utc).date().isoformat()
+        except (OverflowError, ValueError):
+            pass
+    return _utc_day(row.get("completed_at"))
 
 
 def _addressed_day_counts(state_dir, findings):

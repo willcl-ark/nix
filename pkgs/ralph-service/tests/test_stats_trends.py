@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import tempfile
@@ -32,11 +33,44 @@ class ProductionTrendTests(unittest.TestCase):
         stages["verifier"] = {"status": "failed"}
         self.assertFalse(stats._verifier_completed({"stages": stages}))
 
+    def test_repeat_reviews_use_each_saved_completion_not_publication_time(self):
+        published = int(datetime.fromisoformat("2026-10-02T01:00:00Z").timestamp())
+        records = []
+        for job_id, (completed, delivered) in enumerate(
+            (
+                ("2026-10-01T00:30:00+02:00", published),
+                ("2026-10-01T15:00:00Z", None),
+                ("unknown", published),
+                ("2026-10-02T23:00:00", None),
+                (None, None),
+            )
+        ):
+            summary = stats._review_summary(
+                {
+                    "id": job_id,
+                    "generation": job_id,
+                    "number": 42,
+                    "head": "a" * 40,
+                    "attempts": 0,
+                    "status": "complete",
+                    "completed_at": delivered,
+                    "review_result": json.dumps(
+                        {"schema_version": 1, "run": {"review_completed_at": completed}}
+                    ),
+                }
+            )
+            records.extend(summary["review_times"])
+        with tempfile.TemporaryDirectory() as directory:
+            series, undated = stats._time_series_summary(Path(directory), records, [])
+        self.assertEqual(
+            [(row["period"], row["reviews"]) for row in series],
+            [("2026-09-30", 1), ("2026-10-01", 1), ("2026-10-02", 1)],
+        )
+        self.assertEqual(undated["reviews"], 2)
+
     def test_daily_events_use_utc_fill_gaps_and_preserve_unknowns(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            traces = root / "review-traces"
-            traces.mkdir()
             checkout = root / "followup" / "checkout"
             checkout.mkdir(parents=True)
 
@@ -62,36 +96,12 @@ class ProductionTrendTests(unittest.TestCase):
             }
             git("commit", "--quiet", "--allow-empty", "-m", "Assessment head", env=env)
             head = git("rev-parse", "HEAD")
-            records = []
-            for number, dates, verified, findings in (
-                (1, ["2026-10-01T00:30:00+02:00"], True, 2),
-                (2, ["2026-10-01T00:00:00+00:00"], True, 1),
-                (3, ["2026-10-02T12:00:00+00:00"], None, None),
-                (4, [], True, 99),
-                (
-                    5,
-                    ["2026-10-01T12:00:00+00:00", "2026-10-01T13:00:00+00:00"],
-                    True,
-                    99,
-                ),
-            ):
-                records.append(
-                    {
-                        "job_id": number,
-                        "generation": 0,
-                        "number": number,
-                        "head": head,
-                        "verified": verified,
-                        "published_findings": findings,
-                    }
-                )
-                for date in dates:
-                    timestamp = (
-                        int(datetime.fromisoformat(date).timestamp()) * 1_000_000_000
-                    )
-                    if number == 2:
-                        timestamp -= 1  # Last nanosecond of September 30.
-                    (traces / f"{number}-{head}-{timestamp}.json").write_text("{}")
+            records = [
+                {"day": "2026-09-30", "verified": True, "published_findings": 2},
+                {"day": "2026-09-30", "verified": True, "published_findings": 1},
+                {"day": "2026-10-02", "verified": None, "published_findings": None},
+                {"day": None, "verified": True, "published_findings": 99},
+            ]
             series, undated = stats._time_series_summary(
                 root,
                 records,
@@ -140,9 +150,7 @@ class ProductionTrendTests(unittest.TestCase):
                 },
             ],
         )
-        self.assertEqual(undated["reviews"], 2)
-        self.assertEqual(undated["review_missing_trace_groups"], 1)
-        self.assertEqual(undated["review_ambiguous_trace_groups"], 1)
+        self.assertEqual(undated["reviews"], 1)
         self.assertEqual(undated["addressed_missing_commit"], 1)
 
 
