@@ -456,6 +456,7 @@ def process_job(
                 saved["run"]["report_id"] = report_id
                 saved["run"]["repository_id"] = bot_config.repo_id
                 saved["run"]["repository"] = bot_config.repository
+                saved["run"]["elapsed_seconds"] = time.monotonic() - started
                 saved["run"]["review_completed_at"] = discussions._retrieved_at()
                 saved["run"]["review_scope"] = {
                     "repository": bot_config.repository_url,
@@ -662,6 +663,7 @@ def process_job(
                     "attempt": {},
                     "metrics": runtime.metrics() if runtime else {},
                     "review_context": expected_context or {"base_ref": base_ref},
+                    "elapsed_seconds": time.monotonic() - started,
                     "review_completed_at": discussions._retrieved_at(),
                     "repository_id": bot_config.repo_id,
                     "repository": bot_config.repository,

@@ -371,6 +371,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(saved["run"]["status"], "failed")
         self.assertIsNone(saved["base_sha"])
         self.assertIsNone(saved["merge_base"])
+        self.assertGreaterEqual(saved["run"]["elapsed_seconds"], 0)
         self.assertNotIn("credential=private", json.dumps(saved))
         self.assertTrue(saved["run"]["report_url"])
         self.assertEqual(len(list(self.bot_config.report_dir.glob("*.json"))), 1)
@@ -571,6 +572,8 @@ class ServiceTests(unittest.TestCase):
         retry_job = restarted.claim()
         self.assertEqual(retry_job["review_result"]["content"], "Review content")
         self.assertEqual(retry_job["review_result"]["run"]["pr_title"], "Title")
+        duration = retry_job["review_result"]["run"]["elapsed_seconds"]
+        self.assertGreaterEqual(duration, 0)
         self.jobs = restarted
         with (
             patch.object(service.repository, "current_head", return_value="a" * 40),
@@ -591,6 +594,8 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(self.process(retry_job), "unchanged")
             self.assertEqual(publish.call_count, 1)
             self.assertEqual(publish.call_args.kwargs["merge_sha"], "d" * 40)
+        saved = restarted.latest_completed_result(42)
+        self.assertEqual(saved["run"]["elapsed_seconds"], duration)
         self.assertIsNone(restarted.claim())
 
     def test_saved_review_with_changed_metadata_is_published_without_rerun(self):
