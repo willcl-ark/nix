@@ -129,3 +129,36 @@ configuration incompatible.
 
 For per-run overrides without copying the agent tree, see
 [profiles and overrides](docs/usage.md#profiles-and-overrides).
+
+## Provider budget and model balance
+
+Production runs split model load across three separate subscription pools with a
+target **2:2:1** capacity ratio (**Claude : Gemini : OpenAI**, currently $200 /
+$200 / $100 per month on Nero):
+
+- **Claude (Anthropic, via CLIProxyAPI):** carries the Opus verification
+  backbone (`challenger`, `verifier`, `reconciliation`, `write_verifier`,
+  `adversarial_claude`, `commit_flow`, `public_contract`, formal pass 2) plus
+  Sonnet stages (`design`, `tests`, `archaeologist`, `alternatives`, `feedback`,
+  follow-ups, and post-mortem triage).
+- **Gemini (via `agy`):** carries parallel cross-family diversity passes
+  (`adversarial_agy`, `design_agy`, `alternatives_agy`), formal pass 1, refusal
+  rephrasing, and `agy`-backed specialist audits (`gui`, `build`,
+  `symbol_usage`).
+- **OpenAI (Codex, via CLIProxyAPI):** smallest subscription pool; carries the
+  high-efficiency `gpt-6.2-sol` core (`router`, `historical_context`,
+  `independent`, `judge`, `adversarial`, `concurrency`, `state`, `script`,
+  `crypto`) plus `gpt-6.2-astra` / `gpt-6.3-astra` high-profile and post-mortem
+  confirmation passes.
+
+Keep three rules in mind when tuning stage models:
+
+1. **Preserve cross-family verification:** do not put discovery, challenge,
+   verification, and judgment on the same model family (for example,
+   `archaeologist` on Sonnet checks `historical_context` on Sol and feeds
+   `alternatives_agy` on Neon).
+2. **Avoid shifting extra volume onto OpenAI** without checking subscription
+   headroom first; prefer Claude or Gemini (`agy`) for upgrades or new stages.
+3. **Check live utilization before rebalancing:** inspect `/stats/usage/` and
+   `/stats/tokens/` on the deployment before changing high-volume every-PR
+   stages (`independent`, `symbol_usage`, `tests`, `verifier`).
