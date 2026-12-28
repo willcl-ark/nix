@@ -28,21 +28,28 @@ let
     MemorySwapMax = "0";
     OOMPolicy = "continue";
     # Keep individual Lean 4 invocations below MemoryMax so runaway proofs
-    # fail with a Lean memory error instead of triggering cgroup OOM kills.
-    Environment = [ "RALPH_LEAN_MEMORY_MB=16384" ];
-    TasksMax = 256;
+    # fail with a Lean memory error instead of triggering cgroup OOM kills, and
+    # cap per-process Lean worker threads so parallel lake builds don't explode
+    # thread count across Nero's cores.
+    Environment = [
+      "RALPH_LEAN_MEMORY_MB=16384"
+      "RALPH_LEAN_THREADS=4"
+    ];
+    TasksMax = 1024;
     # Differential link harnesses intentionally abort on C++ assertions;
     # disable core dumps to avoid systemd-coredump disk/CPU churn.
     LimitCORE = 0;
     NoNewPrivileges = true;
     ProtectSystem = "strict";
     ProtectHome = true;
-    # Formal-methods shell scripts use #!/bin/bash shebangs; provide a private
-    # /bin view with sh and bash without modifying the host filesystem.
+    # Formal-methods scripts use #!/bin/bash and #!/usr/bin/env shebangs; provide
+    # a private /bin view with sh, bash, and /usr/bin/env (required when NixOS
+    # usr-merge symlinks /bin -> usr/bin so TemporaryFileSystem=/bin masks /usr/bin).
     TemporaryFileSystem = "/bin:ro";
     BindReadOnlyPaths = [
       "${pkgs.bash}/bin/sh:/bin/sh"
       "${pkgs.bash}/bin/bash:/bin/bash"
+      "${pkgs.coreutils}/bin/env:/usr/bin/env"
     ];
     PrivateTmp = true;
     PrivateDevices = true;

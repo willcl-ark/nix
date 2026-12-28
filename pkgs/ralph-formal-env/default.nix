@@ -76,11 +76,14 @@ let
       EOF
             chmod +x "$out/libexec/lean4/bin/ld.lld"
             # Allow systemd units to cap per-process Lean heap memory via
-            # RALPH_LEAN_MEMORY_MB so large proofs abort cleanly instead of
-            # hitting the cgroup OOM killer.
+            # RALPH_LEAN_MEMORY_MB (so large proofs abort cleanly instead of
+            # hitting the cgroup OOM killer) and per-process threads via
+            # RALPH_LEAN_THREADS (so parallel lake builds don't multiply threads
+            # across every core).
             mv "$out/libexec/lean4/bin/lean" "$out/libexec/lean4/bin/.lean-unwrapped"
             cat > "$out/libexec/lean4/bin/lean" <<EOF
       #!${pkgs.bash}/bin/bash
+      extra=()
       if [ -n "\''${RALPH_LEAN_MEMORY_MB:-}" ]; then
         has_mem=0
         for arg in "\$@"; do
@@ -89,10 +92,21 @@ let
           esac
         done
         if [ "\$has_mem" -eq 0 ]; then
-          exec -a lean "$out/libexec/lean4/bin/.lean-unwrapped" --memory="\$RALPH_LEAN_MEMORY_MB" "\$@"
+          extra+=(--memory="\$RALPH_LEAN_MEMORY_MB")
         fi
       fi
-      exec -a lean "$out/libexec/lean4/bin/.lean-unwrapped" "\$@"
+      if [ -n "\''${RALPH_LEAN_THREADS:-}" ]; then
+        has_threads=0
+        for arg in "\$@"; do
+          case "\$arg" in
+            -j|-j*|--threads|--threads=*) has_threads=1; break ;;
+          esac
+        done
+        if [ "\$has_threads" -eq 0 ]; then
+          extra+=(--threads="\$RALPH_LEAN_THREADS")
+        fi
+      fi
+      exec -a lean "$out/libexec/lean4/bin/.lean-unwrapped" "\''${extra[@]}" "\$@"
       EOF
             chmod +x "$out/libexec/lean4/bin/lean"
             for tool in lean lake leanc leanmake leanchecker leanir leantar leanexport; do
@@ -104,7 +118,7 @@ let
     doInstallCheck = true;
     installCheckPhase = ''
             "$out/bin/lean" --version | grep -q "4.36.0"
-            RALPH_LEAN_MEMORY_MB=4096 "$out/bin/lean" --version | grep -q "4.36.0"
+            RALPH_LEAN_MEMORY_MB=4096 RALPH_LEAN_THREADS=2 "$out/bin/lean" --version | grep -q "4.36.0"
             "$out/bin/lake" --version | grep -q "4.36.0"
             test "$("$out/bin/lean" --print-prefix)" = "$out/libexec/lean4"
             tmp="$(mktemp -d)"
@@ -116,7 +130,7 @@ let
       root = "Main"
       EOF
             printf 'def main : IO Unit := IO.println "LEAN4_WORKS"\n' > "$tmp/Main.lean"
-            (cd "$tmp" && RALPH_LEAN_MEMORY_MB=4096 "$out/bin/lake" build hello && "$tmp/.lake/build/bin/hello" | grep -qx "LEAN4_WORKS")
+            (cd "$tmp" && RALPH_LEAN_MEMORY_MB=4096 RALPH_LEAN_THREADS=2 "$out/bin/lake" build hello && "$tmp/.lake/build/bin/hello" | grep -qx "LEAN4_WORKS")
             rm -rf "$tmp"
     '';
   };
