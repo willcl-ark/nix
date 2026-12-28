@@ -1108,6 +1108,54 @@ class FormalVerificationTests(unittest.TestCase):
                 self.assertEqual(len(calls), 1)
                 self.assertTrue((lean2 / ".lake" / "packages").is_symlink())
 
+    def test_prepare_lean_package_caches_skips_path_only_and_uses_lake_env_for_non_mathlib_git(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            formal_dir = root / "formal"
+            fm = root / "fm"
+            path_only = fm / "lean" / "args" / "lean"
+            path_only.mkdir(parents=True)
+            (path_only / "lake-manifest.json").write_text(
+                json.dumps(
+                    {
+                        "packages": [
+                            {"type": "path", "name": "common", "dir": "../../common"}
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            git_non_mathlib = fm / "lean" / "other" / "lean"
+            git_non_mathlib.mkdir(parents=True)
+            (git_non_mathlib / "lake-manifest.json").write_text(
+                json.dumps(
+                    {
+                        "packages": [
+                            {"type": "path", "name": "common", "dir": "../../common"},
+                            {"type": "git", "name": "batteries", "rev": "def"},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            calls = []
+
+            def fake_cmd(_shell, args, **kwargs):
+                calls.append((Path(kwargs["cwd"]).parent.name, args))
+                return subprocess.CompletedProcess(args, 0, "", "")
+
+            with patch.object(formal.runner, "_run_shell_cmd", side_effect=fake_cmd):
+                res = formal.prepare_lean_package_caches(formal_dir, fm)
+
+            self.assertNotIn("args", res)
+            self.assertIn("other", res)
+            self.assertEqual(calls, [("other", ["lake", "env", "true"])])
+            self.assertFalse((path_only / ".lake").exists())
+            self.assertTrue((git_non_mathlib / ".lake" / "packages").is_symlink())
+
     def test_poll_manual_requests_missing_review_queues_notice_without_deadlock(self):
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = Path(tmp)

@@ -250,8 +250,17 @@ def prepare_lean_package_caches(
         except (OSError, ValueError):
             continue
         packages = manifest_data.get("packages") or []
-        if not packages:
+        external_packages = [
+            pkg
+            for pkg in packages
+            if isinstance(pkg, dict) and pkg.get("type") != "path"
+        ]
+        if not external_packages:
             continue
+        has_mathlib = any(pkg.get("name") == "mathlib" for pkg in external_packages)
+        populate_cmd = (
+            ["lake", "exe", "cache", "get"] if has_mathlib else ["lake", "env", "true"]
+        )
         toolchain_path = lean_dir / "lean-toolchain"
         toolchain_bytes = (
             toolchain_path.read_bytes() if toolchain_path.is_file() else b""
@@ -283,13 +292,14 @@ def prepare_lean_package_caches(
                 packages_dir.mkdir(parents=True, exist_ok=True)
                 link_path.symlink_to(packages_dir)
                 LOGGER.info(
-                    "Populating Lean package cache for %s (%s) via lake exe cache get",
+                    "Populating Lean package cache for %s (%s) via %s",
                     model_name,
                     digest,
+                    " ".join(populate_cmd),
                 )
                 res = _run_shell_cmd(
                     formal_shell,
-                    ["lake", "exe", "cache", "get"],
+                    populate_cmd,
                     cwd=lean_dir,
                     env=env or os.environ,
                     timeout=900,
@@ -306,7 +316,8 @@ def prepare_lean_package_caches(
                     prepared[model_name] = str(packages_dir)
                 else:
                     LOGGER.warning(
-                        "lake exe cache get failed for %s: %s",
+                        "%s failed for %s: %s",
+                        " ".join(populate_cmd),
                         model_name,
                         _last_error_line(res.stderr, res.stdout),
                     )
