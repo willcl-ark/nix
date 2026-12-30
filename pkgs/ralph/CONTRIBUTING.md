@@ -132,33 +132,38 @@ For per-run overrides without copying the agent tree, see
 
 ## Provider budget and model balance
 
-Production runs split model load across three separate subscription pools with a
-target **2:2:1** capacity ratio (**Claude : Gemini : OpenAI**, currently $200 /
-$200 / $100 per month on Nero):
+Production runs split model load across three separate subscription pools,
+concentrating primary workload on **OpenAI (Codex Pro, $200/mo)** and
+**Gemini (Antigravity, $200/mo)** while keeping **Claude (Anthropic)**
+strictly for a few high-leverage Opus stages:
 
-- **Claude (Anthropic, via CLIProxyAPI):** carries the Opus verification
-  backbone (`challenger`, `verifier`, `reconciliation`, `write_verifier`,
-  `adversarial_claude`, `commit_flow`, `public_contract`, formal pass 2) plus
-  Sonnet stages (`design`, `tests`, `archaeologist`, `alternatives`, `feedback`,
-  follow-ups, and post-mortem triage).
+- **OpenAI (Codex Pro, via CLIProxyAPI):** carries the HTTP-only and paired
+  review core on `gpt-6.2-sol` (`router`, `historical_context`, `independent`,
+  `judge`, `adversarial`, `script`, `crypto`, `design`, `alternatives`,
+  `tests`, `commit_flow`, `challenger`, `reconciliation`), `gpt-6.3-astra`
+  for flagship/high-profile passes (`write_verifier`, `adversarial` high,
+  `challenger` high, `design` high, post-mortem confirmation), `gpt-6.1-sol`
+  for background `followup` and post-mortem triage, and `gpt-6-luna` for
+  `feedback`.
 - **Gemini (via `agy`):** carries parallel cross-family diversity passes
-  (`adversarial_agy`, `design_agy`, `alternatives_agy`), formal pass 1, refusal
-  rephrasing, and `agy`-backed specialist audits (`gui`, `build`,
-  `symbol_usage`).
-- **OpenAI (Codex, via CLIProxyAPI):** smallest subscription pool; carries the
-  high-efficiency `gpt-6.2-sol` core (`router`, `historical_context`,
-  `independent`, `judge`, `adversarial`, `concurrency`, `state`, `script`,
-  `crypto`) plus `gpt-6.2-astra` / `gpt-6.3-astra` high-profile and post-mortem
-  confirmation passes.
+  (`adversarial_agy` on `gemini-4-neon-xhigh`, `design_agy`,
+  `alternatives_agy`), `formal` pass 1, refusal rephrasing, `archaeologist`,
+  and `agy`-backed specialist audits (`state`, `concurrency`,
+  `public_contract`, `gui`, `build`, `symbol_usage`).
+- **Claude (Anthropic, via CLIProxyAPI):** intentionally minimal Opus-only
+  footprint (`verifier` + `concept_verifier`/`backport_assessment`,
+  `adversarial_claude`, and `formal` pass 2).
 
 Keep three rules in mind when tuning stage models:
 
 1. **Preserve cross-family verification:** do not put discovery, challenge,
    verification, and judgment on the same model family (for example,
-   `archaeologist` on Sonnet checks `historical_context` on Sol and feeds
-   `alternatives_agy` on Neon).
-2. **Avoid shifting extra volume onto OpenAI** without checking subscription
-   headroom first; prefer Claude or Gemini (`agy`) for upgrades or new stages.
+   `verifier` on Claude Opus sits between OpenAI/Gemini discovery and the
+   OpenAI `judge`, and `archaeologist` on Gemini Neon checks
+   `historical_context` on Sol).
+2. **Keep Gemini (`agy`) pulling its weight** on its $200 pool for
+   `agy`-compatible discovery/concept audits (`focused`/`base` stages) so
+   OpenAI keeps comfortable headroom for HTTP-only stages.
 3. **Check live utilization before rebalancing:** inspect `/stats/usage/` and
    `/stats/tokens/` on the deployment before changing high-volume every-PR
-   stages (`independent`, `symbol_usage`, `tests`, `verifier`).
+   stages (`independent`, `symbol_usage`, `tests`, `challenger`, `verifier`).

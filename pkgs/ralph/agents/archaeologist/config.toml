@@ -1,6 +1,7 @@
 prompt = "prompt.md"
+backend = "agy"
 tool_set = "full"
-model = "claude-sonnet-5-6"
+model = "gemini-4-neon-medium"
 reasoning_effort = "medium"
 max_output_tokens = 16000
 max_tool_calls = { routine = 24, standard = 24, sensitive = 24 }

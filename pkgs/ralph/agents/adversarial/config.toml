@@ -11,7 +11,7 @@ timeout = 1800
 final_timeout = 1800
 
 [profiles.high]
-model = "gpt-6.2-astra"
+model = "gpt-6.3-astra"
 
 [runners.adversarial_claude]
 tool_set = "full"
@@ -28,8 +28,8 @@ final_timeout = 1800
 [runners.adversarial_agy]
 backend = "agy"
 tool_set = "full"
-model = "gemini-4-neon-high"
-reasoning_effort = "high"
+model = "gemini-4-neon-xhigh"
+reasoning_effort = "xhigh"
 max_output_tokens = 32000
 max_tool_calls = { routine = 128, standard = 128, sensitive = 128 }
 max_context_calls = 8
