@@ -774,3 +774,85 @@ def agy_review(
         ]
 
     return answer
+
+
+def agy_audit(
+    executable,
+    name,
+    prompt,
+    review,
+    *,
+    model_name,
+    max_output_tokens,
+    response_schema=None,
+    reasoning_effort="low",
+    usage=None,
+    is_current=None,
+    is_cancelled=None,
+    debug=None,
+    timeout=1800,
+):
+    """Run a single no-tool structured audit pass via `agy -p`."""
+    if not executable:
+        raise AgyError("agy executable is not configured")
+    if is_cancelled is not None and is_cancelled():
+        raise StaleReview()
+    if is_current is not None and not is_current():
+        raise StaleReview()
+
+    combined_prompt = f"{prompt}\n\n{review}"
+    prompt_bytes = combined_prompt.encode("utf-8")
+
+    if debug is not None:
+        debug.update(
+            {
+                "backend": "agy",
+                "instructions": prompt,
+                "review_input_bytes": len(review.encode("utf-8")),
+                "review_input_sha256": hashlib.sha256(
+                    review.encode("utf-8")
+                ).hexdigest(),
+                "turns": [],
+                "tools": [],
+                "reasoning_effort": reasoning_effort,
+                "max_output_tokens": max_output_tokens,
+            }
+        )
+
+    with tempfile.TemporaryDirectory(prefix="ralph-agy-audit-") as tmpdir:
+        result = run_cli(
+            executable,
+            combined_prompt,
+            cwd=tmpdir,
+            model=model_name,
+            reasoning_effort=reasoning_effort,
+            timeout=timeout,
+            settings=_NO_TOOLS_SETTINGS,
+            response_schema=response_schema,
+            env_extra={"RALPH_AGY_STAGE": name},
+            stage_name=name,
+            usage=usage,
+            is_current=is_current,
+            is_cancelled=is_cancelled,
+            debug=debug,
+        )
+
+    if debug is not None:
+        debug["turns"] = [
+            {
+                "turn": 1,
+                "response_id": result.conversation_id,
+                "model": model_name,
+                "status": "completed",
+                **result.usage,
+                "elapsed_seconds": result.duration_seconds,
+                "request_bytes": len(prompt_bytes),
+                "num_turns": result.num_turns,
+            }
+        ]
+
+    return result.answer, {
+        "id": result.conversation_id,
+        "model": model_name,
+        "status": "completed",
+    }

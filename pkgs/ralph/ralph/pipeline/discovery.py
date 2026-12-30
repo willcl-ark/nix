@@ -3,7 +3,7 @@
 import json
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
-from .. import feedback, protocol, stages as stage_registry
+from .. import dispatch, feedback, protocol, stages as stage_registry
 from ..errors import StaleReview
 from ..repository import audit_developer_notes, focused_review_input
 from .state import (
@@ -115,24 +115,6 @@ def _developer_notes(run):
 
 def _discover(run, name, required_test_paths=None):
     prompt_config, plan = run.snapshot_config()
-    stage_settings = prompt_config.profile.stages[
-        "tests" if name == "tests_followup" else name
-    ]
-    if stage_settings.backend == "agy" and not getattr(
-        run.runtime, "agy_executable", None
-    ):
-        run.set_stage(
-            name,
-            {
-                "model": stage_settings.model,
-                "backend": "agy",
-                "status": "skipped",
-                "reason": "Antigravity CLI is not configured.",
-                "turns": [],
-                "tools": [],
-            },
-        )
-        return None
     prompt_name = "tests" if name == "tests_followup" else name
     required_test_paths = (
         run.test_paths if required_test_paths is None else required_test_paths
@@ -206,6 +188,8 @@ def _discover(run, name, required_test_paths=None):
             if result["rejected_findings"]:
                 run.stages[name]["rejected_findings"] = result["rejected_findings"]
         return result
+    except dispatch.BackendUnavailable:
+        return None
     except StaleReview:
         raise
     except Exception as exc:
@@ -216,22 +200,6 @@ def _discover(run, name, required_test_paths=None):
 
 def _run_archaeologist(run):
     prompt_config, _ = run.snapshot_config()
-    stage_settings = prompt_config.profile.stages["archaeologist"]
-    if stage_settings.backend == "agy" and not getattr(
-        run.runtime, "agy_executable", None
-    ):
-        reason = "Antigravity CLI is not configured."
-        with run._lock:
-            run.stages["archaeologist"] = {
-                "model": stage_settings.model,
-                "backend": "agy",
-                "status": "skipped",
-                "reason": reason,
-                "turns": [],
-                "tools": [],
-            }
-            run.debug["concept_assessment"] = {"status": "skipped", "reason": reason}
-        return None
     prompt = prompt_config.audit_prompts["archaeologist"]
     input_text = (
         f"Current PR: {run.case.source['url']}\n"
@@ -258,6 +226,13 @@ def _run_archaeologist(run):
                 "coverage": result["coverage"],
             }
         return result["assessment"]
+    except dispatch.BackendUnavailable as exc:
+        with run._lock:
+            run.debug["concept_assessment"] = {
+                "status": "skipped",
+                "reason": str(exc),
+            }
+        return None
     except StaleReview:
         raise
     except Exception as exc:
@@ -306,22 +281,6 @@ def _run_research(run):
 
         def run_alternative_stage(name):
             current_config, _ = run.snapshot_config()
-            stage_settings = current_config.profile.stages[name]
-            if stage_settings.backend == "agy" and not getattr(
-                run.runtime, "agy_executable", None
-            ):
-                run.set_stage(
-                    name,
-                    {
-                        "model": stage_settings.model,
-                        "backend": "agy",
-                        "status": "skipped",
-                        "reason": "Antigravity CLI is not configured.",
-                        "turns": [],
-                        "tools": [],
-                    },
-                )
-                return None
             try:
                 answer = run.run_stage(
                     name,
@@ -333,6 +292,8 @@ def _run_research(run):
                 with run._lock:
                     run.stages[name]["coverage"] = result["coverage"]
                 return result["alternatives"]
+            except dispatch.BackendUnavailable:
+                return None
             except StaleReview:
                 raise
             except Exception as exc:

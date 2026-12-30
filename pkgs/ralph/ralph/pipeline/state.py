@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 
 from .. import (
     agy,
+    dispatch,
     experiments,
     feedback,
     model,
@@ -201,6 +202,7 @@ def _run_stage(
                 reasoning_effort=effort,
                 debug_record=record,
                 timeout=settings.timeout,
+                **({"backend": settings.backend} if settings.backend != "http" else {}),
             )
             if response["status"] != "completed":
                 raise protocol.InvalidReview("Stage response was incomplete")
@@ -223,6 +225,13 @@ def _run_stage(
                 refusal_retries=1,
             )
         return answer
+    except dispatch.BackendUnavailable as exc:
+        record.update(
+            backend=settings.backend,
+            status="skipped",
+            reason=str(exc),
+        )
+        raise
     except StaleReview:
         record["status"] = "stale"
         raise

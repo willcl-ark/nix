@@ -108,79 +108,54 @@ class Runtime:
         record = record if record is not None else {}
         self._records.append(record)
         selected_usage = self.usage if usage is _DEFAULT_USAGE else usage
-        if backend == "agy":
-            from .agy import agy_review
+        from . import dispatch
 
-            with progress.stage(self.log_context, stage_name, model_name):
-                return agy_review(
-                    self.agy_executable,
-                    input_text,
-                    self.case.snapshot,
-                    record,
-                    prompt=prompt,
-                    model=model_name,
-                    stage_name=stage_name,
-                    usage=selected_usage,
-                    response_schema=response_schema,
-                    reasoning_effort=reasoning_effort,
-                    max_output_tokens=max_output_tokens,
-                    base_only=base_only,
-                    is_current=self.is_current,
-                    is_cancelled=self.is_cancelled,
-                    timeout=timeout,
-                )
-
-        from .model import openai_review
-
-        selected_api_base = api_base or self.openai_api_base
-        with progress.stage(self.log_context, stage_name, model_name):
-            return openai_review(
-                self.api_key,
-                input_text,
-                self.case.snapshot,
-                record,
-                prompt=prompt,
-                model=model_name,
-                tools=tools,
-                max_tool_calls=max_tool_calls,
-                max_context_calls=max_context_calls,
-                max_history_calls=max_history_calls,
-                max_web_search_calls_per_response=max_web_search_calls_per_response,
-                max_output_tokens=max_output_tokens,
-                reasoning_effort=reasoning_effort,
-                first_tool_required=first_tool_required,
-                stage_name=stage_name,
-                usage=selected_usage,
-                response_schema=response_schema,
-                discussion_lookup=self.discussion_lookup,
-                excluded_discussion_url=(
-                    (self.case.source or {}).get("url")
-                    if stage_name == "historical_context"
-                    else None
-                ),
-                allow_web_search=self.allow_web_search,
-                is_current=self.is_current,
-                is_cancelled=self.is_cancelled,
-                **(
-                    {"api_base": selected_api_base}
-                    if selected_api_base != "https://api.openai.com/v1"
-                    else {}
-                ),
-                timeout=timeout,
-                final_timeout=final_timeout,
-                **(
-                    {"experiment_session": experiment_session}
-                    if experiment_session is not None
-                    else {}
-                ),
-                **({"check_answer": check_answer} if check_answer is not None else {}),
-                backport_evidence=self.case.backport_evidence,
-                research_evidence=(
-                    self.case.research_evidence
-                    if self.case.research_evidence is not None
-                    else research_evidence
-                ),
-            )
+        target = dispatch.DispatchTarget(
+            model=model_name,
+            backend=backend,
+            reasoning_effort=reasoning_effort,
+            max_output_tokens=max_output_tokens,
+            timeout=timeout,
+            final_timeout=final_timeout,
+        )
+        return dispatch.dispatch_review(
+            stage_name=stage_name,
+            input_text=input_text,
+            snapshot=self.case.snapshot,
+            target=target,
+            prompt=prompt,
+            tools=tools,
+            max_tool_calls=max_tool_calls,
+            max_context_calls=max_context_calls,
+            max_history_calls=max_history_calls,
+            max_web_search_calls_per_response=max_web_search_calls_per_response,
+            first_tool_required=first_tool_required,
+            response_schema=response_schema,
+            api_key=self.api_key,
+            api_base=api_base or self.openai_api_base,
+            agy_executable=self.agy_executable,
+            record=record,
+            usage=selected_usage,
+            discussion_lookup=self.discussion_lookup,
+            excluded_discussion_url=(
+                (self.case.source or {}).get("url")
+                if stage_name == "historical_context"
+                else None
+            ),
+            allow_web_search=self.allow_web_search,
+            is_current=self.is_current,
+            is_cancelled=self.is_cancelled,
+            experiment_session=experiment_session,
+            check_answer=check_answer,
+            backport_evidence=self.case.backport_evidence,
+            research_evidence=(
+                self.case.research_evidence
+                if self.case.research_evidence is not None
+                else research_evidence
+            ),
+            base_only=base_only,
+            log_context=self.log_context,
+        )
 
     def audit(
         self,
@@ -194,28 +169,35 @@ class Runtime:
         reasoning_effort="low",
         debug_record=None,
         timeout=1800,
+        backend="http",
     ):
-        from .model import run_audit
+        from . import dispatch
 
         debug_record = debug_record if debug_record is not None else {}
         self._records.append(debug_record)
-        with progress.stage(self.log_context, stage_name, model_name):
-            return run_audit(
-                self.api_key,
-                stage_name,
-                prompt,
-                input_text,
-                usage=self.usage,
-                response_schema=response_schema,
-                reasoning_effort=reasoning_effort,
-                is_current=self.is_current,
-                is_cancelled=self.is_cancelled,
-                debug=debug_record,
-                model_name=model_name,
-                max_output_tokens=max_output_tokens,
-                api_base=self.openai_api_base,
-                timeout=timeout,
-            )
+        target = dispatch.DispatchTarget(
+            model=model_name,
+            backend=backend,
+            reasoning_effort=reasoning_effort,
+            max_output_tokens=max_output_tokens,
+            timeout=timeout,
+            final_timeout=timeout,
+        )
+        return dispatch.dispatch_audit(
+            stage_name=stage_name,
+            prompt=prompt,
+            input_text=input_text,
+            target=target,
+            response_schema=response_schema,
+            api_key=self.api_key,
+            api_base=self.openai_api_base,
+            agy_executable=self.agy_executable,
+            usage=self.usage,
+            is_current=self.is_current,
+            is_cancelled=self.is_cancelled,
+            debug=debug_record,
+            log_context=self.log_context,
+        )
 
     def metrics(self):
         from .trace import request_metrics
