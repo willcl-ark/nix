@@ -1658,6 +1658,16 @@ td code { color: var(--muted); }
 [aria-sort="descending"] .sort-button::after { content: " v"; opacity: 1; color: var(--accent); }
 .skip-link { position: fixed; top: -5rem; left: 1rem; z-index: 30; background: var(--accent); color: var(--bg); padding: .6rem; }
 .skip-link:focus { top: .5rem; }
+.diagnostics td { white-space: normal; overflow-wrap: anywhere; }
+.diagnostics select { max-width: 25ch; }
+@media (max-width: 1050px) {
+  .diagnostics table, .diagnostics tbody { display: block; }
+  .diagnostics thead { display: none; }
+  .diagnostics tbody tr { display: block; padding: .65rem 0; border-bottom: 1px solid var(--border); }
+  .diagnostics .table-wrap tr td { display: block; padding: .15rem 0; padding-left: 12ch; position: relative; border: 0; box-shadow: none; text-align: left; background: none; }
+  .diagnostics td::before { content: attr(data-label); color: var(--muted); font-size: .76rem; position: absolute; left: 0; width: 12ch; }
+  .diagnostics select { max-width: 100%; }
+}
 @media (min-width: 1800px) { main { margin-right: auto; } }
 @media (max-width: 1200px) { #requests :is(th, td), #models :is(th, td) { padding-left: .35rem; padding-right: .35rem; } }
 @media (max-width: 1000px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
@@ -1853,7 +1863,9 @@ document.querySelectorAll('.data-list').forEach(list => {
   top.hidden = bottom.hidden = false;
   top.tabIndex = -1;
   const params = new URLSearchParams(location.hash.slice(1));
-  const controls = {q: search, status: filter, warning, severity, runs, sort};
+  const stage = list.querySelector('[data-stage-filter]');
+  const model = list.querySelector('[data-model-filter]');
+  const controls = {q: search, status: filter, warning, severity, runs, sort, stage, model};
   for (const [name, control] of Object.entries(controls)) {
     if (!control || !params.has(name)) continue;
     control.value = params.get(name);
@@ -1891,6 +1903,8 @@ document.querySelectorAll('.data-list').forEach(list => {
       return searchable.get(row).includes(query);
     }).filter(row => (!runs || runs.value === 'all' || row.dataset.latest === '1')
       && (!filter || !filter.value || (row.dataset.status || row.dataset.filter) === filter.value)
+      && (!stage || !stage.value || row.dataset.stage === stage.value)
+      && (!model || !model.value || row.dataset.model === model.value)
       && (!warning || !warning.value || row.dataset.warning.split(' ').includes(warning.value))
       && (!severity || !severity.value || counts.get(row)[severity.value] > 0));
     page = Math.min(page, Math.max(0, Math.ceil(matches.length / size) - 1));
@@ -1913,7 +1927,9 @@ document.querySelectorAll('.data-list').forEach(list => {
       if (control && control.value && control.selectedIndex !== 0) queryState.set(name, control.value);
     }
     if (page) queryState.set('page', page + 1);
-    history.replaceState(null, '', location.pathname + location.search + (queryState.size ? '#' + queryState : ''));
+    if (queryState.size || location.hash.includes('=')) {
+      history.replaceState(null, '', location.pathname + location.search + (queryState.size ? '#' + queryState : ''));
+    }
     if (runs) {
       try { sessionStorage.setItem('ralph-reviews', location.pathname + location.hash); } catch {}
     }
@@ -2951,6 +2967,21 @@ def _token_failures_panel():
     )
 
 
+def _diagnostic_row(headers, values):
+    cells = iter(headers)
+    return re.sub(
+        r"<td\b",
+        lambda _: f'<td data-label="{_escape(next(cells))}"',
+        _cells(values),
+    )
+
+
+def _limit_order(group):
+    known = group["hit_known_runs"]
+    rate = group["hit_runs"] / known if known else -1
+    return -rate, -group["hit_runs"], -known
+
+
 def _limits_html(summary, repository_url, archive_base_url):
     limits = _mapping(summary.get("limits"))
     labels = {
@@ -2960,27 +2991,50 @@ def _limits_html(summary, repository_url, archive_base_url):
         "history_calls": "History lookups",
         "web_search_calls_per_response": "Web searches per response",
     }
+    groups = limits.get("groups", [])
+    headers = ["Stage / model", "Work limited", "Limit / cap", "Reached cap", "Details"]
     rows = []
-    for group in limits.get("groups", []):
-        rows.append(
-            _cells(
-                [
-                    _escape(group["profile"]),
-                    _escape(group["stage"]),
-                    _escape(group["model"]),
-                    _escape(labels.get(group["name"], group["name"])),
-                    _fmt_int(group["cap"]),
-                    _fmt_int(group["runs"]),
-                    f"{group['hit_runs']} / {group['hit_known_runs']}"
-                    if group["hit_known_runs"]
-                    else "Unknown",
-                    f"{group['at_cap_runs']} / {group['usage_known_runs']}"
-                    if group["usage_known_runs"]
-                    else "Unknown",
-                    _fmt_int(group["max_used"]),
-                ]
+    for group in sorted(groups, key=_limit_order):
+        hits, known = group["hit_runs"], group["hit_known_runs"]
+        measured = group["usage_known_runs"]
+        rate = f"{hits / known:.1%} ({hits}/{known})" if known else "Unknown"
+        stage = _escape(group["stage"])
+        model = _escape(group["model"])
+        label = _escape(labels.get(group["name"], group["name"]))
+        examples = " · ".join(
+            _report_name_link(
+                _safe_report_name(run, "archive_name"), archive_base_url,
+                f"{run['repository_id']}#{run['number']}", anchor="stage-" + group["stage"],
             )
+            for run in group.get("examples", [])
         )
+        details = (
+            '<details><summary>Usage</summary>'
+            f'{_fmt_int(group["runs"])} saved runs · Max used {_fmt_int(group["max_used"])}'
+            + (f'<p>Recent affected runs<br>{examples}</p>' if examples else "")
+            + "</details>"
+        )
+        row = _diagnostic_row(headers, [
+            f'{stage}<span class="subline">{model}</span>',
+            rate,
+            f'{label} · {_fmt_int(group["cap"])}<span class="subline">{_escape(group["profile"])}</span>',
+            f"{group['at_cap_runs']}/{measured}" if measured else "Unknown",
+            details,
+        ])
+        rows.append(row.replace("<tr>", (
+            f'<tr data-filter="{_escape(group["name"])}" data-model="{model}" data-stage="{stage}">'
+        ), 1))
+    controls = ""
+    for key in ("model", "stage"):
+        options = "".join(
+            f'<option>{_escape(value)}</option>'
+            for value in sorted({group[key] for group in groups})
+        )
+        controls += (
+            f'<label>{key.title()} <select data-{key}-filter><option value="">All</option>'
+            + options + '</select></label>'
+        )
+    affected_headers = ["Review", "Profile", "Stage", "Observation", "Report"]
     affected_rows = []
     for run in limits.get("recent_affected", []):
         reasons = []
@@ -2991,7 +3045,7 @@ def _limits_html(summary, repository_url, archive_base_url):
             elif value["used"] is not None and value["used"] >= value["limit"]:
                 reasons.append(label + ": reached cap")
         affected_rows.append(
-            _cells(
+            _diagnostic_row(affected_headers,
                 [
                     _pr_link(run, repository_url) + f" / job {run['job_id']}",
                     _escape(run["profile"]),
@@ -3000,13 +3054,15 @@ def _limits_html(summary, repository_url, archive_base_url):
                     _report_name_link(
                         _safe_report_name(run, "archive_name"),
                         archive_base_url,
-                        "Run archive",
+                        "Execution", anchor="stage-" + run["stage"],
                     ),
                 ]
             )
         )
     body = (
-        '<h1>Limits</h1><p class="subtitle">Where review allowances may be worth increasing.</p>'
+        '<h1>Limits</h1><p class="subtitle">All saved runs with measurements, ordered by the share '
+        'of runs where work was limited. Open Usage for recent examples.</p>'
+        '<details><summary>How to read limits</summary>'
         + _section_note(
             "Saved stage runs only; live work and overwritten retry attempts are excluded. "
             "Reaching a cap does not prove that review quality suffered. Compare affected reports before changing allowances. "
@@ -3017,14 +3073,13 @@ def _limits_html(summary, repository_url, archive_base_url):
     )
     if not rows:
         body += (
-            "<section><h2>Awaiting first instrumented review</h2>"
+            "</details><section><h2>Awaiting first instrumented review</h2>"
             "<p>Measurements will appear after a new review saves its results "
             "and stats refresh.</p></section>"
         )
         return _page("Limits", summary, body, "../", "Limits")
     body += (
-        "<section><h2>Token and tool limits</h2>"
-        + _section_note(
+        _section_note(
             "Work limited counts observed output truncations, forced final answers or refused tool calls. "
             "The tool allowance also bounds model turns, so a forced final answer can occur below the tool call cap. "
             "Reached cap counts measured usage at or above the cap. Fractions use runs with known observations only. "
@@ -3032,28 +3087,17 @@ def _limits_html(summary, repository_url, archive_base_url):
             "Web searches also consume the total tool allowance; reaching that smaller remaining allowance is counted under tool calls. "
             "Providers do not report whether the web search cap stopped additional searches, so work limited is unknown."
         )
+        + '</details><section class="diagnostics"><h2>Token and tool limits</h2>'
         + _interactive_table(
-            [
-                "Profile",
-                "Stage",
-                "Model",
-                "Limit",
-                "Configured cap",
-                "Saved runs",
-                "Work limited / observed",
-                "Reached cap / measured",
-                "Maximum used",
-            ],
-            rows,
-            "limits",
+            headers, rows, "limits",
+            filters=[(key, labels.get(key, key)) for key in sorted({g["name"] for g in groups})],
+            controls=controls,
         )
-        + "</section><section><h2>Recent affected stage runs</h2>"
+        + '</section><section class="diagnostics"><h2>Recent affected stage runs</h2>'
         + _section_note(
             "Newest job IDs first. Reports show the recorded limits for each stage."
         )
-        + _data_table(
-            ["Review", "Profile", "Stage", "Observation", "Report"], affected_rows
-        )
+        + _data_table(affected_headers, affected_rows)
         + "</section>"
     )
     return _page("Limits", summary, body, "../", "Limits")

@@ -710,7 +710,7 @@ def _collect_limit_runs(runs, debug, result, row, report_name):
 
 def _limit_summary(runs):
     groups = {}
-    for run in runs:
+    for run in sorted(runs, key=lambda item: item["job_id"], reverse=True):
         identity = tuple(run[key] for key in ("profile", "stage", "model"))
         group_identity = {key: run[key] for key in ("profile", "stage", "model")}
         for name, limit in run["limits"].items():
@@ -729,6 +729,13 @@ def _limit_summary(runs):
                 },
             )
             group["runs"] += 1
+            at_cap = limit["used"] is not None and limit["used"] >= limit["limit"]
+            if run.get("archive_name") and (limit["hit"] or at_cap):
+                examples = group.setdefault("examples", [])
+                if len(examples) < 3:
+                    examples.append({
+                        key: run[key] for key in ("number", "archive_name", "repository_id")
+                    })
             if limit["hit"] is not None:
                 group["hit_known_runs"] += 1
                 group["hit_runs"] += limit["hit"]

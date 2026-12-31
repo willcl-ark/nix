@@ -1227,6 +1227,10 @@ class StatsPageTests(unittest.TestCase):
             limits_html = (public / "limits/index.html").read_text()
             self.assertIn("42-" + "a" * 40, limits_html)
             self.assertIn("Unknown", limits_html)
+            self.assertIn("50.0% (1/2)", limits_html)
+            self.assertIn('data-model-filter', limits_html)
+            self.assertIn('#stage-independent', limits_html)
+            self.assertEqual(tools[0]["examples"][0]["number"], 42)
 
 
 if __name__ == "__main__":
