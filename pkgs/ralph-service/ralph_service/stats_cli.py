@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 
 from . import agy_usage, config, history, proxy_usage, stats, stats_cache, stats_page
@@ -55,7 +56,8 @@ def run(args, parser):
             subscriptions = summary["subscriptions"]
             gemini = agy_usage.collect_usage(args.agy_executable)
             subscriptions["accounts"].append(gemini)
-            subscriptions.setdefault("checked_at", summary["generated_at"])
+            # The proxy timestamp predates the separate Gemini observation.
+            subscriptions["checked_at"] = datetime.now(UTC).isoformat().replace("+00:00", "Z")
             statuses = [gemini["status"]]
             if subscriptions["status"] != "not_configured":
                 statuses.append(subscriptions["status"])

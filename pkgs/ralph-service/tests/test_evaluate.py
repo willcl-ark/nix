@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -147,6 +148,7 @@ class StatsCliTests(unittest.TestCase):
                             return_value={**gemini, "status": gemini_status},
                         ) as collect,
                     ):
+                        started = datetime.now(UTC)
                         self.assertEqual(stats_cli.main(arguments), 0)
                     collect.assert_called_once_with("/bin/agy")
                     saved = json.loads((reports / "stats/stats.json").read_text())
@@ -155,7 +157,9 @@ class StatsCliTests(unittest.TestCase):
                     self.assertEqual(
                         subscriptions["accounts"][-1]["provider"], "gemini"
                     )
-                    self.assertIn("checked_at", subscriptions)
+                    self.assertGreaterEqual(
+                        datetime.fromisoformat(subscriptions["checked_at"]), started
+                    )
 
 
 class CaptureCliTests(unittest.TestCase):
