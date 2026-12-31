@@ -193,13 +193,15 @@ function draw(host, options) {
     rule.setAttribute('visibility', 'hidden');
     tooltip.hidden = true;
   }
-  svg.addEventListener('pointermove', event => show(Math.floor(
-    (event.clientX - svg.getBoundingClientRect().left - left) / band)));
+  const at = event => Math.floor((event.clientX - svg.getBoundingClientRect().left - left) / band);
+  svg.addEventListener('pointermove', event => show(at(event)));
+  svg.addEventListener('click', event => options.select?.(at(event)));
   svg.addEventListener('pointerleave', hide);
   svg.addEventListener('focus', () => show(current ?? spans.length - 1));
   svg.addEventListener('blur', hide);
   svg.addEventListener('keydown', event => {
     const offset = {ArrowLeft: -1, ArrowRight: 1}[event.key];
+    if (event.key === 'Enter') options.select?.(current);
     if (offset) { event.preventDefault(); show((current ?? 0) + offset); }
   });
   host.replaceChildren(svg, tooltip);

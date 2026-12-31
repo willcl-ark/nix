@@ -18,7 +18,7 @@ const charts = new Map();
 let reviews = [];
 let stageColors = new Map();
 const tables = Object.fromEntries([
-  ['reviews', 'value'], ['stages', 'total'], ['findings', 'alone'], ['efficiency', 'input'],
+  ['affected', 'date'], ['reviews', 'value'], ['stages', 'total'], ['findings', 'alone'], ['efficiency', 'input'],
   ['models', 'requests'], ['time', 'median'], ['failures', 'lost'],
 ].map(([name, sort]) => [name, {sort, descending: true, page: 0, open: new Set()}]));
 const SIZE_BANDS = [
@@ -98,7 +98,7 @@ function buckets(view, list) {
   for (let time = align(Math.max(start, first)); time <= last; time += step) {
     result.push({
       key: toDay(time), time,
-      partial: view.group === 'week' && (time + 6 * DAY > end || time < first),
+      partial: view.group === 'week' ? time + 6 * DAY > end || time < first : time === end,
     });
   }
   return result;
@@ -148,7 +148,7 @@ function marks(view, spans) {
     const first = !days.has(toDay(time));
     days.add(toDay(time));
     result.push({
-      place, models, stages, line, tick: first,
+      place, models, stages, line, tick: first, date: toDay(time),
       day: (fromDay(toDay(time)) + DAY / 2 - spans[0].time) / step,
     });
   }
@@ -174,7 +174,15 @@ function changeNotes(markers, index) {
 function inView(options) {
   const view = state();
   const markers = marks({...view, ...options.only}, options.spans);
-  return {...options, rolling: view.group !== 'week', markers, notes: index => changeNotes(markers, index)};
+  const select = index => {
+    const marker = markers.find(item => Math.floor(item.place) === index);
+    if (!marker) return;
+    root.querySelector('.token-changes').open = true;
+    const row = root.querySelector('[data-day="' + marker.date + '"]');
+    row.focus();
+    row.scrollIntoView({block: 'center'});
+  };
+  return {...options, rolling: view.group !== 'week', markers, select, notes: index => changeNotes(markers, index)};
 }
 
 function chart(name, options) {
@@ -188,12 +196,13 @@ function kpi(context, name, {list, read, format, detail, samples}) {
   const now = context.now(list);
   const half = later => now.filter(item => (fromDay(item.review.day) >= context.middle) === later);
   const [before, after] = [half(false), half(true)];
-  const enough = Math.min(...[before, after].map(samples ?? (group => group.length))) >= SMALL_SAMPLE;
+  const counts = [before, after].map(samples ?? (group => group.length));
+  const enough = Math.min(...counts) >= SMALL_SAMPLE;
   const [from, to] = [read(before), read(after)];
   let moved = '';
   if (enough && from !== null && to !== null) {
-    if (format === percent) moved = `${to >= from ? '+' : '−'}${Math.abs(100 * (to - from)).toFixed(1)} pts later half`;
-    else if (from) moved = `${change(to / from)} later half`;
+    if (format === percent) moved = `${to >= from ? '+' : '−'}${Math.abs(100 * (to - from)).toFixed(1)} pts`;
+    else if (from) moved = `${change(to / from)}`;
   }
   card.querySelector('.kpi-value').textContent = format(read(now));
   card.querySelector('.kpi-detail').replaceChildren(
@@ -221,17 +230,24 @@ function render() {
     (!view.tier || review.tier === view.tier) && (!view.profile || review.profile === view.profile));
   const complete = selected.filter(item => item.review.outcome === 'complete' && item.value !== null);
   const spans = buckets(view, available.filter(review => fromDay(review.day) >= start));
-  const days = now(complete).map(item => fromDay(item.review.day));
-  const middle = days.length ? (Math.min(...days) + Math.max(...days) + DAY) / 2 : 0;
+  const middle = start + Math.ceil((end - start + DAY) / (2 * DAY)) * DAY;
+  const empty = !now(selected).length;
+  root.querySelector('[data-empty]').hidden = !empty;
+  const periodNote = root.querySelector('[data-period]');
+  periodNote.textContent = 'Comparing ' + toDay(start) + ' – ' + toDay(middle - DAY) +
+    ' with ' + toDay(middle) + ' – ' + toDay(end) + ' UTC (today partial). ' +
+    now(selected).length + ' reviews match.';
+  periodNote.hidden = empty;
   const subject = view.stage ? `${view.stage} in each review` : 'per review';
 
-  for (const panel of root.querySelectorAll('[data-tab]')) panel.hidden = panel.dataset.tab !== view.tab;
+  for (const panel of root.querySelectorAll('[data-tab]')) panel.hidden = empty || panel.dataset.tab !== view.tab;
   form.elements.metric.closest('label').hidden = ['time', 'failures'].includes(view.tab);
   for (const node of root.querySelectorAll('[data-metric-name]')) node.textContent = metricName;
   for (const node of root.querySelectorAll('[data-subject]')) node.textContent = subject;
-  const more = ['tier', 'profile', 'model'].filter(name => view[name]).length;
-  root.querySelector('[data-more]').textContent = `More filters${more ? ` (${more} set)` : ''}`;
+  const more = ['repository', 'stage', 'tier', 'profile', 'model'].map(name => view[name]).filter(Boolean);
+  root.querySelector('[data-more]').textContent = more.length ? more.join(' · ') : 'More filters';
   charts.clear();
+  if (empty) return;
   const tab = {use: renderUse, findings: renderFindings, efficiency: renderEfficiency, time: renderTime, failures: renderFailures};
   tab[view.tab]({view, metricName, read, spending, selected, complete, spans, middle, now, trend: trends(view, spans)});
 }
@@ -266,7 +282,7 @@ function renderUse(context) {
   kpi(context, 'reviews', {list: complete, read: list => list.length, format: whole,
     detail: `${now(spending).filter(item => item.review.outcome !== 'complete').length} more superseded or failed`});
   kpi(context, 'median', {list: complete, read: middleOf, format: compact, detail: metricName});
-  kpi(context, 'cache', {list: selected, read: cacheRate, format: percent, detail: 'Cached share of input tokens'});
+  kpi(context, 'cache', {list: selected, read: cacheRate, format: percent, detail: 'Input with both counts reported'});
   kpi(context, 'lost', {list: spending, read: ended(early), format: percent,
     detail: `Of ${compact(add(now(spending), item => item.value))} ${metricName.toLowerCase()}`});
 
@@ -485,7 +501,8 @@ function renderEfficiency(context) {
   chart('turns', {label: 'Mean model turns per review', spans, format: decimal, detail, series: [line('Turns per review', '--accent', all)]});
   const sizes = trend(sized, medianSize);
   chart('size', {label: 'Median pull request size', spans, format: size, detail: samplesIn(sizes, 'reviews'), series: [line('Median', '--accent', sizes)]});
-  scatter('size-tokens', metricName, now(sized).filter(item => item.review.size > 0 && item.value > 0));
+  scatter('size-tokens', metricName, now(sized).filter(item => item.review.size > 0 && item.value > 0),
+    context.middle, now(complete).length - now(sized).length);
   breakdown(context, 'efficiency', 'stage', complete, {
     format: decimal, unit: 'runs', label: name => `Tool calls per model turn in ${name}`,
     read: toolsPerTurn, samples: list => stagesOf(list).length, include: list => stagesOf(list).length > 0,
@@ -520,9 +537,9 @@ function renderTime(context) {
   const medianTime = list => median(times(list));
   const slow = list => quantile(times(list), .9);
   const modelTime = list => list.length ? count(runsOf(list), run => run.seconds) / list.length : null;
-  kpi(context, 'wall', {list: complete, read: medianTime, format: duration, detail: 'Median, first request to last'});
+  kpi(context, 'wall', {list: complete, read: medianTime, format: duration, detail: 'First request to last · queue excluded'});
   kpi(context, 'wall-p90', {list: complete, read: slow, format: duration, detail: '90th percentile'});
-  kpi(context, 'model-time', {list: complete, read: modelTime, format: duration, detail: 'Mean, added across stages'});
+  kpi(context, 'model-time', {list: complete, read: modelTime, format: duration, detail: 'Mean sum across parallel stages'});
   kpi(context, 'latency', {list: complete, read: latency, format: duration, detail: 'Mean completed request'});
   const medians = trend(complete, medianTime);
   const detail = samplesIn(medians, 'reviews');
@@ -565,7 +582,7 @@ function renderFailures(context) {
   kpi(context, 'stage-runs', {list: saved, read: runs, format: whole, detail: `In ${whole(now(saved).length)} reviews with saved results`});
   kpi(context, 'lost-runs', {list: saved, read: share(lost), format: percent, detail: `${count(all, lost)} failed, invalid or refused`});
   kpi(context, 'refused', {list: saved, read: share(refused), format: percent, detail: `${count(all, refused)} refused by the provider`});
-  kpi(context, 'affected', {list: saved, read: affected, format: percent, detail: 'Lost at least one stage'});
+  kpi(context, 'affected', {list: saved, read: affected, format: percent, detail: now(saved).filter(item => item.stages.some(lost)).length + ' of ' + now(saved).length + ' saved reviews'});
   const part = read => trend(saved, share(read), runs);
   chart('losses', {label: 'Share of stage runs lost', spans, format: percent, stacked: true, detail: samplesIn(part(lost), 'stage runs'),
     series: [
@@ -576,8 +593,20 @@ function renderFailures(context) {
   const reviewsAffected = trend(saved, affected);
   chart('affected', {label: 'Share of reviews that lost a stage', spans, format: percent, detail: samplesIn(reviewsAffected, 'reviews'),
     series: [line('Reviews', '--accent', reviewsAffected)]});
-  chart('loss-provider', {label: 'Share of stage runs lost by provider', spans, format: percent,
-    series: byProvider(saved, trend, share(lost), runs)});
+  const providers = byProvider(saved, trend, share(lost), runs);
+  chart('loss-provider', {detail: index => providers.map(item => item.name + ' ' + item.samples[index]).join(' / ') + ' runs', label: 'Share of stage runs lost by provider', spans, format: percent,
+    series: providers});
+  sortedTable('affected', [
+    {key: 'date', name: 'Started', text: true},
+    {key: 'pr', name: 'Review', text: true, render: row => row.link},
+    {key: 'stages', name: 'Stages lost', text: true},
+  ], now(saved).filter(item => item.stages.some(lost)).map(({review, stages}) => {
+    const pr = (repositories[review.repository]?.label ?? review.repository) + '#' + review.number;
+    const names = stages.filter(lost).map(stage => stage.stage).join(', ');
+    const link = review.report && root.dataset.reports
+      ? element('a', {href: root.dataset.reports + '/' + review.report.split('/').map(encodeURIComponent).join('/')}, pr) : pr;
+    return {date: review.day, pr, link, stages: names, search: [review.day, pr, names].join(' ')};
+  }));
   const half = (list, later) => {
     const records = stagesOf(list.filter(item => (fromDay(item.review.day) >= middle) === later));
     return records.length >= SMALL_SAMPLE ? ratio(records, lost, () => 1) : null;
@@ -604,20 +633,28 @@ function renderFailures(context) {
   });
 }
 
-function scatter(name, metricName, items) {
+function scatter(name, metricName, items, middle, missing) {
   const figure = root.querySelector(`[data-chart="${name}"]`);
   if (!items.length) {
     figure.replaceChildren(element('p', {class: 'note'}, 'No data for these filters.'));
     return;
   }
   const points = [...items].sort((a, b) => a.review.size - b.review.size);
-  const days = points.map(item => fromDay(item.review.day));
-  const middle = (Math.min(...days) + Math.max(...days) + DAY) / 2;
   const tones = [['Earlier half', '--violet'], ['Later half', '--accent']];
   const tone = item => tones[Number(fromDay(item.review.day) >= middle)][1];
   const plot = element('div', {class: 'token-plot'});
   figure.replaceChildren(element('div', {class: 'token-legend'},
     ...tones.map(([label, key]) => element('span', {}, element('i', {style: `--key: ${color(key)}`}), label))), plot);
+  const table = element('details', {}, element('summary', {}, 'Table · ' + points.length + ' reviews'));
+  table.addEventListener('toggle', () => {
+    if (!table.open || table.children.length > 1) return;
+    table.append(element('div', {class: 'table-wrap'}, element('table', {},
+      element('thead', {}, element('tr', {}, ...['PR', 'Date', 'Bytes', metricName].map(text => element('th', {}, text)))),
+      element('tbody', {}, ...points.map(({review, value}) => element('tr', {},
+        element('td', {}, (repositories[review.repository]?.label ?? review.repository) + '#' + review.number),
+        element('td', {}, review.day), element('td', {}, review.size), element('td', {}, value)))))));
+  });
+  figure.append(element('p', {class: 'note'}, missing + ' reviews without router size. Only positive values shown.'), table);
   const redraw = () => drawScatter(plot, points, tone, metricName);
   charts.set(name, redraw);
   redraw();
@@ -784,6 +821,7 @@ function setOptions(name, values) {
   const control = form.elements[name];
   if (!control || control.type === 'hidden') return;
   const current = control.value || control.dataset.wanted || '';
+  delete control.dataset.wanted;
   control.replaceChildren(element('option', {value: ''}, 'All'),
     ...values.map(value => element('option', {value}, name === 'repository' ? repositories[value]?.name ?? value : value)));
   control.value = values.includes(current) ? current : '';
@@ -802,7 +840,7 @@ function renderChanges() {
     days.get(day).push(item);
   }
   root.querySelector('[data-changes]').replaceChildren(...[...days].reverse().map(([day, list]) => {
-    return element('tr', {}, element('td', {}, shortDay(day)),
+    return element('tr', {'data-day': day, tabindex: -1}, element('td', {}, shortDay(day)),
       element('td', {class: 'numeric'}, String(list.length)),
       element('td', {}, ...list.flatMap(item => item.stages).map(stage => element('div', {}, `${stage}: new stage`)),
         ...list.flatMap(item => item.models).map(([profile, stage, before, after]) =>
@@ -818,6 +856,9 @@ async function update() {
   const start = period(view).start - (view.group === 'week' ? 0 : (WINDOW - 1) * DAY);
   const wanted = months.filter(month => month >= toDay(start).slice(0, 7));
   root.classList.add('loading');
+  status.textContent = 'Loading trends…';
+  status.hidden = false;
+  for (const panel of root.querySelectorAll('[data-tab], [data-empty], [data-period]')) panel.hidden = true;
   try {
     const lists = await Promise.all(wanted.map(load));
     if (mine !== request) return;
@@ -847,7 +888,7 @@ async function update() {
     stageColors = new Map([...totals].sort((a, b) => b[1] - a[1]).slice(0, COLORS.length)
       .map(([stage], index) => [stage, COLORS[index]]));
   }
-  save();
+  if (location.hash !== '#production') save();
   render();
 }
 
@@ -860,11 +901,22 @@ for (const [name, value] of wanted) {
   if ([...(control.options ?? control)].some(option => option.value === value)) control.value = value;
 }
 form.addEventListener('submit', event => event.preventDefault());
+root.querySelector('[data-all]').onclick = () => {
+  form.elements.range.value = '';
+  form.dispatchEvent(new Event('change'));
+};
+form.addEventListener('reset', event => {
+  event.preventDefault();
+  for (const [name, value] of Object.entries(defaults)) if (name !== 'tab') form.elements[name].value = value;
+  root.querySelector('.token-more').open = false;
+  form.dispatchEvent(new Event('change'));
+});
 form.addEventListener('change', () => {
+  if (location.hash === '#production') history.replaceState(null, '', location.pathname);
   for (const options of Object.values(tables)) options.page = 0;
   update();
 });
-if (['tier', 'profile', 'model'].some(name => wanted.get(name))) root.querySelector('.token-more').open = true;
+if (['repository', 'stage', 'tier', 'profile', 'model'].some(name => wanted.get(name))) root.querySelector('.token-more').open = true;
 renderChanges();
 onResize(root, () => { for (const redraw of charts.values()) redraw(); });
 root.querySelector('[data-content]').hidden = false;

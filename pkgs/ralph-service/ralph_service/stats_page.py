@@ -1546,7 +1546,7 @@ footer::before { content: "-- "; }
 .token-charts section { margin: 0; min-width: 0; }
 .token-charts section:first-child:nth-last-child(odd) { grid-column: 1 / -1; }
 #tokens form { position: sticky; top: 0; z-index: 4; margin: 0 0 1rem; background: var(--bg); }
-.token-more { align-self: end; }
+.token-more { align-self: end; overflow-wrap: anywhere; }
 .token-more[open] { grid-column: 1 / -1; }
 .token-more summary { padding: .4rem 0; font-size: .85rem; }
 .token-more .token-filters { border: 0; padding: .5rem 0 0; }
@@ -1680,7 +1680,16 @@ td code { color: var(--muted); }
   #tokens .card { padding: .8rem; min-width: 0; }
   #tokens .kpi-value { font-size: 1.5rem; }
   .token-moved { flex-wrap: wrap; white-space: normal; }
-  .token-filters { grid-template-columns: 1fr 1fr; }
+  .token-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .token-tabs span { padding: .5rem .25rem; font-size: .78rem; }
+  .token-tabs { gap: .15rem; }
+  .list-controls:not(.token-filters) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+  .list-controls :is(input, select) { min-width: 0; width: 100%; }
+  .pagination { justify-content: space-between; gap: .2rem; }
+  .pagination button { padding: .4rem; }
+  .preview { order: 1; font-size: .75rem; }
+  .as-of { font-size: .7rem; }
+  .subtitle { font-size: .79rem; }
   header { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: .5rem 1rem; padding: .75rem 1rem; }
   .header-top { padding: 0; }
   header nav, .preview { grid-column: 1 / -1; margin: 0; }
@@ -2623,9 +2632,9 @@ def _tokens_html(summary, repository_url, report_base_url):
                 ("total", "Input + output"),
             ],
         )
+        + '<details class="token-more"><summary data-more>More filters</summary><div class="token-filters">'
         + ("" if scope else _token_select("repository", "Repository", everything))
         + _token_select("stage", "Stage", everything)
-        + '<details class="token-more"><summary data-more>More filters</summary><div class="token-filters">'
         + _token_select("tier", "Tier", everything)
         + _token_select("profile", "Profile", everything)
         + _token_select("model", "Model", everything)
@@ -2659,8 +2668,10 @@ def _tokens_html(summary, repository_url, report_base_url):
         + "<noscript><p>This page needs JavaScript. Totals are on the Usage page.</p></noscript>"
         + '<div data-content hidden><form autocomplete="off">'
         + f'<fieldset class="token-tabs" aria-label="View">{tab_controls}</fieldset>'
-        + f'<div class="list-controls token-filters">{filters}</div></form>'
-        + '<p class="preview" data-load-status hidden></p>'
+        + f'<div class="list-controls token-filters">{filters}<button type="reset">Reset filters</button></div></form>'
+        + '<p class="note" role="status" data-load-status>Loading trends…</p>'
+        + '<p class="note" data-period></p>'
+        + '<p data-empty hidden>No matching reviews. <button type="button" data-all>Show all dates</button></p>'
         + '<details class="token-help"><summary>How to read this</summary><p class="note">'
         + f"Recorded requests start on {summary.get('token_start')}. Input includes cached tokens. "
         "Lines cover the seven days up to each day, or fewer at the start of the records, and stop where those days "
@@ -2669,7 +2680,7 @@ def _tokens_html(summary, repository_url, report_base_url):
         '<p class="note">Medians use completed reviews; shares and cache rates also include superseded '
         "and failed reviews. Reviews appear once finished, under the UTC day they started. "
         "Cards compare the earlier and later half of the period. Dashed vertical lines mark a new stage or a model "
-        "change. Ticks below the axis mark days with an engine or config update.</p></details>"
+        "change. Select a marked day or press Enter to jump to its change log.</p></details>"
         + _token_use_panel(metric, lower_metric, subject)
         + _token_findings_panel(metric, lower_metric)
         + _token_efficiency_panel(metric, lower_metric)
@@ -2735,7 +2746,7 @@ def _token_use_panel(metric, lower_metric, subject):
             ("reviews", "Completed reviews"),
             ("median", "Median per review"),
             ("cache", "Cache hit rate"),
-            ("lost", "Superseded or failed"),
+            ("lost", "Token share · superseded or failed"),
         ],
         [
             (
@@ -2784,9 +2795,9 @@ def _token_findings_panel(metric, lower_metric):
         "findings",
         [
             ("findings", "Findings"),
-            ("per-finding", "Per finding"),
+            ("per-finding", "Tokens per published finding"),
             ("found", "Reviews with findings"),
-            ("alone", "Found alone"),
+            ("alone", "One contributing stage"),
         ],
         [
             (
@@ -2834,7 +2845,7 @@ def _token_efficiency_panel(metric, lower_metric):
             (
                 "size-tokens",
                 f"{metric} against PR size",
-                "One point per completed review, on logarithmic scales.",
+                "Horizontal axis shows router input size. Vertical axis shows tokens. Both use logarithmic scales.",
             ),
             (
                 "size",
@@ -2867,8 +2878,8 @@ def _token_time_panel():
     return _token_panel(
         "time",
         [
-            ("wall", "Elapsed time"),
-            ("wall-p90", "Slow reviews"),
+            ("wall", "Median elapsed"),
+            ("wall-p90", "P90 elapsed"),
             ("model-time", "Model time"),
             ("latency", "Request time"),
         ],
@@ -2905,10 +2916,10 @@ def _token_failures_panel():
     return _token_panel(
         "failures",
         [
+            ("affected", "Reviews affected"),
             ("stage-runs", "Stage runs"),
             ("lost-runs", "Lost"),
-            ("refused", "Refused"),
-            ("affected", "Reviews affected"),
+            ("refused", "Of which refused"),
         ],
         [
             (
@@ -2927,7 +2938,9 @@ def _token_failures_panel():
                 "Share of each provider's stage runs that were lost.",
             ),
         ],
-        _token_stage_table(
+        '<section><h2>Affected reviews</h2><p><a href="../health/">Review health →</a></p>'
+        + _token_table("affected", "affected reviews") + "</section>"
+        + _token_stage_table(
             "failures",
             "Stages",
             "Saved results of finished reviews. Lost adds failed, invalid and refused. "
