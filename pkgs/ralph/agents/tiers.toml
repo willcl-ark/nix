@@ -81,8 +81,8 @@ reasoning_effort = "xhigh"
 max_output_tokens = 64000
 
 [tiers.ultra.gemini]
-model = "gemini-4-neon-xhigh"
-reasoning_effort = "xhigh"
+model = "gemini-4-carbon-high"
+reasoning_effort = "high"
 max_output_tokens = 32000
 
 [tiers.ultra.claude]

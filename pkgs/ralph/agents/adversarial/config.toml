@@ -11,4 +11,4 @@ timeout = 1800
 final_timeout = 1800
 
 [profiles.high]
-tier = "xhigh"
+tier = "ultra"
