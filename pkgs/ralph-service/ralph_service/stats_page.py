@@ -162,6 +162,14 @@ def _pr_link(review, repository_url):
     return _link(config.pull_request_url(base, number), label)
 
 
+def _report_url(review, report_base_url):
+    name = _safe_report_name(review)
+    base = _valid_http_base(report_base_url)
+    if name is None or base is None:
+        return None
+    return f"{base}/{quote(name, safe='/._-')}"
+
+
 def _report_link(review, report_base_url):
     name = _safe_report_name(review)
     return _report_name_link(name, report_base_url, "report")
@@ -1179,6 +1187,46 @@ def _sorted_reviews(summary):
     return sorted(reviews, key=_review_sort_key, reverse=True)
 
 
+_OUTCOME_SVGS = {
+    "cyber": (
+        "<svg viewBox='0 0 16 16' width='14' height='14' fill='none' "
+        "stroke='currentColor' stroke-width='1.5' stroke-linecap='square' "
+        "stroke-linejoin='miter' aria-hidden='true'>"
+        "<path d='M8 1.5 13.5 3.5V8L12 11 8 14.5 4 11 2.5 8V3.5Z M2 2 14 14'/>"
+        "</svg>"
+    ),
+    "refused": (
+        "<svg viewBox='0 0 16 16' width='14' height='14' fill='none' "
+        "stroke='currentColor' stroke-width='1.5' stroke-linecap='square' "
+        "stroke-linejoin='miter' aria-hidden='true'>"
+        "<path d='M5 1.75H11L14.25 5V11L11 14.25H5L1.75 11V5Z M5.5 8H10.5'/>"
+        "</svg>"
+    ),
+    "provisional": (
+        "<svg viewBox='0 0 16 16' width='14' height='14' fill='none' "
+        "stroke='currentColor' stroke-width='1.5' stroke-linecap='square' "
+        "stroke-linejoin='miter' aria-hidden='true'>"
+        "<path d='M8 1.5 14.5 8 8 14.5 1.5 8Z'/>"
+        "<path fill='currentColor' stroke='none' d='M7 7H9V9H7Z'/>"
+        "</svg>"
+    ),
+    "unverified": (
+        "<svg viewBox='0 0 16 16' width='14' height='14' fill='none' "
+        "stroke='currentColor' stroke-width='1.5' stroke-linecap='square' "
+        "stroke-linejoin='miter' aria-hidden='true'>"
+        "<path d='M8 2 14.5 13.75H1.5Z M8 6.5V8.5 M8 11V11.1'/>"
+        "</svg>"
+    ),
+    "failed": (
+        "<svg viewBox='0 0 16 16' width='14' height='14' fill='none' "
+        "stroke='currentColor' stroke-width='1.5' stroke-linecap='square' "
+        "stroke-linejoin='miter' aria-hidden='true'>"
+        "<path d='M1.75 1.75H14.25V14.25H1.75Z M5.5 5.5 10.5 10.5 M10.5 5.5 5.5 10.5'/>"
+        "</svg>"
+    ),
+}
+
+
 def _outcome_tag(review):
     """Show the most specific cause, with every cause in the tooltip."""
     status = review.get("review_status", "unknown")
@@ -1205,20 +1253,30 @@ def _outcome_tag(review):
         causes.append(("unverified", "Verification failed"))
     tag = causes[0][0] if causes else status
     details = _escape(". ".join([f"Review {status}", *(text for _, text in causes)]))
-    style = "failed" if status == "failed" else "caution" if causes else ""
+    if tag == "completed":
+        return tag, ""
+    style = "failed" if status == "failed" else "caution"
+    icon = _OUTCOME_SVGS.get(tag, _OUTCOME_SVGS["unverified"])
     return tag, (
-        f'<span class="outcome-tag {style}" title="{details}"'
-        f' data-search-text="{details}">[{_escape(tag)}]</span>'
+        f'<span class="outcome-badge {style}" title="{details}"'
+        f' data-search-text="{details} [{_escape(tag)}]">'
+        f'{icon}<span class="sr-only">[{_escape(tag)}]</span></span>'
     )
+
+
+def _pr_label(review):
+    number = _pr_number(review)
+    if number is None:
+        return "N/A"
+    repository_id = review.get("repository_id", "core")
+    return f"{'bitcoin' if repository_id == 'core' else repository_id}#{number}"
 
 
 def _reviews_table(reviews, repository_url, report_base_url):
     if not reviews:
         return "<p>No saved reviews were recorded.</p>"
     levels = ["critical", "major", "minor", "suggestion"]
-    if any(set(_mapping(r.get("report_severities"))) - set(levels) for r in reviews):
-        levels.append("unknown")
-    labels = {"suggestion": "Suggestions", "unknown": "Unclassified"}
+    labels = {"suggestion": "Suggestions"}
     rows = []
     latest = {}
     for review in reviews:
@@ -1237,11 +1295,7 @@ def _reviews_table(reviews, repository_url, report_base_url):
         severities = review.get("report_severities")
         counts = _mapping(severities)
         counts = {
-            level: sum(
-                value
-                for key, value in counts.items()
-                if key == level or (level == "unknown" and key not in levels)
-            )
+            level: sum(value for key, value in counts.items() if key == level)
             for level in levels
         }
         severity_cells = "".join(
@@ -1254,53 +1308,52 @@ def _reviews_table(reviews, repository_url, report_base_url):
         )
         title = _escape(review.get("pr_title") or "Unknown")
         head = review.get("head")
-        base = _valid_http_base(review.get("repository_url") or repository_url)
-        commit = (
-            _link(f"{base}/commit/{head}", head[:12])
-            if base and _valid_sha(head)
-            else "N/A"
-        )
+        commit_text = _escape(head[:8]) if _valid_sha(head) else "N/A"
+        commit_cell = f'<code data-search-text="{head if _valid_sha(head) else ""}">{commit_text}</code>'
+        report_url = _report_url(review, report_base_url)
+        pr_text = _pr_label(review)
+        pr_cell = _link(report_url, pr_text) if report_url else _escape(pr_text)
         marker = (
             ' <span class="latest" title="Most recent saved review">*</span>'
             if latest.get((review.get("repository_id", "core"), _pr_number(review)))
             is review
             else ""
         )
-        tag, outcome = _outcome_tag(review)
+        tag, badge = _outcome_tag(review)
+        title_cell = (
+            f'<span class="review-title-cell">{badge}'
+            f'<span class="review-title" title="{title}">{title}</span></span>'
+        )
+        repo_cell = _escape(
+            review.get("repository") or review.get("repository_id", "core")
+        )
+        row_attrs = (
+            '<tr'
+            + (' class="clickable-row" data-href="' + _escape(report_url) + '"' if report_url else "")
+            + ' data-filter="'
+            + _escape(tag)
+            + '" data-repository="'
+            + _escape(review.get("repository_id", "core"))
+            + '" data-severities="'
+            + _escape(json.dumps(counts))
+            + '">'
+        )
         rows.append(
-            _cells(
-                [
-                    _escape(
-                        review.get("repository") or review.get("repository_id", "core")
-                    ),
-                    _pr_link(review, repository_url) + marker,
-                    f'<span class="review-title" title="{title}">{title}</span>',
-                    f'<code data-search-text="{head if _valid_sha(head) else ""}">{commit}</code>',
-                    _report_link(review, report_base_url),
-                    outcome,
-                ]
-            )
-            .replace("</tr>", severity_cells + "</tr>")
-            .replace(
-                "<tr>",
-                '<tr data-filter="'
-                + _escape(tag)
-                + '" data-repository="'
-                + _escape(review.get("repository_id", "core"))
-                + '" data-severities="'
-                + _escape(json.dumps(counts))
-                + '">',
-            )
+            row_attrs
+            + f"<td>{pr_cell}{marker}</td>"
+            + f"<td>{title_cell}</td>"
+            + severity_cells
+            + f"<td>{commit_cell}</td>"
+            + f"<td>{repo_cell}</td>"
+            + "</tr>"
         )
     return _interactive_table(
         [
-            "Repository",
             "PR",
-            "PR title",
-            "Commit",
-            "Report",
-            "Outcome",
+            "Title",
             *[labels.get(level, level.title()) for level in levels],
+            "Commit",
+            "Repository",
         ],
         rows,
         "reviews",
@@ -1613,7 +1666,14 @@ footer::before { content: "-- "; }
 .token-stage::before { content: "[+] "; color: var(--muted); font-weight: 400; }
 .token-stage[aria-expanded="true"]::before { content: "[-] "; }
 [data-table] td { white-space: nowrap; }
-[data-table] .review-title { max-width: 26ch; }
+[data-table] .review-title { max-width: 44ch; }
+.review-title-cell { display: inline-flex; align-items: center; gap: .5rem; max-width: 100%; }
+.outcome-badge { display: inline-flex; align-items: center; flex: 0 0 auto; cursor: help; }
+.outcome-badge.caution { color: var(--amber); }
+.outcome-badge.failed { color: var(--red); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+tr.clickable-row { cursor: pointer; }
+tr.clickable-row:hover { background: var(--raised); }
 .token-lower { text-transform: lowercase; }
 [data-table] th, [data-table] td { padding-left: .5rem; padding-right: .5rem; }
 #leaderboard td:first-child { width: 30%; }
@@ -1703,19 +1763,18 @@ td code { color: var(--muted); }
   .review-cards tbody tr, .outcome-cards tbody tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem 1ch; padding: .7rem 0; border-bottom: 1px solid var(--border); }
   .review-cards .table-wrap td, .outcome-cards .table-wrap td { display: block; position: static; padding: 0; border: 0; box-shadow: none; background: none; min-width: 0; white-space: normal; text-align: left; }
   .review-cards .review-title { max-width: none; white-space: normal; }
-  .review-cards td:nth-child(1), .review-cards td.severity.zero { display: none; }
-  .review-cards td:nth-child(2) { order: 1; flex: 1; white-space: nowrap; }
+  .review-cards td.severity.zero { display: none; }
+  .review-cards td:nth-child(1) { order: 1; flex: 1; white-space: nowrap; }
   .review-cards td.severity { order: 2; }
   .review-cards td.severity::before { content: "["; }
   .review-cards td.severity.critical::after { content: " critical]"; }
   .review-cards td.severity.major::after { content: " major]"; }
   .review-cards td.severity.minor::after { content: " minor]"; }
   .review-cards td.severity.suggestion::after { content: " suggestion]"; }
-  .review-cards td.severity.unknown::after { content: " unclassified]"; }
   .review-cards .table-wrap td.severity.critical { background: var(--red); padding: 0 .5ch; }
-  .review-cards td:nth-child(3) { order: 3; flex-basis: 100%; }
-  .review-cards td:nth-child(n+4):not(.severity) { order: 4; color: var(--muted); font-size: .8rem; }
-  .review-cards td:nth-child(n+5):not(.severity)::before { content: "· "; }
+  .review-cards td:nth-child(2) { order: 3; flex-basis: 100%; }
+  .review-cards td:nth-child(n+7) { order: 4; color: var(--muted); font-size: .8rem; }
+  .review-cards td:nth-child(8)::before { content: "· "; }
   .outcome-cards td:nth-child(1) { order: 1; flex: 1; }
   .outcome-cards td:nth-child(3) { order: 2; color: var(--muted); }
   .outcome-cards td:nth-child(2) { order: 3; flex-basis: 100%; }
@@ -1815,6 +1874,21 @@ document.querySelectorAll('.data-list').forEach(list => {
     previous.disabled = page === 0;
     next.disabled = (page + 1) * size >= matches.length;
   }
+  const tbody = list.querySelector('tbody');
+  tbody.addEventListener('click', event => {
+    const row = event.target.closest('tr[data-href]');
+    if (!row || event.target.closest('a, button, input, select')) return;
+    if (window.getSelection && window.getSelection().toString()) return;
+    const href = row.dataset.href;
+    if (event.metaKey || event.ctrlKey) window.open(href, '_blank', 'noopener');
+    else window.location.href = href;
+  });
+  tbody.addEventListener('auxclick', event => {
+    if (event.button !== 1) return;
+    const row = event.target.closest('tr[data-href]');
+    if (!row || event.target.closest('a')) return;
+    window.open(row.dataset.href, '_blank', 'noopener');
+  });
   search.addEventListener('input', () => { page = 0; render(); });
   if (filter) filter.addEventListener('change', () => { page = 0; render(); });
   for (const control of [severity, sort, repository]) if (control) control.addEventListener('change', () => { page = 0; render(); });

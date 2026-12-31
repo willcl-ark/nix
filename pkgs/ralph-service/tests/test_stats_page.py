@@ -170,7 +170,11 @@ class StatsPageTests(unittest.TestCase):
             with self.subTest(expected=expected, review=review):
                 tag, html = stats_page._outcome_tag(review)
                 self.assertEqual(tag, expected)
-                self.assertIn(f">[{expected}]</span>", html)
+                if expected == "completed":
+                    self.assertEqual(html, "")
+                else:
+                    self.assertIn(f">[{expected}]</span>", html)
+                    self.assertIn("<svg ", html)
         self.assertIn("Provider refusal: judge / unknown model", html)
 
     def test_repository_scopes_preserve_same_number_reviews_and_source_links(self):
@@ -256,21 +260,23 @@ class StatsPageTests(unittest.TestCase):
             )
             page = (output / "reviews/index.html").read_text()
             self.assertEqual(page.count('title="Most recent saved review"'), 2)
-            self.assertIn("https://forge.example/bitcoin/bitcoin/pulls/123", page)
-            self.assertIn("https://github.com/bitcoin-core/gui-qml/pull/123", page)
-            self.assertNotIn("https://forge.example/bitcoin-core/gui-qml", page)
+            self.assertIn("https://reports.example/123-", page)
             self.assertIn("https://reports.example/gui/123-", page)
+            self.assertIn("bitcoin/bitcoin", page)
+            self.assertIn("bitcoin-core/gui-qml", page)
+            self.assertNotIn("https://forge.example/bitcoin-core/gui-qml", page)
             gui = (output / "repos/gui/reviews/index.html").read_text()
             self.assertIn("bitcoin-core/gui-qml", gui)
-            self.assertNotIn("https://forge.example/bitcoin/bitcoin/pulls/123", gui)
+            self.assertIn("https://reports.example/gui/123-", gui)
+            self.assertNotIn("https://reports.example/123-", gui)
             self.assertIn('href="../../../index.html"', gui)
 
             pr = (output / "reviews/pr-123.html").read_text()
-            self.assertIn("https://forge.example/bitcoin/bitcoin/pulls/123", pr)
-            self.assertIn("https://github.com/bitcoin-core/gui-qml/pull/123", pr)
+            self.assertIn("https://reports.example/123-", pr)
+            self.assertIn("https://reports.example/gui/123-", pr)
             gui_pr = (output / "repos/gui/reviews/pr-123.html").read_text()
-            self.assertIn("https://github.com/bitcoin-core/gui-qml/pull/123", gui_pr)
-            self.assertNotIn("https://forge.example/bitcoin/bitcoin/pulls/123", gui_pr)
+            self.assertIn("https://reports.example/gui/123-", gui_pr)
+            self.assertNotIn("https://reports.example/123-", gui_pr)
 
             # Finished reviews appear in the month they started; every
             # repository's Tokens page reads the same files.
@@ -322,7 +328,7 @@ class StatsPageTests(unittest.TestCase):
             page = path.read_text()
             self.assertIn("<h1>Reviews for PR #123</h1>", page)
             self.assertEqual(
-                page.count('href="https://example.com/reports/123-run-'), count
+                page.count('<a href="https://example.com/reports/123-run-'), count
             )
             self.assertNotIn("1234-run.html", page)
             self.assertLess(
@@ -831,6 +837,88 @@ class StatsPageTests(unittest.TestCase):
         agents_table = stats_page._stage_section(summary, None, None)
         self.assertIn(">Accept %<", agents_table)
         self.assertIn("40.0%", agents_table)
+
+    def test_reviews_table_columns_clickable_rows_and_svg_outcome_badges(self):
+        reviews = [
+            {
+                "repository_id": "core",
+                "repository": "bitcoin/bitcoin",
+                "repository_url": "https://git.fish.foo/bitcoin/bitcoin",
+                "number": 37113,
+                "pr_title": "Normal completed review",
+                "head": "1e7899a734ddfaccc89a529d8f327e6cdf14ce20",
+                "report_name": "pr-37113.html",
+                "review_status": "completed",
+                "report_severities": {
+                    "critical": 0,
+                    "major": 1,
+                    "minor": 2,
+                    "suggestion": 3,
+                    "unknown": 4,
+                },
+            },
+            {
+                "repository_id": "core",
+                "repository": "bitcoin/bitcoin",
+                "repository_url": "https://git.fish.foo/bitcoin/bitcoin",
+                "number": 37114,
+                "pr_title": "Cyber refused review",
+                "head": "d01b110204d8faccc89a529d8f327e6cdf14ce21",
+                "report_name": "pr-37114.html",
+                "review_status": "completed",
+                "cyber_refusals": [{"stage": "adversarial", "model": "gpt-6.2-sol"}],
+                "report_severities": {"critical": 0, "major": 0, "minor": 0, "suggestion": 0},
+            },
+            {
+                "repository_id": "core",
+                "repository": "bitcoin/bitcoin",
+                "repository_url": "https://git.fish.foo/bitcoin/bitcoin",
+                "number": 37115,
+                "pr_title": "Failed review",
+                "head": "95cd61bdd376faccc89a529d8f327e6cdf14ce22",
+                "report_name": "pr-37115.html",
+                "review_status": "failed",
+                "report_severities": None,
+            },
+        ]
+        html = stats_page._reviews_table(
+            reviews,
+            "https://git.fish.foo/bitcoin/bitcoin",
+            "https://review.fish.foo/report",
+        )
+        # Expected column order without Report, Outcome, or Unclassified
+        thead = html.split("<thead>", 1)[1].split("</thead>", 1)[0]
+        headers = [
+            "PR",
+            "Title",
+            "Critical",
+            "Major",
+            "Minor",
+            "Suggestions",
+            "Commit",
+            "Repository",
+        ]
+        positions = [thead.index(f">{h}<") for h in headers]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn(">Unclassified<", thead)
+        self.assertNotIn(">Report<", thead)
+        self.assertNotIn(">Outcome<", thead)
+        # Whole-row clickable report link, no external commit link
+        self.assertIn(
+            'class="clickable-row" data-href="https://review.fish.foo/report/pr-37113.html"',
+            html,
+        )
+        self.assertIn('href="https://review.fish.foo/report/pr-37113.html"', html)
+        self.assertNotIn("/commit/1e7899a734dd", html)
+        self.assertIn('data-search-text="1e7899a734ddfaccc89a529d8f327e6cdf14ce20"', html)
+        # Inline SVG badges only on non-completed rows
+        self.assertEqual(html.count('class="outcome-badge '), 2)
+        self.assertEqual(html.count("<svg "), 2)
+        self.assertIn('class="outcome-badge caution"', html)
+        self.assertIn('class="outcome-badge failed"', html)
+        self.assertIn('data-filter="completed"', html)
+        self.assertIn('data-filter="cyber"', html)
+        self.assertIn('data-filter="failed"', html)
 
     def test_usage_keeps_missing_fields_and_model_providers_explicit(self):
         with tempfile.TemporaryDirectory() as directory:
