@@ -138,7 +138,9 @@ class ReportTests(unittest.TestCase):
             },
         )
         record = report._public_record(123, result, "footer")
-        header = report._html_report(record, "/archive", "/history").split("</header>")[0]
+        header = report._html_report(record, "/archive", "/history").split("</header>")[
+            0
+        ]
         self.assertIn("Review time 2m 3s", header)
         self.assertIn("1,200 input / 300 output", header)
 

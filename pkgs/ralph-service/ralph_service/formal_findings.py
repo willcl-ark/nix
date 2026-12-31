@@ -2,7 +2,6 @@
 
 import html
 import json
-from pathlib import Path
 import re
 from urllib.parse import quote
 
@@ -22,10 +21,14 @@ def check_label(directory, relpath):
     """The queue verdict describes findings, not model check completeness."""
     if directory and relpath and re.fullmatch(r"[A-Za-z0-9_-]+/report[.]html", relpath):
         try:
-            trace = json.loads((directory / relpath).with_name("trace.json").read_text())
+            trace = json.loads(
+                (directory / relpath).with_name("trace.json").read_text()
+            )
             complete = trace["verification"]["complete"]
             if type(complete) is bool:
-                return "Required checks passed" if complete else "Verification incomplete"
+                return (
+                    "Required checks passed" if complete else "Verification incomplete"
+                )
         except (OSError, ValueError, TypeError, KeyError):
             pass
     return "Check coverage unavailable"

@@ -271,16 +271,34 @@ def _top_kpis(summary):
     counts = _mapping(assessed.get("status_counts"))
     total = assessed.get("evaluated_findings")
     groups = _mapping(summary.get("health")).get("groups", [])
-    return "".join([
-        _kpi("Saved reviews", _fmt_int(overview.get("saved_reviews")),
-             f"{_fmt_int(inventory.get('unique_prs'))} queued PRs · skipped runs excluded", "reviews/#status=saved&amp;runs=all"),
-        _kpi("Published findings", _fmt_int(overview.get("published_findings")),
-             "Automated decisions · view attribution", "agents/"),
-        _kpi("Addressed after review", _fmt_percent(counts.get("addressed"), total),
-             f"{_fmt_int(counts.get('addressed'))} of {_fmt_int(total)} assessed", "addressed/"),
-        _kpi("Health alerts", _fmt_int(sum(g["alert"] for g in groups)) if groups else "Unknown",
-             f"{len(groups)} stage and model groups · 24h", "health/"),
-    ])
+    return "".join(
+        [
+            _kpi(
+                "Saved reviews",
+                _fmt_int(overview.get("saved_reviews")),
+                f"{_fmt_int(inventory.get('unique_prs'))} queued PRs · skipped runs excluded",
+                "reviews/#status=saved&amp;runs=all",
+            ),
+            _kpi(
+                "Published findings",
+                _fmt_int(overview.get("published_findings")),
+                "Automated decisions · view attribution",
+                "agents/",
+            ),
+            _kpi(
+                "Addressed after review",
+                _fmt_percent(counts.get("addressed"), total),
+                f"{_fmt_int(counts.get('addressed'))} of {_fmt_int(total)} assessed",
+                "addressed/",
+            ),
+            _kpi(
+                "Health alerts",
+                _fmt_int(sum(g["alert"] for g in groups)) if groups else "Unknown",
+                f"{len(groups)} stage and model groups · 24h",
+                "health/",
+            ),
+        ]
+    )
 
 
 def _source_status(summary):
@@ -376,11 +394,23 @@ def _assessment_chunks(findings, write):
         groups.setdefault(finding["source_job_id"] // 10, []).append(index)
     urls = {}
     for indexes in groups.values():
-        payload = json.dumps([
-            {key: findings[i].get(key) for key in
-             ("reason", "evidence", "source_evidence", "model", "assessed_at")}
-            for i in indexes
-        ], ensure_ascii=False, separators=(",", ":"))
+        payload = json.dumps(
+            [
+                {
+                    key: findings[i].get(key)
+                    for key in (
+                        "reason",
+                        "evidence",
+                        "source_evidence",
+                        "model",
+                        "assessed_at",
+                    )
+                }
+                for i in indexes
+            ],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
         name = "evidence-" + hashlib.sha256(payload.encode()).hexdigest()[:24] + ".json"
         write("addressed/" + name, payload)
         for offset, index in enumerate(indexes):
@@ -401,22 +431,33 @@ def _addressed_table(findings, repository_url, report_base_url, urls):
         links = _report_name_link(name, report_base_url, "Source report")
         links += " · " + _compare_link(finding, repository_url)
         pr = _pr_link(finding, repository_url)
-        row = _cells([
-            pr,
-            report._escape_with_code(title) + '<span class="subline">' + _escape(path) + "</span>",
-            _escape(status.replace("_", " ").capitalize()),
-            f'<details data-file="{file}" data-index="{offset}"><summary>Assessment</summary>'
-            f'<p>{links}</p></details>',
-        ])
+        row = _cells(
+            [
+                pr,
+                report._escape_with_code(title)
+                + '<span class="subline">'
+                + _escape(path)
+                + "</span>",
+                _escape(status.replace("_", " ").capitalize()),
+                (
+                    f'<details data-file="{file}" data-index="{offset}"><summary>Assessment</summary>'
+                    f"<p>{links}</p></details>"
+                ),
+            ]
+        )
         index.append([status, f"{_pr_number(finding)} {title} {path}", row])
     # The index holds only escaped row markup and searchable labels.
-    data = json.dumps(index, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
+    data = json.dumps(index, ensure_ascii=False, separators=(",", ":")).replace(
+        "<", "\\u003c"
+    )
     return _interactive_table(
         ["PR", "Finding", "Outcome", "Evidence"],
         [item[2] for item in index[:LIST_PAGE_SIZE]],
         "outcomes",
-        [(v, v.replace("_", " ").capitalize())
-         for v in ("addressed", "partially_addressed", "still_present", "unclear")],
+        [
+            (v, v.replace("_", " ").capitalize())
+            for v in ("addressed", "partially_addressed", "still_present", "unclear")
+        ],
         controls=f'<script type="application/json" data-outcomes>{data}</script>',
         phone_cards="outcome-cards",
     )
@@ -428,7 +469,7 @@ def _addressed_section(summary):
     assessed = addressed.get("evaluated_findings")
     count_rows = "".join(
         f'<tr><td><a href="#status={status}">{status.replace("_", " ").capitalize()}</a></td>'
-        f'<td>{_fmt_int(counts.get(status))}</td><td>{_fmt_percent(counts.get(status), assessed)}</td></tr>'
+        f"<td>{_fmt_int(counts.get(status))}</td><td>{_fmt_percent(counts.get(status), assessed)}</td></tr>"
         for status in ("addressed", "partially_addressed", "still_present", "unclear")
     )
     coverage = (
@@ -494,7 +535,7 @@ def _token_cell(record, name):
     value = _compact(_mapping(record.get("tokens")).get(name))
     return (
         f'<td class="numeric"><details class="exact"><summary title="{_escape(exact)}">{value}{partial}</summary>'
-        f'{_escape(exact)}</details></td>'
+        f"{_escape(exact)}</details></td>"
     )
 
 
@@ -556,7 +597,11 @@ def _usage_trends_section(summary):
     ):
         period = _mapping(trends.get(key))
         cards.append(
-            _kpi(label, _fmt_int(period.get("request_count")), "Reviews + follow-ups · UTC")
+            _kpi(
+                label,
+                _fmt_int(period.get("request_count")),
+                "Reviews + follow-ups · UTC",
+            )
         )
     days = [
         [record["period"], record["request_count"]]
@@ -773,7 +818,8 @@ def _stage_findings_details(stage, repository_url, archive_base_url):
                 _report_name_link(
                     _safe_report_name(finding, "archive_name"),
                     archive_base_url,
-                    "Execution", anchor="stage-" + stage["stage"],
+                    "Execution",
+                    anchor="stage-" + stage["stage"],
                 ),
             ]
         )
@@ -929,18 +975,25 @@ def _challenger_section(summary):
 
 def _table_filter(key, values):
     options = "".join(
-        f'<option>{_escape(value)}</option>' for value in sorted(set(values))
+        f"<option>{_escape(value)}</option>" for value in sorted(set(values))
     )
     return (
         f'<label>{key.title()} <select data-{key}-filter><option value="">All</option>'
-        + options + "</select></label>"
+        + options
+        + "</select></label>"
     )
 
 
 def _leaderboard_section(summary):
-    stages = sorted(_list(summary.get("stages")),
-                    key=lambda item: item.get("accepted_findings") or 0, reverse=True)
-    recent = {(g["stage"], g["model"]) for g in _mapping(summary.get("health")).get("groups", [])}
+    stages = sorted(
+        _list(summary.get("stages")),
+        key=lambda item: item.get("accepted_findings") or 0,
+        reverse=True,
+    )
+    recent = {
+        (g["stage"], g["model"])
+        for g in _mapping(summary.get("health")).get("groups", [])
+    }
     maximum = max((stage.get("accepted_findings") or 0 for stage in stages), default=0)
     rows = []
     for stage in stages:
@@ -952,42 +1005,67 @@ def _leaderboard_section(summary):
         published = counts.get("publish")
         meter = ""
         if maximum and accepted is not None:
-            meter = (f'<meter min="0" max="{maximum}" value="{accepted}" '
-                     'aria-label="Accepted findings"></meter>')
-        activity = "recent" if (stage["stage"], stage["configured_model"]) in recent else "older"
-        row = _cells([
-            _stage_label(stage),
-            _fmt_int(runs),
-            _fmt_percent(statuses.get("completed", 0), runs),
-            _fmt_int(statuses.get("failed", 0)),
-            f'<span class="finding-score">{meter}<span class="finding-count">{_fmt_int(accepted)}</span></span>',
-            _fmt_int(stage.get("sole_source_findings")),
-            _fmt_decimal(stage.get("accepted_per_executed_run"), 3),
-            _fmt_int(raised),
-            _fmt_int(published),
-            _fmt_percent(published, raised),
-            _fmt_int(_mapping(stage.get("ledger")).get("request_count")),
-        ])
+            meter = (
+                f'<meter min="0" max="{maximum}" value="{accepted}" '
+                'aria-label="Accepted findings"></meter>'
+            )
+        activity = (
+            "recent"
+            if (stage["stage"], stage["configured_model"]) in recent
+            else "older"
+        )
+        row = _cells(
+            [
+                _stage_label(stage),
+                _fmt_int(runs),
+                _fmt_percent(statuses.get("completed", 0), runs),
+                _fmt_int(statuses.get("failed", 0)),
+                f'<span class="finding-score">{meter}<span class="finding-count">{_fmt_int(accepted)}</span></span>',
+                _fmt_int(stage.get("sole_source_findings")),
+                _fmt_decimal(stage.get("accepted_per_executed_run"), 3),
+                _fmt_int(raised),
+                _fmt_int(published),
+                _fmt_percent(published, raised),
+                _fmt_int(_mapping(stage.get("ledger")).get("request_count")),
+            ]
+        )
         role = ralph_stages.stage_role(stage["stage"])
-        rows.append(row.replace(
-            "<tr>",
-            f'<tr data-filter="{activity}" data-role="{_escape(role)}" data-stage="{_escape(stage["stage"])}">',
-            1,
-        ))
+        rows.append(
+            row.replace(
+                "<tr>",
+                f'<tr data-filter="{activity}" data-role="{_escape(role)}" data-stage="{_escape(stage["stage"])}">',
+                1,
+            )
+        )
     if not rows:
         return "<p>No agent stage statistics were recorded.</p>"
     return (
         '<section id="leaderboard"><h2>All agents</h2>'
         '<p class="note">Role groups related passes. Search by stage or model. Activity uses eligible health samples in the last 24 hours. '
-        'Runs exclude skips. Accepted counts findings, unique counts sole contributions. '
-        'Accept % divides published candidates by assessed candidates raised. Multiple candidates can merge into one finding. '
-        'Compare agents on similar work using the paired results below.</p>'
+        "Runs exclude skips. Accepted counts findings, unique counts sole contributions. "
+        "Accept % divides published candidates by assessed candidates raised. Multiple candidates can merge into one finding. "
+        "Compare agents on similar work using the paired results below.</p>"
         + _interactive_table(
-            ["Agent / model", "Runs", "Completion", "Failed", "Accepted", "Unique",
-             "Per run", "Raised", "Published", "Accept %", "Requests"],
-            rows, "agents", [("recent", "Active in 24h"), ("older", "No sample in 24h")],
+            [
+                "Agent / model",
+                "Runs",
+                "Completion",
+                "Failed",
+                "Accepted",
+                "Unique",
+                "Per run",
+                "Raised",
+                "Published",
+                "Accept %",
+                "Requests",
+            ],
+            rows,
+            "agents",
+            [("recent", "Active in 24h"), ("older", "No sample in 24h")],
             controls=(
-                _table_filter("role", (ralph_stages.stage_role(s["stage"]) for s in stages))
+                _table_filter(
+                    "role", (ralph_stages.stage_role(s["stage"]) for s in stages)
+                )
                 + _table_filter("stage", (s["stage"] for s in stages))
             ),
         )
@@ -1190,7 +1268,9 @@ def _outcome_tag(review):
     )
 
 
-def _reviews_table(reviews, repository_url, report_base_url, *, scoped=False, per_pr=False):
+def _reviews_table(
+    reviews, repository_url, report_base_url, *, scoped=False, per_pr=False
+):
     if not reviews:
         return "<p>No saved reviews were recorded.</p>"
     levels = ["critical", "major", "minor", "suggestion"]
@@ -1237,7 +1317,11 @@ def _reviews_table(reviews, repository_url, report_base_url, *, scoped=False, pe
         pr_cell = _pr_link(review, repository_url)
         runs_cell = ""
         if not per_pr and number:
-            prefix = "" if scoped or not review.get("repository") else f"../repos/{quote(repo, safe='')}/reviews/"
+            prefix = (
+                ""
+                if scoped or not review.get("repository")
+                else f"../repos/{quote(repo, safe='')}/reviews/"
+            )
             label = "1 run" if runs[key] == 1 else f"{runs[key]} runs"
             runs_cell = (
                 f'<td class="numeric run-count"><a href="{prefix}pr-{number}.html" '
@@ -1249,13 +1333,19 @@ def _reviews_table(reviews, repository_url, report_base_url, *, scoped=False, pe
         status = review.get("review_status", "unknown")
         if review.get("skipped"):
             status = "skipped"
-        elif _mapping(review.get("routing")).get("mode") == "draft" and status == "completed":
+        elif (
+            _mapping(review.get("routing")).get("mode") == "draft"
+            and status == "completed"
+        ):
             status = "concept"
         warnings = [
-            label for field, label in [
-                ("cyber_refusals", "cyber"), ("provider_refusals", "refused"),
+            label
+            for field, label in [
+                ("cyber_refusals", "cyber"),
+                ("provider_refusals", "refused"),
                 ("provisional_findings", "provisional"),
-            ] if review.get(field)
+            ]
+            if review.get(field)
         ]
         if review.get("verification_status") == "failed":
             warnings.append("unverified")
@@ -1268,8 +1358,12 @@ def _reviews_table(reviews, repository_url, report_base_url, *, scoped=False, pe
             f'<span class="review-title" title="{_escape(review.get("pr_title") or "Unknown")}">{title}</span>{badge}</span>'
         )
         row_attrs = (
-            '<tr'
-            + (' class="clickable-row" data-href="' + _escape(report_url) + '"' if report_url else "")
+            "<tr"
+            + (
+                ' class="clickable-row" data-href="' + _escape(report_url) + '"'
+                if report_url
+                else ""
+            )
             + f' data-pr="{number}" data-latest="{int(newest)}"'
             + f' data-status="{_escape(status)}" data-warning="{" ".join(warnings)}"'
             + ' data-filter="'
@@ -1307,7 +1401,11 @@ def _reviews_table(reviews, repository_url, report_base_url, *, scoped=False, pe
             ("failed", "Failed"),
         ),
         controls=(
-            ("" if per_pr else '<label>Runs <select data-runs><option value="latest">Latest per PR</option><option value="all">All runs</option></select></label>')
+            (
+                ""
+                if per_pr
+                else '<label>Runs <select data-runs><option value="latest">Latest per PR</option><option value="all">All runs</option></select></label>'
+            )
             + '<label>Warning <select data-warning-filter><option value="">Any</option>'
             '<option value="cyber">Cyber refusals</option><option value="refused">Other refusals</option>'
             '<option value="provisional">Provisional findings</option><option value="unverified">Unverified</option>'
@@ -2127,25 +2225,35 @@ def _html(summary, repository_url, report_base_url):
     for review in _sorted_reviews(summary)[:5]:
         target = _report_url(review, report_base_url)
         title = review.get("pr_title") or "Untitled"
-        recent.append(_cells([
-            _pr_link(review, repository_url),
-            _link(target, title) if target else _escape(title),
-            _escape(review.get("reviewed") or "Undated"),
-        ]))
+        recent.append(
+            _cells(
+                [
+                    _pr_link(review, repository_url),
+                    _link(target, title) if target else _escape(title),
+                    _escape(review.get("reviewed") or "Undated"),
+                ]
+            )
+        )
     body = (
         '<h1>Overview</h1><p class="subtitle">All saved history unless a period is shown.</p>'
         + f'<div class="cards overview-cards">{_top_kpis(summary)}</div>'
         + '<div class="split"><section><h2>Review exceptions</h2>'
         + f'<p><a href="reviews/#status=failed&amp;runs=all">{_fmt_int(failed)} failed reviews</a></p>'
         + f'<p><a href="reviews/#warning=cyber&amp;runs=all">{_fmt_int(cyber)} with cyber refusals</a> · '
-        + _fmt_percent(cyber, overview.get("saved_reviews")) + " of saved reviews</p>"
+        + _fmt_percent(cyber, overview.get("saved_reviews"))
+        + " of saved reviews</p>"
         + '<p><a href="reviews/#warning=refused&amp;runs=all">Other refusals</a> · '
         '<a href="reviews/#warning=unverified&amp;runs=all">Verification failures</a></p>'
         '<a href="tokens/#tab=failures">Failure trends →</a></section>'
-        '<section><h2>Coverage</h2>' + _coverage_table(summary)
+        "<section><h2>Coverage</h2>"
+        + _coverage_table(summary)
         + '<p><a href="agents/">Explore agents →</a></p></section></div>'
-        '<section><h2>Recent activity</h2>'
-        + (_data_table(["PR", "Review", "Date (UTC)"], recent) if recent else "<p>No reviews yet.</p>")
+        "<section><h2>Recent activity</h2>"
+        + (
+            _data_table(["PR", "Review", "Date (UTC)"], recent)
+            if recent
+            else "<p>No reviews yet.</p>"
+        )
         + '<p><a href="reviews/">Latest reviews →</a></p></section>'
     )
     return _page("Overview", summary, body)
@@ -2203,8 +2311,12 @@ def _stage_html(summary, stage, repository_url, archive_base_url):
                 f"{_fmt_int(tracking.get('runs'))} tracked runs including empty challenge records · older discovery excluded",
             )
             if tracking
-            else _kpi("Failed or invalid", _fmt_int(statuses.get("failed", 0) + statuses.get("invalid", 0)),
-                      "Executed runs only") if not findings and not stage.get("accepted_findings")
+            else _kpi(
+                "Failed or invalid",
+                _fmt_int(statuses.get("failed", 0) + statuses.get("invalid", 0)),
+                "Executed runs only",
+            )
+            if not findings and not stage.get("accepted_findings")
             else _kpi(
                 "Accepted findings",
                 _fmt_int(stage.get("accepted_findings")),
@@ -2223,8 +2335,12 @@ def _stage_html(summary, stage, repository_url, archive_base_url):
         )
         + _kpi(
             "Input tokens",
-            _compact(ledger["tokens"]["input"]) if _fmt_tokens(ledger, "input") != "N/A" else "N/A",
-            "Partial · exact count below" if _fmt_tokens(ledger, "input").endswith("(partial)") else "Exact count below",
+            _compact(ledger["tokens"]["input"])
+            if _fmt_tokens(ledger, "input") != "N/A"
+            else "N/A",
+            "Partial · exact count below"
+            if _fmt_tokens(ledger, "input").endswith("(partial)")
+            else "Exact count below",
         )
         + "</div>"
         + candidate_section
@@ -2246,7 +2362,12 @@ def _stage_html(summary, stage, repository_url, archive_base_url):
             "<section><h2>"
             + ("Earlier discovery decisions" if tracking else "Candidate decisions")
             + "</h2>"
-            + _key_value_table({("unassessed" if k == "undisposed" else k): _fmt_int(v) for k, v in candidates.items()})
+            + _key_value_table(
+                {
+                    ("unassessed" if k == "undisposed" else k): _fmt_int(v)
+                    for k, v in candidates.items()
+                }
+            )
             + (
                 _key_value_table(
                     {
@@ -2331,14 +2452,17 @@ def _reviews_html(summary, repository_url, report_base_url, *, number=None):
     title = "Reviews" if number is None else f"Reviews for PR #{number}"
     description = (
         "Ralph reviews pull requests automatically. Check findings against the code. "
-        "Search by PR, commit prefix or title. Filters apply to the selected runs. " if number is None else ""
+        "Search by PR, commit prefix or title. Filters apply to the selected runs. "
+        if number is None
+        else ""
     )
     formal_section = ""
     navigation = ""
     if number is not None:
         links = ['<a data-back-reviews href="./">← Reviews</a>']
         repos = {
-            review.get("repository_id", "core") for review in _list(summary.get("reviews"))
+            review.get("repository_id", "core")
+            for review in _list(summary.get("reviews"))
             if review.get("archive_name") or review.get("report_name")
         }
         for repo in sorted(repos):
@@ -2357,8 +2481,11 @@ def _reviews_html(summary, repository_url, report_base_url, *, number=None):
         + f'<h1>{title}</h1><p class="subtitle">{description}Severity is estimated by Ralph.</p>'
         + '<section class="reviews-list">'
         + _reviews_table(
-            _sorted_reviews(summary), repository_url, report_base_url,
-            scoped=bool(summary.get("repository_id")), per_pr=number is not None,
+            _sorted_reviews(summary),
+            repository_url,
+            report_base_url,
+            scoped=bool(summary.get("repository_id")),
+            per_pr=number is not None,
         )
         + "</section>"
         + formal_section
@@ -2376,7 +2503,9 @@ def _addressed_html(summary, repository_url, report_base_url, urls):
             _addressed_findings(summary), repository_url, report_base_url, urls
         )
         + "</section>"
-        + '<div id="concepts">' + _concept_section(summary) + "</div>"
+        + '<div id="concepts">'
+        + _concept_section(summary)
+        + "</div>"
     )
     return _page("Outcomes", summary, body, "../", "Outcomes")
 
@@ -2398,7 +2527,12 @@ def _subscription_time(value):
 
 def _freshness(account, checked):
     observed = _subscription_datetime(account.get("observed_at"))
-    if account.get("status") != "ok" or not checked or not observed or observed > checked:
+    if (
+        account.get("status") != "ok"
+        or not checked
+        or not observed
+        or observed > checked
+    ):
         return "unknown"
     return "stale" if checked - observed > timedelta(minutes=15) else "current"
 
@@ -2563,7 +2697,11 @@ def _subscriptions_section(summary):
             + credit_note
             + "</article>"
         )
-    status = " · ".join(f"{count} {label}" for label, count in counts.items()) if cards else "Capacity unavailable"
+    status = (
+        " · ".join(f"{count} {label}" for label, count in counts.items())
+        if cards
+        else "Capacity unavailable"
+    )
     freshness = _subscription_time(subscriptions.get("checked_at"))
     body = (
         '<div class="quota-grid">' + "".join(cards) + "</div>"
@@ -2767,7 +2905,9 @@ def _tokens_html(summary, repository_url, report_base_url):
         + "<th>Day</th><th>Updates</th><th>Model changes</th></tr></thead><tbody data-changes></tbody></table>"
         + "</details></section></div></div>"
         + f'<script type="module" src="{data_root}tokens.js"></script>'
-        + '<div id="production">' + _charts_section(summary) + '</div>'
+        + '<div id="production">'
+        + _charts_section(summary)
+        + "</div>"
         + '<script type="module" src="../usage/usage.js"></script>'
     )
     # Filters start with the last 30 days, which the two newest files cover.
@@ -3014,7 +3154,8 @@ def _token_failures_panel():
             ),
         ],
         '<section><h2>Affected reviews</h2><p><a href="../health/">Review health →</a></p>'
-        + _token_table("affected", "affected reviews") + "</section>"
+        + _token_table("affected", "affected reviews")
+        + "</section>"
         + _token_stage_table(
             "failures",
             "Stages",
@@ -3060,29 +3201,41 @@ def _limits_html(summary, repository_url, archive_base_url):
         label = _escape(labels.get(group["name"], group["name"]))
         examples = " · ".join(
             _report_name_link(
-                _safe_report_name(run, "archive_name"), archive_base_url,
-                f"{run['repository_id']}#{run['number']}", anchor="stage-" + group["stage"],
+                _safe_report_name(run, "archive_name"),
+                archive_base_url,
+                f"{run['repository_id']}#{run['number']}",
+                anchor="stage-" + group["stage"],
             )
             for run in group.get("examples", [])
         )
         details = (
-            '<details><summary>Usage</summary>'
-            f'{_fmt_int(group["runs"])} saved runs · Max used {_fmt_int(group["max_used"])}'
-            + (f'<p>Recent affected runs<br>{examples}</p>' if examples else "")
+            "<details><summary>Usage</summary>"
+            f"{_fmt_int(group['runs'])} saved runs · Max used {_fmt_int(group['max_used'])}"
+            + (f"<p>Recent affected runs<br>{examples}</p>" if examples else "")
             + "</details>"
         )
-        row = _diagnostic_row(headers, [
-            f'{stage}<span class="subline">{model}</span>',
-            rate,
-            f'{label} · {_fmt_int(group["cap"])}<span class="subline">{_escape(group["profile"])}</span>',
-            f"{group['at_cap_runs']}/{measured}" if measured else "Unknown",
-            details,
-        ])
-        rows.append(row.replace("<tr>", (
-            f'<tr data-filter="{_escape(group["name"])}" data-model="{model}" data-stage="{stage}">'
-        ), 1))
+        row = _diagnostic_row(
+            headers,
+            [
+                f'{stage}<span class="subline">{model}</span>',
+                rate,
+                f'{label} · {_fmt_int(group["cap"])}<span class="subline">{_escape(group["profile"])}</span>',
+                f"{group['at_cap_runs']}/{measured}" if measured else "Unknown",
+                details,
+            ],
+        )
+        rows.append(
+            row.replace(
+                "<tr>",
+                (
+                    f'<tr data-filter="{_escape(group["name"])}" data-model="{model}" data-stage="{stage}">'
+                ),
+                1,
+            )
+        )
     controls = "".join(
-        _table_filter(key, (group[key] for group in groups)) for key in ("model", "stage")
+        _table_filter(key, (group[key] for group in groups))
+        for key in ("model", "stage")
     )
     affected_headers = ["Review", "Profile", "Stage", "Observation", "Report"]
     affected_rows = []
@@ -3095,7 +3248,8 @@ def _limits_html(summary, repository_url, archive_base_url):
             elif value["used"] is not None and value["used"] >= value["limit"]:
                 reasons.append(label + ": reached cap")
         affected_rows.append(
-            _diagnostic_row(affected_headers,
+            _diagnostic_row(
+                affected_headers,
                 [
                     _pr_link(run, repository_url) + f" / job {run['job_id']}",
                     _escape(run["profile"]),
@@ -3104,15 +3258,16 @@ def _limits_html(summary, repository_url, archive_base_url):
                     _report_name_link(
                         _safe_report_name(run, "archive_name"),
                         archive_base_url,
-                        "Execution", anchor="stage-" + run["stage"],
+                        "Execution",
+                        anchor="stage-" + run["stage"],
                     ),
-                ]
+                ],
             )
         )
     body = (
         '<h1>Limits</h1><p class="subtitle">All saved runs with measurements, ordered by the share '
-        'of runs where work was limited. Open Usage for recent examples.</p>'
-        '<details><summary>How to read limits</summary>'
+        "of runs where work was limited. Open Usage for recent examples.</p>"
+        "<details><summary>How to read limits</summary>"
         + _section_note(
             "Saved stage runs only; live work and overwritten retry attempts are excluded. "
             "Reaching a cap does not prove that review quality suffered. Compare affected reports before changing allowances. "
@@ -3139,8 +3294,13 @@ def _limits_html(summary, repository_url, archive_base_url):
         )
         + '</details><section class="diagnostics"><h2>Token and tool limits</h2>'
         + _interactive_table(
-            headers, rows, "limits",
-            filters=[(key, labels.get(key, key)) for key in sorted({g["name"] for g in groups})],
+            headers,
+            rows,
+            "limits",
+            filters=[
+                (key, labels.get(key, key))
+                for key in sorted({g["name"] for g in groups})
+            ],
             controls=controls,
         )
         + '</section><section class="diagnostics"><h2>Recent affected stage runs</h2>'
@@ -3158,13 +3318,22 @@ def _health_html(summary, archive_base_url):
     groups = health.get("groups", [])
     alerts = sum(group["alert"] for group in groups)
     thin = sum(len(group["runs"]) < 5 for group in groups)
-    headers = ["Stage / model", "Rule", "Affected", "Recent clean", "Reasons", "Examples"]
+    headers = [
+        "Stage / model",
+        "Rule",
+        "Affected",
+        "Recent clean",
+        "Reasons",
+        "Examples",
+    ]
     rows = []
     for group in groups:
         runs = group["runs"]
         examples = " ".join(
             _report_name_link(
-                run.get("archive_name"), archive_base_url, f"#{run['number']}",
+                run.get("archive_name"),
+                archive_base_url,
+                f"#{run['number']}",
                 anchor="stage-" + group["stage"],
             )
             for run in runs
@@ -3172,27 +3341,44 @@ def _health_html(summary, archive_base_url):
         )
         clean = next((i for i, run in enumerate(runs) if run["reasons"]), len(runs))
         status = (
-            "<strong>Alert</strong>" if group["alert"]
-            else "Insufficient samples" if len(runs) < 5
+            "<strong>Alert</strong>"
+            if group["alert"]
+            else "Insufficient samples"
+            if len(runs) < 5
             else "Below threshold"
         )
-        rows.append(_diagnostic_row(headers, [
-            f'{_escape(group["repository_id"])} · {_escape(group["stage"])}'
-            f'<span class="subline">{_escape(group["model"])}</span>',
-            status,
-            f"{group['affected']}/{len(runs)}",
-            f"{min(clean, 3)}/3",
-            _escape(", ".join(f"{reason} ({count})" for reason, count in group["reasons"].items()) or "None"),
-            examples or "—",
-        ]))
+        rows.append(
+            _diagnostic_row(
+                headers,
+                [
+                    (
+                        f"{_escape(group['repository_id'])} · {_escape(group['stage'])}"
+                        f'<span class="subline">{_escape(group["model"])}</span>'
+                    ),
+                    status,
+                    f"{group['affected']}/{len(runs)}",
+                    f"{min(clean, 3)}/3",
+                    _escape(
+                        ", ".join(
+                            f"{reason} ({count})"
+                            for reason, count in group["reasons"].items()
+                        )
+                        or "None"
+                    ),
+                    examples or "—",
+                ],
+            )
+        )
     latest = health.get("latest")
     updated = (
         datetime.fromtimestamp(latest, UTC).strftime("%Y-%m-%d %H:%M UTC")
-        if latest is not None else "Unknown"
+        if latest is not None
+        else "Unknown"
     )
     body = (
         '<h1>Review health</h1><p class="subtitle">Last 24 hours · Last eligible sample '
-        + updated + '</p>'
+        + updated
+        + "</p>"
     )
     if rows:
         body += (
@@ -3201,7 +3387,9 @@ def _health_html(summary, archive_base_url):
             + _kpi("Below threshold", str(len(groups) - alerts - thin), "Five samples")
             + _kpi("Insufficient samples", str(thin), "Fewer than five samples")
             + '</div><section class="diagnostics"><h2>Stage health</h2>'
-            + _section_note("Each group shows up to five runs. Recent clean counts consecutive unaffected runs, newest first, up to three.")
+            + _section_note(
+                "Each group shows up to five runs. Recent clean counts consecutive unaffected runs, newest first, up to three."
+            )
             + _data_table(headers, rows)
             + "</section>"
         )
@@ -3308,10 +3496,16 @@ def save_stats(
     ):
         write(name, render(summary, repository_url, report_base_url))
     urls = _assessment_chunks(_addressed_findings(summary), write)
-    write("addressed/index.html", _addressed_html(summary, repository_url, report_base_url, urls))
+    write(
+        "addressed/index.html",
+        _addressed_html(summary, repository_url, report_base_url, urls),
+    )
     current = {name for name, _ in urls.values()}
     for path in (output_dir / "addressed").glob("evidence-*.json"):
-        if re.fullmatch(r"evidence-[0-9a-f]{24}[.]json", path.name) and path.name not in current:
+        if (
+            re.fullmatch(r"evidence-[0-9a-f]{24}[.]json", path.name)
+            and path.name not in current
+        ):
             path.unlink()
     reviews_by_pr = {}
     for review in _list(summary.get("reviews")):

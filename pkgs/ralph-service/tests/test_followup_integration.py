@@ -427,7 +427,9 @@ class FollowupIntegrationTests(unittest.TestCase):
             self.assertEqual(saved["new_merge"], merges[new_head])
             self.assertIn("+if (divisor == 0)", saved["text"])
             files = {}
-            urls = stats_page._assessment_chunks(addressed["findings"], files.__setitem__)
+            urls = stats_page._assessment_chunks(
+                addressed["findings"], files.__setitem__
+            )
             rendered = stats_page._addressed_table(
                 addressed["findings"], "https://example.invalid/repo", "", urls
             )

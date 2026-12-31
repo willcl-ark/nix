@@ -478,8 +478,14 @@ class FormalVerificationTests(unittest.TestCase):
             root = Path(tmp)
             (root / "run").mkdir()
             (root / "run/trace.json").write_text('{"verification":{"complete":false}}')
-            job = dict(id=1, number=2, repo_id="core", pr_title="Test",
-                       report_relpath="run/report.html", status="complete")
+            job = {
+                "id": 1,
+                "number": 2,
+                "repo_id": "core",
+                "pr_title": "Test",
+                "report_relpath": "run/report.html",
+                "status": "complete",
+            }
             formal.write_formal_index(root, [dict(job, verdict="CLEAN"), job])
             page = (root / "index.html").read_text()
             self.assertIn("Verification incomplete", page)
@@ -778,9 +784,7 @@ class FormalVerificationTests(unittest.TestCase):
                 formal.report._publish_formal_pending(
                     repositories, job, reports, review_urls=urls
                 )
-                self.assertIn(
-                    "Formal verification: In progress", page.read_text()
-                )
+                self.assertIn("Formal verification: In progress", page.read_text())
                 formal.report._publish_formal_finished(
                     repositories,
                     {**job, "verdict": "CLEAN"},

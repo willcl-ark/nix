@@ -295,7 +295,11 @@ def write_formal_index(formal_report_dir, recent_jobs):
             if job.get("completed_at")
             else ""
         )
-        verdict = _failure_label(job) if job.get("status") == "failed" else verdict_label(job.get("verdict"))
+        verdict = (
+            _failure_label(job)
+            if job.get("status") == "failed"
+            else verdict_label(job.get("verdict"))
+        )
         checks = check_label(formal_report_dir, job.get("report_relpath"))
         link = (
             f'<a href="{html.escape(job["report_relpath"])}">report</a>'
@@ -696,7 +700,11 @@ def _publish_formal_finished(
     verification = trace.get("verification")
     url = None
     if job["status"] == "complete":
-        status = verdict_label(job.get("verdict")) if job.get("verdict") in ("CLEAN", "BUGS FOUND") else "Incomplete"
+        status = (
+            verdict_label(job.get("verdict"))
+            if job.get("verdict") in ("CLEAN", "BUGS FOUND")
+            else "Incomplete"
+        )
         if report_base_url and relpath:
             url = review_report._safe_http_url(
                 f"{report_base_url.rstrip('/')}/{relpath}"

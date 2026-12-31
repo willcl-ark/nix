@@ -117,7 +117,10 @@ class StatsPageTests(unittest.TestCase):
             )
             page = stats_page._reviews_html(summary, None, "https://reports.example")
             overview = stats_page._html(summary, None, None)
-            self.assertIn('href="reviews/#warning=cyber&amp;runs=all">2 with cyber refusals', overview)
+            self.assertIn(
+                'href="reviews/#warning=cyber&amp;runs=all">2 with cyber refusals',
+                overview,
+            )
             self.assertIn("50.0% of saved reviews", overview)
             self.assertEqual(page.count('data-filter="cyber"'), 2)
             self.assertIn('<option value="cyber">', page)
@@ -765,12 +768,16 @@ class StatsPageTests(unittest.TestCase):
         history = stats_page._reviews_html(
             {"reviews": reviews}, None, "https://example.org/reports", number=42
         )
-        self.assertIn('data-back-reviews', history)
+        self.assertIn("data-back-reviews", history)
         self.assertIn('href="/traces/42/"', history)
         self.assertNotIn('class="subline"', rendered)
         self.assertIn(">Runs</th>", rendered)
-        self.assertIn('href="pr-42.html" aria-label="3 runs for PR #42">3</a></td></tr>', rendered)
-        self.assertNotIn(">Runs</th>", stats_page._reviews_table(reviews, None, None, per_pr=True))
+        self.assertIn(
+            'href="pr-42.html" aria-label="3 runs for PR #42">3</a></td></tr>', rendered
+        )
+        self.assertNotIn(
+            ">Runs</th>", stats_page._reviews_table(reviews, None, None, per_pr=True)
+        )
         for row in rows:
             if "Report unavailable" in row or "other-pr.html" in row:
                 self.assertIn('data-latest="1"', row)
@@ -778,10 +785,14 @@ class StatsPageTests(unittest.TestCase):
                 self.assertIn('data-latest="0"', row)
 
     def test_agent_role_filter_includes_related_passes(self):
-        html = stats_page._leaderboard_section({"stages": [
-            {"stage": stage, "configured_model": "test"}
-            for stage in ("adversarial", "adversarial_2", "adversarial_claude")
-        ]})
+        html = stats_page._leaderboard_section(
+            {
+                "stages": [
+                    {"stage": stage, "configured_model": "test"}
+                    for stage in ("adversarial", "adversarial_2", "adversarial_claude")
+                ]
+            }
+        )
         self.assertIn("data-role-filter", html)
         self.assertIn("data-stage-filter", html)
         self.assertEqual(html.count('data-role="adversarial"'), 3)
@@ -921,7 +932,7 @@ class StatsPageTests(unittest.TestCase):
         self.assertEqual(positions, sorted(positions))
         self.assertNotIn(">Repository<", thead)
         self.assertIn('data-status="completed" data-warning="cyber"', html)
-        self.assertIn('data-runs', html)
+        self.assertIn("data-runs", html)
         self.assertNotIn(">Unclassified<", thead)
         self.assertNotIn(">Report<", thead)
         self.assertNotIn(">Outcome<", thead)
@@ -1044,7 +1055,9 @@ class StatsPageTests(unittest.TestCase):
             self.assertFalse(summary["inventory"]["missing_sources"]["review_ledger"])
             self.assertEqual(stats_page._fmt_tokens(totals, "input"), "500 (partial)")
             self.assertEqual(stats_page._cache_rate(totals), "37.5%")
-            self.assertEqual(stats_page._cache_rate(totals["providers"]["gemini"]), "25.0%")
+            self.assertEqual(
+                stats_page._cache_rate(totals["providers"]["gemini"]), "25.0%"
+            )
             self.assertEqual(
                 stats_page._fmt_tokens(totals["providers"]["claude"], "cached"), "N/A"
             )
@@ -1269,8 +1282,8 @@ class StatsPageTests(unittest.TestCase):
             self.assertIn("42-" + "a" * 40, limits_html)
             self.assertIn("Unknown", limits_html)
             self.assertIn("50.0% (1/2)", limits_html)
-            self.assertIn('data-model-filter', limits_html)
-            self.assertIn('#stage-independent', limits_html)
+            self.assertIn("data-model-filter", limits_html)
+            self.assertIn("#stage-independent", limits_html)
             self.assertEqual(tools[0]["examples"][0]["number"], 42)
 
 

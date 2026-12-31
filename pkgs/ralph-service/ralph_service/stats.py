@@ -116,7 +116,9 @@ def _formal_runs(path, directory=None):
 
 def _read_sources(state_dir, report_dir, cache):
     jobs, jobs_missing = _job_summaries(state_dir / "jobs.sqlite3", cache)
-    formal_runs = _formal_runs(state_dir / "formal" / "queue.sqlite3", report_dir / "formal")
+    formal_runs = _formal_runs(
+        state_dir / "formal" / "queue.sqlite3", report_dir / "formal"
+    )
     followup_dir = state_dir / "followup"
     followups, followups_missing, malformed_followups = _followup_rows(
         followup_dir / "assessments.sqlite3", cache
@@ -733,9 +735,12 @@ def _limit_summary(runs):
             if run.get("archive_name") and (limit["hit"] or at_cap):
                 examples = group.setdefault("examples", [])
                 if len(examples) < 3:
-                    examples.append({
-                        key: run[key] for key in ("number", "archive_name", "repository_id")
-                    })
+                    examples.append(
+                        {
+                            key: run[key]
+                            for key in ("number", "archive_name", "repository_id")
+                        }
+                    )
             if limit["hit"] is not None:
                 group["hit_known_runs"] += 1
                 group["hit_runs"] += limit["hit"]

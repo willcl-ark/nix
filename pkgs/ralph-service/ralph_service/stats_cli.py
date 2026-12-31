@@ -57,7 +57,9 @@ def run(args, parser):
             gemini = agy_usage.collect_usage(args.agy_executable)
             subscriptions["accounts"].append(gemini)
             # The proxy timestamp predates the separate Gemini observation.
-            subscriptions["checked_at"] = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+            subscriptions["checked_at"] = (
+                datetime.now(UTC).isoformat().replace("+00:00", "Z")
+            )
             statuses = [gemini["status"]]
             if subscriptions["status"] != "not_configured":
                 statuses.append(subscriptions["status"])
