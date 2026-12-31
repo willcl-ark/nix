@@ -82,8 +82,8 @@ or a new pipeline stage requires Python changes. Model IDs must be nonempty;
 model availability and supported parameters are checked by the provider.
 
 Consensus-domain routing and conservative fallback automatically select high
-settings for the remaining review. High strengthens tests and allows both
-adversarial reviewers 128 inspections. Per-run `engineConfig.stages` overrides
+settings for the remaining review. High strengthens tests and escalates
+adversarial passes to the `ultra` tier. Per-run `engineConfig.stages` overrides
 apply after agent settings, including automatic promotion.
 Resolved prompts, both profile settings and comment templates are saved with
 each review.
@@ -102,9 +102,9 @@ Frozen evaluations keep those saved values until explicitly given new settings.
   stages) and to every other stage with tools (`router`, `historical_context`,
   `archaeologist`, `alternatives`, `challenger`, `verifier`, `reconciliation`,
   `concept_verifier`, `write_verifier`, `judge`).
-- Both adversarial reviewers use [adversarial/prompt.md](agents/adversarial/prompt.md).
-  Claude's config points to that file; its model and limits remain independent.
-  Domain instructions live in [adversarial/domains](agents/adversarial/domains).
+- All adversarial passes (`passes = 3`) share
+  [adversarial/prompt.md](agents/adversarial/prompt.md) across distinct
+  providers. Domain instructions live in [adversarial/domains](agents/adversarial/domains).
 - [shared/backport.md](agents/shared/backport.md) supplements stages reviewing backports.
 - [reconciliation/prompt.md](agents/reconciliation/prompt.md) covers earlier findings.
 - [feedback](agents/feedback) maps earlier findings to author replies before verification.
@@ -167,10 +167,10 @@ stage configs:
    when a new model drops; `python3 pkgs/ralph/review.py check-agents` validates
    nominal resolution, `agy`-disabled resolution, and every single-provider
    outage scenario.
-2. **Preserve cross-family constraints:** keep `distinct_from` on paired runners
-   (`adversarial_agy`, `design_agy`, `alternatives_agy`), `archaeologist`
-   (`distinct_from = ["historical_context"]`), and `judge`
-   (`distinct_from = ["verifier"]`).
+2. **Preserve cross-family constraints:** keep `passes > 1` on multi-pass roles
+   (`adversarial` `passes = 3`, `design` `passes = 2`, `alternatives` `passes = 2`)
+   and `distinct_from` on `archaeologist` (`distinct_from = ["historical_context"]`)
+   and `judge` (`distinct_from = ["verifier"]`).
 3. **Check live utilization before changing base weights:** inspect
    `/stats/usage/` and `/stats/tokens/` on the deployment before adjusting
    `[providers.*]` weights or `[policy]` thresholds.

@@ -817,6 +817,8 @@ def _ledger_record(provider, row):
     model = _normalize_model(row["model"] or "unknown")
     if provider == "openai" and model.startswith("claude-"):
         provider = "claude"
+    elif provider == "openai" and model.startswith("gemini-"):
+        provider = "gemini"
     searches = usage.get("web_search_calls") if isinstance(usage, dict) else None
     # A duplicate attempt counts as a request, but its usage was already counted.
     counted = row["status"] != "duplicate"

@@ -177,7 +177,7 @@ profile precedence. Each stage's instructions state its call limits, and the las
 tool result of each turn states how many calls are left. At limits, a final turn
 uses the collected evidence and must preserve uncertainty.
 
-Script, symbol_usage, commit_flow, independent, challenger, both adversarial
+Script, symbol_usage, commit_flow, independent, challenger, all adversarial
 passes, verifier and judge require a first inspection. Claude uses automatic
 tool selection; Ralph checks that inspection occurred.
 

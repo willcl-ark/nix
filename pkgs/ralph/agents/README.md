@@ -9,7 +9,7 @@ Major findings before that decision.
 ```mermaid
 flowchart TD
     router[Router] --> context[Historical design context, when enabled and selected]
-    context --> discovery[Discovery pool: overview, script, crypto, adversarial pair and selected audits]
+    context --> discovery[Discovery pool: overview, script, crypto, adversarial passes and selected audits]
     context --> history[Archaeologist and blind alternatives, when enabled]
     discovery --> followup[Test coverage follow-up, when needed]
     discovery --> escalation[Escalation adds audits to the running pool]
@@ -37,9 +37,9 @@ The [independent](independent/prompt.md) agent reviews the overall change.
 Specialists cover script, crypto, concurrency, state, public contracts, build changes,
 tests, dead code, commit flow and design. Discovery agents run concurrently in
 a bounded pool and never receive each other's output; pooled candidates keep a fixed
-stage order. Sensitive reviews add the two adversarial reviewers. They share a
-[prompt](adversarial/prompt.md) with selected consensus, wallet or P2P
-[domain instructions](adversarial/domains).
+stage order. Sensitive reviews add the multi-pass adversarial reviewers across
+distinct providers. They share a [prompt](adversarial/prompt.md) with selected
+consensus, wallet or P2P [domain instructions](adversarial/domains).
 
 Archaeology runs only when enabled. The router separately selects `none`,
 `focused`, or `full` historical research, with a reason and a question. This is

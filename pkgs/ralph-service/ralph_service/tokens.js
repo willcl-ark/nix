@@ -25,6 +25,7 @@ const SIZE_BANDS = [
   ['Under 10 KB', 0, 1e4, '--cyan'], ['10–40 KB', 1e4, 4e4, '--accent'], ['Over 40 KB', 4e4, Infinity, '--violet'],
 ];
 const isClaude = run => run.model.startsWith('claude-');
+const isGemini = run => run.model.startsWith('gemini-');
 
 const METRICS = {
   input: ['Input tokens', run => run.input],
@@ -245,7 +246,11 @@ const undotted = trend => ({...trend, dots: undefined});
 const samplesIn = (series, unit) => index => `${whole(series.samples[index])} ${unit}`;
 
 function byProvider(list, trend, read, samples) {
-  return [['Claude', '--accent', isClaude], ['OpenAI', '--violet', run => !isClaude(run)]].map(([name, tone, matches]) => {
+  return [
+    ['Claude', '--accent', isClaude],
+    ['OpenAI', '--violet', run => !isClaude(run) && !isGemini(run)],
+    ['Gemini', '--cyan', isGemini],
+  ].map(([name, tone, matches]) => {
     const part = list.map(item => ({...item, runs: item.runs.filter(matches), stages: item.stages.filter(matches)}))
       .filter(item => item.runs.length || item.stages.length);
     return line(name, tone, trend(part, read, samples));

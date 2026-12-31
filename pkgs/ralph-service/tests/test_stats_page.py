@@ -808,6 +808,15 @@ class StatsPageTests(unittest.TestCase):
                         {"input_tokens": 100, "output_tokens": 20},
                     ),
                     (
+                        "gemini",
+                        "gemini-4-neon-high",
+                        {
+                            "input_tokens": 150,
+                            "output_tokens": 25,
+                            "cached_tokens": 50,
+                        },
+                    ),
+                    (
                         "openai",
                         "gpt-6.1-sol",
                         {
@@ -843,24 +852,25 @@ class StatsPageTests(unittest.TestCase):
                 )
             summary = stats.collect_stats(root, root / "reports")
             totals = summary["usage"]["lifetime"]
-            self.assertEqual(totals["request_count"], 5)
+            self.assertEqual(totals["request_count"], 6)
             self.assertEqual(
                 totals["status_counts"],
-                {"completed": 2, "duplicate": 1, "failed": 1, "uncertain": 1},
+                {"completed": 3, "duplicate": 1, "failed": 1, "uncertain": 1},
             )
             self.assertEqual(totals["rate_limit_count"], 1)
             self.assertEqual(totals["http_status_counts"], {"429": 1})
             self.assertEqual(totals["tokens"]["reasoning"], 10)
-            self.assertEqual(totals["tokens"]["output"], 50)
+            self.assertEqual(totals["tokens"]["output"], 75)
             self.assertEqual(stats_page._failed_requests(totals), 2)
             self.assertIsNone(totals["providers"]["claude"]["tokens"]["cached"])
-            self.assertEqual(totals["tokens"]["input"], 300)
+            self.assertEqual(totals["tokens"]["input"], 450)
             self.assertEqual(totals["unknown_token_counts"]["cached"], 3)
             self.assertEqual(totals["providers"]["claude"]["request_count"], 1)
+            self.assertEqual(totals["providers"]["gemini"]["request_count"], 1)
             self.assertEqual(totals["providers"]["openai"]["request_count"], 4)
             self.assertFalse(summary["inventory"]["missing_sources"]["review_ledger"])
-            self.assertEqual(stats_page._fmt_tokens(totals, "input"), "300 (partial)")
-            self.assertEqual(stats_page._cache_rate(totals), "50.0%")
+            self.assertEqual(stats_page._fmt_tokens(totals, "input"), "450 (partial)")
+            self.assertEqual(stats_page._cache_rate(totals), "42.9%")
             self.assertEqual(
                 stats_page._fmt_tokens(totals["providers"]["claude"], "cached"), "N/A"
             )

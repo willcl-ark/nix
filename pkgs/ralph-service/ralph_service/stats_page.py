@@ -1072,7 +1072,7 @@ def _paired_section(summary):
     note = _field(
         paired,
         "note",
-        default="Observed reviews with completed adversarial pairs only; this is not recall or causality.",
+        default="Observed reviews with at least two completed adversarial passes across providers; this is not recall or causality.",
     )
     return (
         '<section id="paired"><h2>Adversarial model comparison</h2>'
