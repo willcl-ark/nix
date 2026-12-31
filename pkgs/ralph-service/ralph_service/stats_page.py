@@ -1264,27 +1264,20 @@ def _outcome_tag(review):
     )
 
 
-def _pr_label(review):
-    number = _pr_number(review)
-    if number is None:
-        return "N/A"
-    repository_id = review.get("repository_id", "core")
-    return f"{'bitcoin' if repository_id == 'core' else repository_id}#{number}"
-
-
-def _reviews_table(reviews, repository_url, report_base_url):
+def _reviews_table(reviews, repository_url, report_base_url, *, scoped=False, per_pr=False):
     if not reviews:
         return "<p>No saved reviews were recorded.</p>"
     levels = ["critical", "major", "minor", "suggestion"]
     labels = {"suggestion": "Suggestions"}
     rows = []
     latest = {}
+    runs = {}
     for review in reviews:
         number = _pr_number(review)
         key = (review.get("repository_id", "core"), number)
+        runs[key] = runs.get(key, 0) + 1
         if (
             number is not None
-            and _safe_report_name(review) is not None
             and (
                 key not in latest
                 or _review_sort_key(review) > _review_sort_key(latest[key])
@@ -1311,25 +1304,51 @@ def _reviews_table(reviews, repository_url, report_base_url):
         commit_text = _escape(head[:8]) if _valid_sha(head) else "N/A"
         commit_cell = f'<code data-search-text="{head if _valid_sha(head) else ""}">{commit_text}</code>'
         report_url = _report_url(review, report_base_url)
-        pr_text = _pr_label(review)
-        pr_cell = _link(report_url, pr_text) if report_url else _escape(pr_text)
-        marker = (
-            ' <span class="latest" title="Most recent saved review">*</span>'
-            if latest.get((review.get("repository_id", "core"), _pr_number(review)))
-            is review
-            else ""
-        )
+        number = _pr_number(review)
+        repo = review.get("repository_id", "core")
+        key = (repo, number)
+        newest = latest.get(key) is review
+        pr_cell = _pr_link(review, repository_url)
+        if not per_pr and number:
+            prefix = "" if scoped or not review.get("repository") else f"../repos/{quote(repo, safe='')}/reviews/"
+            label = "1 run" if runs[key] == 1 else f"{runs[key]} runs"
+            pr_cell += '<span class="subline">' + _link(f"{prefix}pr-{number}.html", label) + "</span>"
         tag, badge = _outcome_tag(review)
+        status = review.get("review_status", "unknown")
+        if review.get("skipped"):
+            status = "skipped"
+        elif _mapping(review.get("routing")).get("mode") == "draft" and status == "completed":
+            status = "concept"
+        warnings = [
+            label for field, label in [
+                ("cyber_refusals", "cyber"), ("provider_refusals", "refused"),
+                ("provisional_findings", "provisional"),
+            ] if review.get(field)
+        ]
+        if review.get("verification_status") == "failed":
+            warnings.append("unverified")
+        if report_url:
+            title = _link(report_url, review.get("pr_title") or "Unknown")
+        status_labels = {"concept": "Concept only", "completed": "Completed", "cyber": "Cyber refusal",
+                  "refused": "Provider refusal", "unverified": "Unverified", "provisional": "Provisional"}
+        details = [status_labels.get(status, status.capitalize())]
+        if status != "concept":
+            details.append("Coverage " + str(review.get("coverage") or "unknown"))
+        details.extend(status_labels[item] for item in warnings)
+        if not report_url:
+            details.append("Report unavailable")
+        if severities is None:
+            details.append("Severity unavailable")
         title_cell = (
-            f'<span class="review-title-cell">{badge}'
-            f'<span class="review-title" title="{title}">{title}</span></span>'
+            f'<span class="review-title-cell">{badge}<span class="review-title">{title}</span></span>'
+            + '<span class="subline">' + _escape(" · ".join(details)) + "</span>"
         )
-        repo_cell = _escape(
-            review.get("repository") or review.get("repository_id", "core")
-        )
+        commit_cell += '<span class="subline">' + _escape(review.get("reviewed") or "Undated") + "</span>"
         row_attrs = (
             '<tr'
             + (' class="clickable-row" data-href="' + _escape(report_url) + '"' if report_url else "")
+            + f' data-pr="{number}" data-latest="{int(newest)}"'
+            + f' data-status="{_escape(status)}" data-warning="{" ".join(warnings)}"'
             + ' data-filter="'
             + _escape(tag)
             + '" data-repository="'
@@ -1340,11 +1359,10 @@ def _reviews_table(reviews, repository_url, report_base_url):
         )
         rows.append(
             row_attrs
-            + f"<td>{pr_cell}{marker}</td>"
+            + f"<td>{pr_cell}</td>"
             + f"<td>{title_cell}</td>"
             + severity_cells
             + f"<td>{commit_cell}</td>"
-            + f"<td>{repo_cell}</td>"
             + "</tr>"
         )
     return _interactive_table(
@@ -1353,24 +1371,22 @@ def _reviews_table(reviews, repository_url, report_base_url):
             "Title",
             *[labels.get(level, level.title()) for level in levels],
             "Commit",
-            "Repository",
         ],
         rows,
         "reviews",
         filters=(
             ("completed", "Completed"),
-            ("cyber", "Cyber refusals"),
-            ("refused", "Other refusals"),
-            ("provisional", "Provisional findings"),
-            ("unverified", "Unverified"),
+            ("concept", "Concept only"),
+            ("skipped", "Skipped"),
             ("failed", "Failed"),
         ),
-        controls='<label>Repository <select data-repository-filter><option value="">All</option>'
-        + "".join(
-            f'<option value="{_escape(repo)}">{_escape(repo)}</option>'
-            for repo in sorted({r.get("repository_id", "core") for r in reviews})
+        controls=(
+            ("" if per_pr else '<label>Runs <select data-runs><option value="latest">Latest per PR</option><option value="all">All runs</option></select></label>')
+            + '<label>Warning <select data-warning-filter><option value="">Any</option>'
+            '<option value="cyber">Cyber refusals</option><option value="refused">Other refusals</option>'
+            '<option value="provisional">Provisional findings</option><option value="unverified">Unverified</option>'
+            '</select></label><label>Severity <select data-severity><option value="">Any</option>'
         )
-        + '</select></label><label>Severity <select data-severity><option value="">Any</option>'
         + "".join(
             f'<option value="{level}">{labels.get(level, level.title())}</option>'
             for level in levels
@@ -1714,7 +1730,12 @@ meter::-moz-meter-bar { background: repeating-linear-gradient(to right, var(--me
 .quota-timeline-marker { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--amber); box-shadow: 0 0 4px var(--amber); }
 .sort-button { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-transform: inherit; }
 td code { color: var(--muted); }
-.latest { color: var(--amber); font-weight: 700; cursor: help; }
+.reviews-list .review-title { max-width: none; white-space: normal; overflow-wrap: anywhere; }
+.reviews-list td:nth-child(2) { width: 100%; white-space: normal; }
+.reviews-list .subline { font-size: .77rem; white-space: normal; }
+.reviews-list td:last-child .subline { white-space: nowrap; }
+.reviews-list td:first-child { min-width: max-content; }
+.reviews-list th, .reviews-list td { padding-inline: .45rem; }
 .outcome-tag { cursor: help; }
 .outcome-tag.caution { color: var(--amber); }
 .outcome-tag.failed { color: var(--red); }
@@ -1774,7 +1795,7 @@ td code { color: var(--muted); }
   .review-cards .table-wrap td.severity.critical { background: var(--red); padding: 0 .5ch; }
   .review-cards td:nth-child(2) { order: 3; flex-basis: 100%; }
   .review-cards td:nth-child(n+7) { order: 4; color: var(--muted); font-size: .8rem; }
-  .review-cards td:nth-child(8)::before { content: "· "; }
+  .review-cards td:last-child .subline { display: inline; margin-left: 1ch; }
   .outcome-cards td:nth-child(1) { order: 1; flex: 1; }
   .outcome-cards td:nth-child(3) { order: 2; color: var(--muted); }
   .outcome-cards td:nth-child(2) { order: 3; flex-basis: 100%; }
@@ -1830,14 +1851,27 @@ document.querySelectorAll('.data-list').forEach(list => {
   const rows = [...list.querySelector('tbody').children];
   const search = list.querySelector('[data-search]');
   const filter = list.querySelector('select[data-filter]');
-  const repository = list.querySelector('[data-repository-filter]');
+  const runs = list.querySelector('[data-runs]');
+  const warning = list.querySelector('[data-warning-filter]');
   const severity = list.querySelector('[data-severity]');
   const sort = list.querySelector('[data-review-sort]');
   const counts = new Map(rows.map(row => [row, JSON.parse(row.dataset.severities || '{}')]));
-  const previous = list.querySelector('[data-prev]');
-  const next = list.querySelector('[data-next]');
-  const status = list.querySelector('[data-page]');
-  const searchable = new Map(rows.map(row => [row, (row.textContent + ' ' + [...row.querySelectorAll('[data-search-text]')]
+  const top = list.querySelector('.pagination');
+  const bottom = top.cloneNode(true);
+  list.querySelector('.list-controls').after(top);
+  list.append(bottom);
+  top.hidden = bottom.hidden = false;
+  top.tabIndex = -1;
+  const params = new URLSearchParams(location.hash.slice(1));
+  const controls = {q: search, status: filter, warning, severity, runs, sort};
+  for (const [name, control] of Object.entries(controls)) {
+    if (!control || !params.has(name)) continue;
+    control.value = params.get(name);
+    if (control.selectedIndex === -1) control.selectedIndex = 0;
+  }
+  const searchable = new Map(rows.map(row => [row, row.dataset.pr
+    ? row.querySelector('.review-title').textContent.toLocaleLowerCase()
+    : (row.textContent + ' ' + [...row.querySelectorAll('[data-search-text]')]
     .map(cell => cell.dataset.searchText).join(' ')).toLocaleLowerCase()]));
   const size = """
         + str(LIST_PAGE_SIZE)
@@ -1850,7 +1884,7 @@ document.querySelectorAll('.data-list').forEach(list => {
     return 0;
   });
   let order = rows;
-  let page = 0;
+  let page = Math.max(0, (parseInt(params.get('page'), 10) || 1) - 1);
   function render() {
     const query = search.value.trim().toLocaleLowerCase();
     const sorted = sort && sort.value === 'severity' ? bySeverity : rows;
@@ -1858,9 +1892,16 @@ document.querySelectorAll('.data-list').forEach(list => {
       list.querySelector('tbody').append(...sorted);
       order = sorted;
     }
-    const matches = sorted.filter(row => searchable.get(row).includes(query)
-      && (!filter || !filter.value || row.dataset.filter === filter.value)
-      && (!repository || !repository.value || row.dataset.repository === repository.value)
+    const reference = reviewReference(query);
+    const matches = sorted.filter(row => {
+      if (!row.dataset.pr) return searchable.get(row).includes(query);
+      if (reference) return row.dataset.pr === reference.number
+        && (!reference.repo || row.dataset.repository === reference.repo);
+      if (/^[a-f0-9]{4,40}$/.test(query)) return row.querySelector('code').dataset.searchText.startsWith(query);
+      return searchable.get(row).includes(query);
+    }).filter(row => (!runs || runs.value === 'all' || row.dataset.latest === '1')
+      && (!filter || !filter.value || (row.dataset.status || row.dataset.filter) === filter.value)
+      && (!warning || !warning.value || row.dataset.warning.split(' ').includes(warning.value))
       && (!severity || !severity.value || counts.get(row)[severity.value] > 0));
     page = Math.min(page, Math.max(0, Math.ceil(matches.length / size) - 1));
     const shown = new Set(matches.slice(page * size, (page + 1) * size));
@@ -1868,16 +1909,28 @@ document.querySelectorAll('.data-list').forEach(list => {
       const hidden = !shown.has(row);
       if (row.hidden !== hidden) row.hidden = hidden;
     });
-    status.textContent = matches.length
+    const range = matches.length
       ? `${page * size + 1}–${Math.min((page + 1) * size, matches.length)} of ${matches.length}`
       : 'No matching results';
-    previous.disabled = page === 0;
-    next.disabled = (page + 1) * size >= matches.length;
+    for (const bar of [top, bottom]) {
+      bar.querySelector('[data-page]').textContent = range;
+      bar.querySelector('[data-prev]').disabled = page === 0;
+      bar.querySelector('[data-next]').disabled = (page + 1) * size >= matches.length;
+    }
+    const queryState = new URLSearchParams();
+    for (const [name, control] of Object.entries(controls)) {
+      if (control && control.value && control.selectedIndex !== 0) queryState.set(name, control.value);
+    }
+    if (page) queryState.set('page', page + 1);
+    history.replaceState(null, '', location.pathname + location.search + (queryState.size ? '#' + queryState : ''));
+    if (runs) {
+      try { sessionStorage.setItem('ralph-reviews', location.pathname + location.hash); } catch {}
+    }
   }
   const tbody = list.querySelector('tbody');
   tbody.addEventListener('click', event => {
     const row = event.target.closest('tr[data-href]');
-    if (!row || event.target.closest('a, button, input, select')) return;
+    if (!row || event.target.closest('a, button, input, select, summary')) return;
     if (window.getSelection && window.getSelection().toString()) return;
     const href = row.dataset.href;
     if (event.metaKey || event.ctrlKey) window.open(href, '_blank', 'noopener');
@@ -1889,13 +1942,19 @@ document.querySelectorAll('.data-list').forEach(list => {
     if (!row || event.target.closest('a')) return;
     window.open(row.dataset.href, '_blank', 'noopener');
   });
-  search.addEventListener('input', () => { page = 0; render(); });
-  if (filter) filter.addEventListener('change', () => { page = 0; render(); });
-  for (const control of [severity, sort, repository]) if (control) control.addEventListener('change', () => { page = 0; render(); });
-  previous.addEventListener('click', () => { page--; render(); });
-  next.addEventListener('click', () => { page++; render(); });
+  for (const control of Object.values(controls)) {
+    if (control) control.addEventListener(control === search ? 'input' : 'change', () => { page = 0; render(); });
+  }
+  for (const bar of [top, bottom]) {
+    bar.addEventListener('click', event => {
+      if (!event.target.matches('button')) return;
+      page += event.target.hasAttribute('data-prev') ? -1 : 1;
+      render();
+      top.focus();
+      top.scrollIntoView({block: 'start'});
+    });
+  }
   list.querySelector('.list-controls').hidden = false;
-  list.querySelector('.pagination').hidden = false;
   render();
 });
 """
@@ -2177,7 +2236,8 @@ def _formal_runs_section(runs, report_base_url):
 def _reviews_html(summary, repository_url, report_base_url, *, number=None):
     title = "Reviews" if number is None else f"Reviews for PR #{number}"
     description = (
-        "Search saved reviews by PR, commit or outcome. " if number is None else ""
+        "Ralph reviews pull requests automatically. Check findings against the code. "
+        "Search by PR, commit prefix or title. Filters apply to the selected runs. " if number is None else ""
     )
     formal_section = ""
     if number is not None:
@@ -2190,9 +2250,13 @@ def _reviews_html(summary, repository_url, report_base_url, *, number=None):
     body = (
         f'<h1>{title}</h1><p class="subtitle">{description}Severity is estimated by Ralph.</p>'
         + '<section class="reviews-list">'
-        + _reviews_table(_sorted_reviews(summary), repository_url, report_base_url)
+        + _reviews_table(
+            _sorted_reviews(summary), repository_url, report_base_url,
+            scoped=bool(summary.get("repository_id")), per_pr=number is not None,
+        )
         + "</section>"
         + formal_section
+        + '<p><a href="/traces/">Search archived executions</a> · <a href="/formal/">Formal verification runs</a></p>'
     )
     return _page(title, summary, body, "../", "Reviews")
 

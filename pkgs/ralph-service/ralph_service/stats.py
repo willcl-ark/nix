@@ -569,6 +569,7 @@ def _review_summary(row, state_dir=None):
         "head": result.get("head_sha") or row["head"],
         "pr_title": _optional_string((result.get("run") or {}).get("pr_title")),
         "status": row["status"],
+        "reviewed": _review_day(row, result),
         "review_status": (result.get("run") or {}).get("status", "unknown"),
         "job_attempts": row["attempts"],
         "recorded_failed_attempts": max(0, int(row["attempts"] or 0)),

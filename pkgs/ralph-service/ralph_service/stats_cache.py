@@ -13,7 +13,7 @@ from urllib.parse import quote
 TOKEN_FIELDS = ("input", "output", "cached", "cache_write", "reasoning")
 
 # Bump whenever extraction or cached summary interpretation changes.
-VERSION = 13
+VERSION = 14
 
 USAGE_KEYS = (
     "review_id",

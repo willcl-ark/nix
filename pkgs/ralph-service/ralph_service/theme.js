@@ -16,3 +16,9 @@ if (themeToggle) {
   });
 }
 })();
+
+function reviewReference(query) {
+  const match = /^(?:([a-z][a-z0-9_-]*)#|#)?([0-9]+)$/.exec(query);
+  if (!match) return null;
+  return {repo: match[1] === 'bitcoin' ? 'core' : match[1], number: match[2]};
+}

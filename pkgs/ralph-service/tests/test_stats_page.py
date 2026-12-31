@@ -259,12 +259,13 @@ class StatsPageTests(unittest.TestCase):
                 archive_base_url="https://reports.example.org/traces",
             )
             page = (output / "reviews/index.html").read_text()
-            self.assertEqual(page.count('title="Most recent saved review"'), 2)
+            self.assertEqual(page.count('data-latest="1"'), 2)
             self.assertIn("https://reports.example/123-", page)
             self.assertIn("https://reports.example/gui/123-", page)
             self.assertIn("bitcoin/bitcoin", page)
             self.assertIn("bitcoin-core/gui-qml", page)
             self.assertNotIn("https://forge.example/bitcoin-core/gui-qml", page)
+            self.assertIn("https://github.com/bitcoin-core/gui-qml/pull/123", page)
             gui = (output / "repos/gui/reviews/index.html").read_text()
             self.assertIn("bitcoin-core/gui-qml", gui)
             self.assertIn("https://reports.example/gui/123-", gui)
@@ -748,7 +749,7 @@ class StatsPageTests(unittest.TestCase):
             ["<td>", '<td class="numeric">', "<td>"] * 2,
         )
 
-    def test_latest_marker_tracks_the_latest_available_report_per_pr(self):
+    def test_latest_run_includes_missing_reports_per_pr(self):
         reviews = [
             {"number": 42, "job_id": 1, "report_name": "older.html"},
             {"number": 42, "job_id": 3},
@@ -759,12 +760,12 @@ class StatsPageTests(unittest.TestCase):
             reviews, "https://example.org/repo", "https://example.org/reports"
         )
         rows = re.findall(r"<tr\b[^>]*>.*?</tr>", rendered, flags=re.S)
-        self.assertEqual(rendered.count('class="latest"'), 2)
+        self.assertEqual(rendered.count('data-latest="1"'), 2)
         for row in rows:
-            if "newer.html" in row or "other-pr.html" in row:
-                self.assertIn('class="latest"', row)
-            if "older.html" in row:
-                self.assertNotIn('class="latest"', row)
+            if "Report unavailable" in row or "other-pr.html" in row:
+                self.assertIn('data-latest="1"', row)
+            if "older.html" in row or "newer.html" in row:
+                self.assertIn('data-latest="0"', row)
 
     def test_adversarial_comparison_groups_historical_and_multipass_by_provider(self):
         paired = stats._new_adversarial_comparison()
@@ -896,10 +897,12 @@ class StatsPageTests(unittest.TestCase):
             "Minor",
             "Suggestions",
             "Commit",
-            "Repository",
         ]
         positions = [thead.index(f">{h}<") for h in headers]
         self.assertEqual(positions, sorted(positions))
+        self.assertNotIn(">Repository<", thead)
+        self.assertIn('data-status="completed" data-warning="cyber"', html)
+        self.assertIn('data-runs', html)
         self.assertNotIn(">Unclassified<", thead)
         self.assertNotIn(">Report<", thead)
         self.assertNotIn(">Outcome<", thead)

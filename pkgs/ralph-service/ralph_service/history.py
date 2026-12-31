@@ -364,7 +364,7 @@ def _search_page():
 <link rel="stylesheet" href="theme.css"><link rel="stylesheet" href="history.css"><script src="theme.js" defer></script><script src="history.js" defer></script></head><body>
 {theme.BUTTON}
 <h1>Search Ralph reports</h1>
-<form><label>PR number <input name="q" placeholder="PR number or gui#1049" aria-label="PR number or commit"></label>
+<form><label>PR or commit <input name="q" placeholder="PR number or gui#1049" aria-label="PR number or commit"></label>
 <button type="submit">Search</button></form>
 <p>You can also search by a commit hash or prefix.</p>
 <p id="search-status" role="status"></p>
@@ -403,11 +403,10 @@ if (searchInput) {
 
 async function searchReports(query) {
     const status = document.getElementById('search-status');
-    const qualified = /^([a-z][a-z0-9_-]*)#([0-9]+)$/.exec(query);
-    const repository = qualified ? qualified[1] : null;
-    const pr = qualified ? Number(qualified[2])
-        : /^#?[0-9]+$/.test(query) ? Number(query.replace('#', '')) : null;
-    const commit = /^[0-9a-f]{1,40}$/.test(query) ? query : null;
+    const reference = reviewReference(query);
+    const repository = reference?.repo;
+    const pr = reference ? Number(reference.number) : null;
+    const commit = !reference && /^[0-9a-f]{1,40}$/.test(query) ? query : null;
     if (pr === null && commit === null) {
         status.textContent = 'Enter a PR number or hexadecimal commit hash or prefix.';
         return;
