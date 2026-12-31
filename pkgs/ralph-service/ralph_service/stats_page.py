@@ -3105,65 +3105,76 @@ def _limits_html(summary, repository_url, archive_base_url):
 
 def _health_html(summary, archive_base_url):
     health = _mapping(summary.get("health"))
+    groups = health.get("groups", [])
+    alerts = sum(group["alert"] for group in groups)
+    thin = sum(len(group["runs"]) < 5 for group in groups)
+    headers = ["Stage / model", "Rule", "Affected", "Recent clean", "Reasons", "Examples"]
     rows = []
-    for group in health.get("groups", []):
+    for group in groups:
         runs = group["runs"]
         examples = " ".join(
             _report_name_link(
-                run.get("archive_name"), archive_base_url, f"#{run['number']}"
+                run.get("archive_name"), archive_base_url, f"#{run['number']}",
+                anchor="stage-" + group["stage"],
             )
             for run in runs
             if run["reasons"]
         )
-        rows.append(
-            [
-                _escape(group["repository_id"]),
-                _escape(group["stage"]),
-                _escape(group["model"]),
-                "Alert"
-                if group["alert"]
-                else "Insufficient samples"
-                if len(runs) < 5
-                else "Below threshold",
-                f"{group['affected']}/{len(runs)}",
-                _escape(
-                    ", ".join(
-                        f"{reason}: {count}"
-                        for reason, count in group["reasons"].items()
-                    )
-                    or "None"
-                ),
-                examples,
-            ]
+        clean = next((i for i, run in enumerate(runs) if run["reasons"]), len(runs))
+        status = (
+            "<strong>Alert</strong>" if group["alert"]
+            else "Insufficient samples" if len(runs) < 5
+            else "Below threshold"
         )
+        rows.append(_diagnostic_row(headers, [
+            f'{_escape(group["repository_id"])} · {_escape(group["stage"])}'
+            f'<span class="subline">{_escape(group["model"])}</span>',
+            status,
+            f"{group['affected']}/{len(runs)}",
+            f"{min(clean, 3)}/3",
+            _escape(", ".join(f"{reason} ({count})" for reason, count in group["reasons"].items()) or "None"),
+            examples or "—",
+        ]))
+    latest = health.get("latest")
+    updated = (
+        datetime.fromtimestamp(latest, UTC).strftime("%Y-%m-%d %H:%M UTC")
+        if latest is not None else "Unknown"
+    )
     body = (
-        "<section><h2>Review health</h2>"
-        + _section_note(
-            "Telegram alerts when at least three of the last five eligible stage runs are affected, "
-            "within 24 hours, grouped by repository, stage and model. "
-            "Failures, output truncation and unrepaired coverage evidence count. "
-            "Ordinary partial coverage and tool-cap saturation do not."
+        '<h1>Review health</h1><p class="subtitle">Last 24 hours · Last eligible sample '
+        + updated + '</p>'
+    )
+    if rows:
+        body += (
+            '<div class="cards">'
+            + _kpi("At alert threshold", str(alerts), "At least 3 affected out of 5")
+            + _kpi("Below threshold", str(len(groups) - alerts - thin), "Five samples")
+            + _kpi("Insufficient samples", str(thin), "Fewer than five samples")
+            + '</div><section class="diagnostics"><h2>Stage health</h2>'
+            + _section_note("Each group shows up to five runs. Recent clean counts consecutive unaffected runs, newest first, up to three.")
+            + _data_table(headers, rows)
+            + "</section>"
         )
-        + _data_table(
-            [
-                "Repository",
-                "Stage",
-                "Model",
-                "Rule",
-                "Affected",
-                "Reasons",
-                "Examples",
-            ],
-            [_cells(row) for row in rows],
+    else:
+        body += (
+            "<section><h2>No eligible samples in the last 24 hours</h2>"
+            "<p>Health is unknown. A saved stage needs a dated usage request to qualify.</p></section>"
+        )
+    body += (
+        "<details><summary>How alerts and recovery work</summary>"
+        + _section_note(
+            "Telegram alerts when three or more of the last five eligible runs are affected "
+            "within 24 hours for a repository, stage and model. Failures, output truncation and "
+            "unrepaired coverage evidence count. Ordinary partial coverage, repaired evidence and tool-cap saturation do not. "
+            "An incident recovers after three fresh consecutive successful runs. This snapshot shows the rule, "
+            "which can differ from an open incident."
         )
         + _section_note(
-            "Saved results only; live work and overwritten retry attempts are excluded. "
+            "Only saved results are included. Live work and overwritten retry attempts are excluded. "
             "Dates use the last completed usage request for each stage. "
-            f"{health.get('undated_runs', 0)} saved stage runs lack a usable date. "
-            "No samples means unknown health. Initial rejected evidence that was repaired does not trigger an alert. "
-            "An incident recovers after three fresh consecutive successful runs."
+            f"{health.get('undated_runs', 0)} saved stage runs lack a usable date."
         )
-        + "</section>"
+        + "</details>"
     )
     return _page(
         "Review health", summary, body, page_prefix="../", active="Review health"

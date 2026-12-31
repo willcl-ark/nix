@@ -101,6 +101,7 @@ def summarize(runs, requests, now):
     groups = {}
     stages = {}
     undated = 0
+    latest = None
     for run in runs:
         stamp = timestamps.get(
             tuple(
@@ -110,6 +111,7 @@ def summarize(runs, requests, now):
         if stamp is None:
             undated += 1
             continue
+        latest = stamp if latest is None else max(latest, stamp)
         if stamp < now - 86400:
             continue
         # Configurations change with every engine update and review tier, so
@@ -150,5 +152,6 @@ def summarize(runs, requests, now):
             stages.values(), key=lambda stage: (-stage["lost"], stage["stage"])
         ),
         "undated_runs": undated,
+        "latest": latest,
         "window_hours": 24,
     }
