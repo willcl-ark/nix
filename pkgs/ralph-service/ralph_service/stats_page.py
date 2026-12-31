@@ -273,7 +273,7 @@ def _top_kpis(summary):
     groups = _mapping(summary.get("health")).get("groups", [])
     return "".join([
         _kpi("Saved reviews", _fmt_int(overview.get("saved_reviews")),
-             f"{_fmt_int(inventory.get('unique_prs'))} queued PRs · skipped runs excluded", "reviews/#runs=all"),
+             f"{_fmt_int(inventory.get('unique_prs'))} queued PRs · skipped runs excluded", "reviews/#status=saved&amp;runs=all"),
         _kpi("Published findings", _fmt_int(overview.get("published_findings")),
              "Automated decisions · view attribution", "agents/"),
         _kpi("Addressed after review", _fmt_percent(counts.get("addressed"), total),
@@ -1300,6 +1300,7 @@ def _reviews_table(reviews, repository_url, report_base_url, *, scoped=False, pe
         rows,
         "reviews",
         filters=(
+            ("saved", "Non-skipped"),
             ("completed", "Completed"),
             ("concept", "Concept only"),
             ("skipped", "Skipped"),
@@ -1917,14 +1918,21 @@ document.querySelectorAll('.data-list').forEach(list => {
       order = sorted;
     }
     const reference = reviewReference(query);
-    const matches = sorted.filter(row => {
+    const commit = runs && !reference && /^[a-f0-9]{4,40}$/.test(query);
+    const candidates = sorted.filter(row => {
       if (!row.dataset.pr) return searchable.get(row).includes(query);
       if (reference) return row.dataset.pr === reference.number
         && (!reference.repo || row.dataset.repository === reference.repo);
       if (/^[a-f0-9]{4,40}$/.test(query)) return row.querySelector('code').dataset.searchText.startsWith(query);
       return searchable.get(row).includes(query);
-    }).filter(row => (!runs || runs.value === 'all' || row.dataset.latest === '1')
-      && (!filter || !filter.value || (row.dataset.status || row.dataset.filter) === filter.value)
+    });
+    if (commit && candidates.length && !candidates.some(row => row.dataset.latest === '1')) {
+      runs.value = 'all';
+    }
+    const matches = candidates.filter(row => (!runs || runs.value === 'all' || row.dataset.latest === '1')
+      && (!filter || !filter.value || (filter.value === 'saved'
+        ? row.dataset.status !== 'skipped'
+        : (row.dataset.status || row.dataset.filter) === filter.value))
       && (!role || !role.value || row.dataset.role === role.value)
       && (!stage || !stage.value || row.dataset.stage === stage.value)
       && (!model || !model.value || row.dataset.model === model.value)
@@ -2326,7 +2334,18 @@ def _reviews_html(summary, repository_url, report_base_url, *, number=None):
         "Search by PR, commit prefix or title. Filters apply to the selected runs. " if number is None else ""
     )
     formal_section = ""
+    navigation = ""
     if number is not None:
+        links = ['<a data-back-reviews href="./">← Reviews</a>']
+        repos = {
+            review.get("repository_id", "core") for review in _list(summary.get("reviews"))
+            if review.get("archive_name") or review.get("report_name")
+        }
+        for repo in sorted(repos):
+            prefix = "" if repo == "core" else quote(repo, safe="") + "/"
+            label = "PR history" if len(repos) == 1 else f"{repo} history"
+            links.append(_link(f"/traces/{prefix}{number}/", label))
+        navigation = "<p>" + " · ".join(links) + "</p>"
         pr_formal = [
             item
             for item in _list(summary.get("formal_runs"))
@@ -2334,7 +2353,8 @@ def _reviews_html(summary, repository_url, report_base_url, *, number=None):
         ]
         formal_section = _formal_runs_section(pr_formal, report_base_url)
     body = (
-        f'<h1>{title}</h1><p class="subtitle">{description}Severity is estimated by Ralph.</p>'
+        navigation
+        + f'<h1>{title}</h1><p class="subtitle">{description}Severity is estimated by Ralph.</p>'
         + '<section class="reviews-list">'
         + _reviews_table(
             _sorted_reviews(summary), repository_url, report_base_url,

@@ -760,8 +760,13 @@ class StatsPageTests(unittest.TestCase):
         rendered = stats_page._reviews_table(
             reviews, "https://example.org/repo", "https://example.org/reports"
         )
-        rows = re.findall(r"<tr\b[^>]*>.*?</tr>", rendered, flags=re.S)
+        rows = re.findall(r"<tr\b[^>]*>.*?</tr>", rendered, flags=re.DOTALL)
         self.assertEqual(rendered.count('data-latest="1"'), 2)
+        history = stats_page._reviews_html(
+            {"reviews": reviews}, None, "https://example.org/reports", number=42
+        )
+        self.assertIn('data-back-reviews', history)
+        self.assertIn('href="/traces/42/"', history)
         self.assertNotIn('class="subline"', rendered)
         self.assertIn(">Runs</th>", rendered)
         self.assertIn('href="pr-42.html" aria-label="3 runs for PR #42">3</a></td></tr>', rendered)
