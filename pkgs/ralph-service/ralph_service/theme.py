@@ -20,7 +20,7 @@ def save_assets(report_dir):
 
 def run_nav(current, *, review=None, verification=None, execution=None, history=None):
     """Only offer destinations that exist for this exact run."""
-    links = []
+    links = ['<a data-back-reviews href="/stats/reviews/">← Reviews</a>']
     for label, url in (
         ("Review", review),
         ("Verification", verification),

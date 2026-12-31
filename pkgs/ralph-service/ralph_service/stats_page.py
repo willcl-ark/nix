@@ -1542,6 +1542,8 @@ def _stats_style():
 @keyframes blink { 50% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .cursor { animation: none; } }
 .header-top { padding: 0 .4rem 2rem; }
+.mobile-menu { display: none; }
+.as-of { display: flex; flex-wrap: wrap; justify-content: space-between; color: var(--muted); font-size: .76rem; margin-bottom: .75rem; }
 .nav-label { color: var(--muted); font-size: .72rem; padding: 0 .4rem; }
 .nav-label::before { content: "# "; }
 .nav-label { text-transform: lowercase; }
@@ -1771,6 +1773,10 @@ td code { color: var(--muted); }
   header { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: .5rem 1rem; padding: .75rem 1rem; }
   .header-top { padding: 0; }
   header nav, .preview { grid-column: 1 / -1; margin: 0; }
+  header:has(.mobile-menu) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .5rem; }
+  header:has(.mobile-menu) nav { display: none; }
+  .mobile-menu { display: block; min-width: 0; width: 100%; font-size: .8rem; }
+  .sidebar-tools { justify-self: end; }
   nav[aria-label="Repositories"] { margin: 0; font-size: .78rem; }
   nav[aria-label="Repositories"] a[aria-current] { background: none; color: var(--accent); }
   nav[aria-label="Repositories"] a[aria-current]::before { color: var(--accent); }
@@ -1808,13 +1814,39 @@ def _script():
     return (
         theme.SCRIPT
         + """
+for (const nav of document.querySelectorAll('header nav')) {
+  const menu = document.createElement('select');
+  menu.className = 'mobile-menu';
+  menu.setAttribute('aria-label', nav.getAttribute('aria-label'));
+  const scope = nav.getAttribute('aria-label') === 'Repositories';
+  const links = [...nav.querySelectorAll('a')];
+  for (const link of links) {
+    menu.add(new Option(link.textContent, link.href, false, link.hasAttribute('aria-current')));
+  }
+  function destination(link) {
+    const url = new URL(link.href);
+    if (scope && location.hash) {
+      const filters = new URLSearchParams(location.hash.slice(1));
+      filters.delete('page');
+      filters.delete('repository');
+      url.hash = filters.toString();
+    }
+    return url.href;
+  }
+  if (scope) nav.addEventListener('click', event => {
+    const link = event.target.closest('a');
+    if (link) link.href = destination(link);
+  });
+  menu.addEventListener('change', () => { location.href = destination(links[menu.selectedIndex]); });
+  nav.after(menu);
+}
 const freshness = document.querySelector('[data-stats-freshness]');
 if (freshness) {
   fetch(freshness.dataset.statsFreshness, {cache: 'no-store'})
     .then(response => response.ok ? response.json() : Promise.reject())
     .then(data => {
       if (typeof data.generated_at === 'string') {
-        freshness.textContent = `Refreshed: ${data.generated_at}. `;
+        freshness.textContent = 'Updated ' + data.generated_at.slice(0, 16).replace('T', ' ') + ' UTC';
       }
     }).catch(() => {});
 }
@@ -1996,6 +2028,7 @@ def _header(summary, page_prefix="", active="Overview"):
         for path, label in links
     )
     scope = summary.get("repository_id")
+    current_path = next(path for path, label in links if label == active)
     scope_root = page_prefix + ("../../" if scope else "")
     scopes = summary.get("repository_names") or {
         key: value.get("repository", key)
@@ -2006,9 +2039,9 @@ def _header(summary, page_prefix="", active="Overview"):
         + (' aria-current="true"' if key == scope else "")
         + f">{_escape(name)}</a>"
         for key, path, name in [
-            (None, "index.html", "All repositories"),
+            (None, current_path, "All repositories"),
             *(
-                (key, "repos/" + quote(key, safe="") + "/index.html", name)
+                (key, "repos/" + quote(key, safe="") + "/" + current_path, name)
                 for key, name in scopes.items()
             ),
         ]
@@ -2033,8 +2066,8 @@ def _page(title, summary, body, page_prefix="", active="Overview"):
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{_escape(title)} · ralph stats</title><link rel="stylesheet" href="{page_prefix}theme.css"><link rel="stylesheet" href="{page_prefix}stats.css"><script src="{page_prefix}stats.js" defer></script></head>
-<body><a class="skip-link" href="#main">Skip to content</a>{_header(summary, page_prefix, active)}<main id="main">{body}</main>
-<footer><span data-stats-freshness="{page_prefix}freshness.json">Refresh time unavailable. </span>{_escape(_source_status(summary))}</footer>
+<body><a class="skip-link" href="#main">Skip to content</a>{_header(summary, page_prefix, active)}<main id="main"><div class="as-of"><span>{_escape(summary.get("repository") or "All repositories")}</span><span data-stats-freshness="{page_prefix}freshness.json">Refresh time unavailable</span></div>{body}</main>
+<footer>{_escape(_source_status(summary))}</footer>
 </body></html>
 """)
 

@@ -128,7 +128,7 @@ class ReportTests(unittest.TestCase):
         result["run"]["status"] = "failed"
         self.assertNotIn("Jump to a finding", render())
 
-    def test_review_footer_shows_elapsed_time_and_usage(self):
+    def test_review_header_shows_elapsed_time_and_usage(self):
         result = self.review_result("Approved explanation.")
         result["run"].update(
             elapsed_seconds=123.1,
@@ -138,11 +138,9 @@ class ReportTests(unittest.TestCase):
             },
         )
         record = report._public_record(123, result, "footer")
-        footer = report._html_report(record, "/archive", "/history").split("<footer>")[
-            1
-        ]
-        self.assertIn("Review time 2m 3s", footer)
-        self.assertIn("1,200 input / 300 output", footer)
+        header = report._html_report(record, "/archive", "/history").split("</header>")[0]
+        self.assertIn("Review time 2m 3s", header)
+        self.assertIn("1,200 input / 300 output", header)
 
     def test_report_stylesheet_url_changes_with_styles(self):
         result = self.review_result("Example")

@@ -22,3 +22,10 @@ function reviewReference(query) {
   if (!match) return null;
   return {repo: match[1] === 'bitcoin' ? 'core' : match[1], number: match[2]};
 }
+
+try {
+  const back = sessionStorage.getItem('ralph-reviews');
+  if (back && back.startsWith('/stats/') && new URL(back, location.href).origin === location.origin) {
+    for (const link of document.querySelectorAll('[data-back-reviews]')) link.href = back;
+  }
+} catch {}

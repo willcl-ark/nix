@@ -307,7 +307,7 @@ def _page(number, records):
 <title>Ralph reports for PR #{number}</title>
 <link rel="stylesheet" href="../theme.css"><link rel="stylesheet" href="../history.css"><script src="../theme.js" defer></script><script src="../history.js" defer></script></head><body>
 {theme.BUTTON}
-<p><a href="{search_root}">Search all reports</a></p>
+<p><a data-back-reviews href="/stats/reviews/">← Reviews</a> · <a href="{search_root}">Search all reports</a></p>
 <h1>{html.escape(repository)} PR #{number}</h1>
 <p>Saved review runs, newest first. Multiple reports may review the same commit.
 A saved report does not necessarily mean its review was posted.</p>
@@ -363,7 +363,7 @@ def _search_page():
 <title>Search Ralph reports</title>
 <link rel="stylesheet" href="theme.css"><link rel="stylesheet" href="history.css"><script src="theme.js" defer></script><script src="history.js" defer></script></head><body>
 {theme.BUTTON}
-<h1>Search Ralph reports</h1>
+<a data-back-reviews href="/stats/reviews/">← Reviews</a><h1>Search Ralph reports</h1>
 <form><label>PR or commit <input name="q" placeholder="PR number or gui#1049" aria-label="PR number or commit"></label>
 <button type="submit">Search</button></form>
 <p>You can also search by a commit hash or prefix.</p>

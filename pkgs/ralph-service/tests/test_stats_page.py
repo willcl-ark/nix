@@ -270,7 +270,7 @@ class StatsPageTests(unittest.TestCase):
             self.assertIn("bitcoin-core/gui-qml", gui)
             self.assertIn("https://reports.example/gui/123-", gui)
             self.assertNotIn("https://reports.example/123-", gui)
-            self.assertIn('href="../../../index.html"', gui)
+            self.assertIn('href="../../../reviews/"', gui)
 
             pr = (output / "reviews/pr-123.html").read_text()
             self.assertIn("https://reports.example/123-", pr)

@@ -1178,7 +1178,9 @@ def _stage_table(stages, stage_metrics):
         return f"{value:,}" if type(value) is int else "—"
 
     rows = []
-    for name, stage in stages.items():
+    for name, stage in sorted(
+        stages.items(), key=lambda item: _stage_marker(item[1]) in ("ok", "skip")
+    ):
         metrics = stage_metrics.get(name) or {}
         seconds = metrics.get("total_model_seconds")
         duration = f"{seconds:.2f}s" if type(seconds) in (float, int) else "—"
@@ -1559,7 +1561,7 @@ def _html_report(
         return finding_marker(
             f'<section id="{_escape(anchor)}" class="report-finding">'
             f'<a class="finding-permalink" href="{href}" '
-            'aria-label="Link to this finding">Link</a>'
+            f'aria-label="Link to {_escape(title)}">Link</a>'
         )
 
     def finding_suffix(finding):
@@ -1601,7 +1603,7 @@ def _html_report(
     if record.get("merge_conflict"):
         review = "Review skipped because the PR conflicts with the target branch."
     elif record.get("findings_export_status") != "supported":
-        review = "No approved findings export is available. See the Run archive."
+        review = "No approved findings export is available. See Execution."
         if failed:
             review = "Review failed. " + review
     else:
@@ -1702,14 +1704,15 @@ def _html_report(
 {theme.run_nav("Review", verification=verification_url, execution=archive_url, history=history_url + "#run-" + record["report_id"])}
 <h1>{_escape_with_code(record.get("pr_title") or "Review report")}</h1>
 <p>{_escape(record.get("repository") or record.get("repository_id") or "core")}: {_pr_link(record)}</p>
+<p class="report-metadata">PR head: {_commit_link(record, record.get("head"))} · Target: {_commit_link(record, record.get("base"))}{_merge_metadata(record)}<br>
+{"Run ended" if failed else "Completed"}: {_escape(record.get("review_completed_at") or "unknown")}{" · " + _escape(usage) if usage else ""}</p>
 {_formal_banner(formal_section)}
 {navigation}
 </header>
 <main data-feedback-url="{_escape(feedback_url)}">{content}</main>
 <footer>
-<p class="report-metadata">PR head: {_commit_link(record, record.get("head"))} · Target: {_commit_link(record, record.get("base"))}{_merge_metadata(record)}<br>
-{"Run ended" if failed else "Completed"}: {_escape(record.get("review_completed_at") or "unknown")}{" · " + _escape(usage) if usage else ""}</p>
-<p><a href="{_escape(archive_url)}">Run archive</a> · <a href="{_escape(history_url)}">Previous runs</a></p>
+
+<p><a href="{_escape(archive_url)}">Execution</a> · <a href="{_escape(history_url)}">History</a></p>
 </footer>
 </body>
 </html>

@@ -9,20 +9,19 @@ main > details:has(+ .finding-feedback) {
 }
 .finding-feedback {
   margin: 1rem 0;
-  padding: 1rem 1.15rem;
-  border: 1px solid var(--border);
-  background: var(--surface);
+  padding: 0;
   font-size: .875rem;
 }
 .finding-feedback fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
-.finding-feedback legend { padding: 0; margin-bottom: .6rem; font-weight: 600; }
-.feedback-votes { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.finding-feedback legend { float: left; padding: .4rem 1rem .4rem 0; font-weight: 600; }
+.feedback-votes { display: inline-flex; margin-right: .8rem; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .feedback-votes button { min-width: 4rem; }
 .feedback-votes [data-count] { margin-left: 1ch; color: var(--muted); }
 .feedback-votes [data-count]:empty { display: none; }
 .feedback-votes button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .feedback-selection { margin-left: .25rem; color: var(--muted); }
 .finding-feedback .feedback-explanation { border: 0; margin: .75rem 0 0; padding: 0; }
+.finding-feedback .feedback-explanation:not([open]) { display: inline-block; }
 .feedback-optional, .feedback-hint { color: var(--muted); }
 .feedback-optional { margin-left: .25rem; font-size: .8rem; }
 .feedback-explanation label { display: block; margin: .75rem 0 .4rem; }
