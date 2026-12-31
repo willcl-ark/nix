@@ -1153,6 +1153,8 @@ class StatsPageTests(unittest.TestCase):
             "accounts": [{"provider": "claude", "status": "ok", "windows": windows}],
         }
         rendered = stats_page._quota_timeline(subscriptions)
+        self.assertIn("<details open><summary>Weekly</summary>", rendered)
+        self.assertIn("<details><summary>5-hour</summary>", rendered)
         self.assertIn("Fable &lt;5&gt;", rendered)
         self.assertNotIn("Fable <5>", rendered)
         self.assertIn("left:7.1429%;width:50.0000%", rendered)

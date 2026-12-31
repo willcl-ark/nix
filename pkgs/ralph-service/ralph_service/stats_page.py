@@ -2611,8 +2611,9 @@ def _quota_timeline(subscriptions):
                 "</div></div>"
             )
         title = "Weekly" if weekly else "5-hour"
+        expanded = " open" if weekly else ""
         charts.append(
-            f'<details><summary>{title}</summary><div class="quota-timeline-scroll">'
+            f'<details{expanded}><summary>{title}</summary><div class="quota-timeline-scroll">'
             f'<div class="quota-timeline-grid" style="--quota-tick:{100 / tick_count:.4f}%"><div class="quota-timeline-row"><div></div>'
             '<div class="quota-timeline-axis">'
             + "".join(ticks)
