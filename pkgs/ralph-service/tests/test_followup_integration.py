@@ -426,10 +426,16 @@ class FollowupIntegrationTests(unittest.TestCase):
             self.assertEqual(saved["old_merge"], merges[old_head])
             self.assertEqual(saved["new_merge"], merges[new_head])
             self.assertIn("+if (divisor == 0)", saved["text"])
+            files = {}
+            urls = stats_page._assessment_chunks(addressed["findings"], files.__setitem__)
             rendered = stats_page._addressed_table(
-                addressed["findings"], "https://example.invalid/repo", ""
+                addressed["findings"], "https://example.invalid/repo", "", urls
             )
-            self.assertIn("+if (divisor == 0)", rendered)
+            self.assertNotIn("+if (divisor == 0)", rendered)
+            name, offset = urls[0]
+            self.assertIn(name, rendered)
+            detail = json.loads(files["addressed/" + name])[offset]
+            self.assertIn("+if (divisor == 0)", detail["source_evidence"][0]["text"])
             row = answer["findings"][0]
             candidate = {**captured["findings"][0], "source_head": old_head}
             registry = {item["evidence_id"]: item for item in candidate["evidence"]}

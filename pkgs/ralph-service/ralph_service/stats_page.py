@@ -388,52 +388,56 @@ def _addressed_findings(summary):
     return [item for item in _list(addressed.get("findings")) if isinstance(item, dict)]
 
 
-def _addressed_table(findings, repository_url, report_base_url):
+def _assessment_chunks(findings, write):
+    # Keep related findings together. Content-addressed URLs prevent an open
+    # dashboard from silently showing evidence for a different assessment.
+    groups = {}
+    for index, finding in enumerate(findings):
+        groups.setdefault(finding["source_job_id"] // 10, []).append(index)
+    urls = {}
+    for indexes in groups.values():
+        payload = json.dumps([
+            {key: findings[i].get(key) for key in
+             ("reason", "evidence", "source_evidence", "model", "assessed_at")}
+            for i in indexes
+        ], ensure_ascii=False, separators=(",", ":"))
+        name = "evidence-" + hashlib.sha256(payload.encode()).hexdigest()[:24] + ".json"
+        write("addressed/" + name, payload)
+        for offset, index in enumerate(indexes):
+            urls[index] = (name, offset)
+    return urls
+
+
+def _addressed_table(findings, repository_url, report_base_url, urls):
     if not findings:
         return "<p>No addressed-finding assessments were recorded.</p>"
-    rows = []
-    for finding in findings:
-        source_name = _safe_report_name(
-            {"report_name": finding.get("source_report_name")}
-        )
-        title = report._escape_with_code(
-            finding.get("title") or finding.get("finding_id", "unknown")
-        )
-        title += '<span class="subline">' + _escape(finding.get("path", "")) + "</span>"
+    index = []
+    for i, finding in enumerate(findings):
+        name = _safe_report_name(finding, "source_report_name")
         status = finding.get("status", "unclear")
-        detail = (
-            "<details><summary>Assessment</summary><p>"
-            + _escape(finding.get("reason", ""))
-            + "</p><p>"
-            + _escape(finding.get("evidence", ""))
-            + "</p>"
-            + (
-                report._json_html(finding["source_evidence"])
-                if finding.get("source_evidence")
-                else ""
-            )
-            + "<p>"
-            + _report_name_link(source_name, report_base_url, "Source report")
-            + " · "
-            + _compare_link(finding, repository_url)
-            + '</p><p class="note">'
-            + _escape(finding.get("assessed_at", "N/A"))
-            + " · "
-            + _escape(finding.get("model", "unknown"))
-            + "</p></details>"
-        )
-        row = _cells(
-            [_pr_link(finding, repository_url), title, _escape(status), detail]
-        )
-        rows.append(row.replace("<tr>", f'<tr data-filter="{_escape(status)}">', 1))
+        title = finding.get("title") or finding.get("finding_id") or "Unknown"
+        path = finding.get("path") or ""
+        file, offset = urls[i]
+        links = _report_name_link(name, report_base_url, "Source report")
+        links += " · " + _compare_link(finding, repository_url)
+        pr = _pr_link(finding, repository_url)
+        row = _cells([
+            pr,
+            report._escape_with_code(title) + '<span class="subline">' + _escape(path) + "</span>",
+            _escape(status.replace("_", " ").capitalize()),
+            f'<details data-file="{file}" data-index="{offset}"><summary>Assessment</summary>'
+            f'<p>{links}</p></details>',
+        ])
+        index.append([status, f"{_pr_number(finding)} {title} {path}", row])
+    # The index holds only escaped row markup and searchable labels.
+    data = json.dumps(index, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
     return _interactive_table(
         ["PR", "Finding", "Outcome", "Evidence"],
-        rows,
+        [item[2] for item in index[:LIST_PAGE_SIZE]],
         "outcomes",
-        [
-            (v, v.replace("_", " ").capitalize())
-            for v in ("addressed", "partially_addressed", "still_present", "unclear")
-        ],
+        [(v, v.replace("_", " ").capitalize())
+         for v in ("addressed", "partially_addressed", "still_present", "unclear")],
+        controls=f'<script type="application/json" data-outcomes>{data}</script>',
         phone_cards="outcome-cards",
     )
 
@@ -441,9 +445,10 @@ def _addressed_table(findings, repository_url, report_base_url):
 def _addressed_section(summary):
     addressed = _mapping(summary.get("addressed_findings"))
     counts = _mapping(addressed.get("status_counts"))
-    usage = _mapping(addressed.get("usage"))
+    assessed = addressed.get("evaluated_findings")
     count_rows = "".join(
-        f"<tr><td>{_escape(status)}</td><td>{_fmt_int(counts.get(status))}</td></tr>"
+        f'<tr><td><a href="#status={status}">{status.replace("_", " ").capitalize()}</a></td>'
+        f'<td>{_fmt_int(counts.get(status))}</td><td>{_fmt_percent(counts.get(status), assessed)}</td></tr>'
         for status in ("addressed", "partially_addressed", "still_present", "unclear")
     )
     coverage = (
@@ -470,16 +475,20 @@ def _addressed_section(summary):
             )
         )
         + f"<p>{coverage}</p>"
-        + '<div class="split"><div>'
-        + "<table><thead><tr><th>Status</th><th>Findings</th></tr></thead>"
-        + f"<tbody>{count_rows}</tbody></table></div>"
-        + "<div>"
-        + f"<p>Assessment jobs: {_fmt_int(_field(addressed, 'assessment_jobs'))}</p>"
-        + f"<p>Assessment usage: {_fmt_int(_field(usage, 'request_count'))} request records; "
-        + f"{_fmt_tokens(usage, 'input')} input tokens; "
-        + f"{_fmt_tokens(usage, 'output')} output tokens.</p>"
-        + "</div></div>"
-        + "</section>"
+        + "<table><thead><tr><th>Status</th><th>Findings</th><th>Of assessed</th></tr></thead>"
+        + f"<tbody>{count_rows}</tbody></table></section>"
+    )
+
+
+def _assessment_usage(summary):
+    addressed = _mapping(summary.get("addressed_findings"))
+    usage = _mapping(addressed.get("usage"))
+    return (
+        "<details><summary>Follow-up usage</summary>"
+        f"<p>{_fmt_int(addressed.get('assessment_jobs'))} assessment jobs · "
+        f"{_fmt_int(usage.get('request_count'))} request records · "
+        f"{_fmt_tokens(usage, 'input')} input tokens · "
+        f"{_fmt_tokens(usage, 'output')} output tokens</p></details>"
     )
 
 
@@ -1590,6 +1599,8 @@ th { font-size: .72rem; font-weight: 400; color: var(--muted); background: trans
 tbody tr:last-child > td { border-bottom: 0; }
 tbody tr:hover { background: var(--raised); box-shadow: inset 2px 0 var(--accent); }
 td { font-variant-numeric: tabular-nums; }
+.outcome-cards details[open] { min-width: min(25rem, 65vw); overflow-wrap: anywhere; }
+.outcome-cards pre { white-space: pre-wrap; }
 .reviews-list td { padding-top: .35rem; padding-bottom: .35rem; white-space: nowrap; }
 .review-title { display: block; max-width: 50ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .severity.zero { color: var(--muted); }
@@ -1880,14 +1891,49 @@ if (leaderboard) {
   });
 }
 document.querySelectorAll('.data-list').forEach(list => {
-  const rows = [...list.querySelector('tbody').children];
+  const index = list.querySelector('[data-outcomes]');
+  const rows = index ? JSON.parse(index.textContent).map(([filter, text, markup]) =>
+    ({dataset: {filter}, text, markup})) : [...list.querySelector('tbody').children];
+  if (index) {
+    list.addEventListener('toggle', async event => {
+      const details = event.target;
+      if (!details.open || !details.dataset.file || details.dataset.loaded) return;
+      details.dataset.loaded = '1';
+      const content = document.createElement('div');
+      details.append(content);
+      content.textContent = 'Loading evidence…';
+      try {
+        const response = await fetch(details.dataset.file);
+        if (!response.ok) throw new Error();
+        const item = (await response.json())[details.dataset.index];
+        content.textContent = item.reason;
+        for (const text of [item.evidence, [item.assessed_at, item.model].filter(Boolean).join(' · ')]) {
+          if (!text) continue;
+          const note = document.createElement('p');
+          note.textContent = text;
+          content.append(note);
+        }
+        if (item.source_evidence?.length) {
+          const raw = document.createElement('details');
+          const label = document.createElement('summary');
+          label.textContent = 'Source evidence (JSON)';
+          const pre = document.createElement('pre');
+          pre.textContent = JSON.stringify(item.source_evidence, null, 2);
+          raw.append(label, pre);
+          content.append(raw);
+        }
+      } catch {
+        content.textContent = 'Evidence unavailable. Refresh the page to retry.';
+      }
+    }, true);
+  }
   const search = list.querySelector('[data-search]');
   const filter = list.querySelector('select[data-filter]');
   const runs = list.querySelector('[data-runs]');
   const warning = list.querySelector('[data-warning-filter]');
   const severity = list.querySelector('[data-severity]');
   const sort = list.querySelector('[data-review-sort]');
-  const counts = new Map(rows.map(row => [row, JSON.parse(row.dataset.severities || '{}')]));
+  const counts = !severity && !sort ? null : new Map(rows.map(row => [row, JSON.parse(row.dataset.severities || '{}')]));
   const top = list.querySelector('.pagination');
   const bottom = top.cloneNode(true);
   list.querySelector('.list-controls').after(top);
@@ -1901,14 +1947,14 @@ document.querySelectorAll('.data-list').forEach(list => {
     control.value = params.get(name);
     if (control.selectedIndex === -1) control.selectedIndex = 0;
   }
-  const searchable = new Map(rows.map(row => [row, row.dataset.pr
+  const searchable = new Map(rows.map(row => [row, index ? row.text.toLocaleLowerCase() : row.dataset.pr
     ? row.querySelector('.review-title').textContent.toLocaleLowerCase()
     : (row.textContent + ' ' + [...row.querySelectorAll('[data-search-text]')]
     .map(cell => cell.dataset.searchText).join(' ')).toLocaleLowerCase()]));
   const size = """
         + str(LIST_PAGE_SIZE)
         + """;
-  const bySeverity = [...rows].sort((a, b) => {
+  const bySeverity = !sort ? rows : [...rows].sort((a, b) => {
     for (const level of ['critical', 'major', 'minor', 'suggestion', 'unknown']) {
       const difference = (counts.get(b)[level] || 0) - (counts.get(a)[level] || 0);
       if (difference) return difference;
@@ -1937,7 +1983,8 @@ document.querySelectorAll('.data-list').forEach(list => {
       && (!severity || !severity.value || counts.get(row)[severity.value] > 0));
     page = Math.min(page, Math.max(0, Math.ceil(matches.length / size) - 1));
     const shown = new Set(matches.slice(page * size, (page + 1) * size));
-    rows.forEach(row => {
+    if (index) list.querySelector('tbody').innerHTML = [...shown].map(row => row.markup).join('');
+    else rows.forEach(row => {
       const hidden = !shown.has(row);
       if (row.hidden !== hidden) row.hidden = hidden;
     });
@@ -1974,6 +2021,17 @@ document.querySelectorAll('.data-list').forEach(list => {
     if (!row || event.target.closest('a')) return;
     window.open(row.dataset.href, '_blank', 'noopener');
   });
+  if (index) {
+    for (const link of document.querySelectorAll('#addressed a')) {
+      link.addEventListener('click', event => {
+        event.preventDefault();
+        filter.value = new URLSearchParams(link.hash.slice(1)).get('status');
+        page = 0;
+        render();
+        top.scrollIntoView();
+      });
+    }
+  }
   for (const control of Object.values(controls)) {
     if (control) control.addEventListener(control === search ? 'input' : 'change', () => { page = 0; render(); });
   }
@@ -2294,16 +2352,16 @@ def _reviews_html(summary, repository_url, report_base_url, *, number=None):
     return _page(title, summary, body, "../", "Reviews")
 
 
-def _addressed_html(summary, repository_url, report_base_url):
+def _addressed_html(summary, repository_url, report_base_url, urls):
     body = (
-        '<h1>Outcomes</h1><p class="subtitle">What happened to findings after review.</p>'
+        '<h1>Outcomes</h1><p class="subtitle">Automated follow-up on later revisions. <a href="#concepts">Conceptual concerns ↓</a></p>'
         + _addressed_section(summary)
         + "<section><h2>Finding assessments</h2>"
         + _addressed_table(
-            _addressed_findings(summary), repository_url, report_base_url
+            _addressed_findings(summary), repository_url, report_base_url, urls
         )
         + "</section>"
-        + _concept_section(summary)
+        + '<div id="concepts">' + _concept_section(summary) + "</div>"
     )
     return _page("Outcomes", summary, body, "../", "Outcomes")
 
@@ -2515,6 +2573,7 @@ def _usage_html(summary):
         + _charts_section(summary)
         + "<noscript><p>Charts need JavaScript.</p></noscript>"
         + _usage_section(summary)
+        + _assessment_usage(summary)
         + _model_section(summary)
         + "<details><summary>Routing and review distributions</summary>"
         + _routing_section(summary)
@@ -3182,9 +3241,14 @@ def save_stats(
         ("index.html", _html),
         ("agents/index.html", _agents_html),
         ("reviews/index.html", _reviews_html),
-        ("addressed/index.html", _addressed_html),
     ):
         write(name, render(summary, repository_url, report_base_url))
+    urls = _assessment_chunks(_addressed_findings(summary), write)
+    write("addressed/index.html", _addressed_html(summary, repository_url, report_base_url, urls))
+    current = {name for name, _ in urls.values()}
+    for path in (output_dir / "addressed").glob("evidence-*.json"):
+        if re.fullmatch(r"evidence-[0-9a-f]{24}[.]json", path.name) and path.name not in current:
+            path.unlink()
     reviews_by_pr = {}
     for review in _list(summary.get("reviews")):
         number = _pr_number(review)
