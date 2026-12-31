@@ -819,6 +819,17 @@ def _ledger_record(provider, row):
         provider = "claude"
     elif provider == "openai" and model.startswith("gemini-"):
         provider = "gemini"
+    # agy reports uncached input separately from cache reads. Normalize the
+    # raw ledger here so that historical runs use the same units as new ones.
+    cached = tokens["cached"]
+    if cached is not None:
+        if tokens["input"] is None:
+            tokens["cached"] = None
+        elif provider == "gemini":
+            tokens["input"] += cached
+        elif cached > tokens["input"]:
+            tokens["cached"] = None
+            usage_incomplete = True
     searches = usage.get("web_search_calls") if isinstance(usage, dict) else None
     # A duplicate attempt counts as a request, but its usage was already counted.
     counted = row["status"] != "duplicate"

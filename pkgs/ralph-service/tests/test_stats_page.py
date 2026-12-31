@@ -987,14 +987,15 @@ class StatsPageTests(unittest.TestCase):
             self.assertEqual(totals["tokens"]["output"], 75)
             self.assertEqual(stats_page._failed_requests(totals), 2)
             self.assertIsNone(totals["providers"]["claude"]["tokens"]["cached"])
-            self.assertEqual(totals["tokens"]["input"], 450)
+            self.assertEqual(totals["tokens"]["input"], 500)
             self.assertEqual(totals["unknown_token_counts"]["cached"], 3)
             self.assertEqual(totals["providers"]["claude"]["request_count"], 1)
             self.assertEqual(totals["providers"]["gemini"]["request_count"], 1)
             self.assertEqual(totals["providers"]["openai"]["request_count"], 4)
             self.assertFalse(summary["inventory"]["missing_sources"]["review_ledger"])
-            self.assertEqual(stats_page._fmt_tokens(totals, "input"), "450 (partial)")
-            self.assertEqual(stats_page._cache_rate(totals), "42.9%")
+            self.assertEqual(stats_page._fmt_tokens(totals, "input"), "500 (partial)")
+            self.assertEqual(stats_page._cache_rate(totals), "37.5%")
+            self.assertEqual(stats_page._cache_rate(totals["providers"]["gemini"]), "25.0%")
             self.assertEqual(
                 stats_page._fmt_tokens(totals["providers"]["claude"], "cached"), "N/A"
             )

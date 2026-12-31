@@ -30,7 +30,7 @@ const isGemini = run => run.model.startsWith('gemini-');
 const METRICS = {
   input: ['Input tokens', run => run.input],
   uncached: ['Uncached input tokens', run =>
-    run.input === null || run.cached === null ? null : run.input - run.cached],
+    run.cache_input === null || run.cached === null ? null : run.cache_input - run.cached],
   output: ['Output tokens', run => run.output],
   total: ['Input + output tokens', run =>
     run.input === null || run.output === null ? null : run.input + run.output],
