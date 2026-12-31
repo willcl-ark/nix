@@ -761,6 +761,10 @@ class StatsPageTests(unittest.TestCase):
         )
         rows = re.findall(r"<tr\b[^>]*>.*?</tr>", rendered, flags=re.S)
         self.assertEqual(rendered.count('data-latest="1"'), 2)
+        self.assertNotIn('class="subline"', rendered)
+        self.assertIn(">Runs</th>", rendered)
+        self.assertIn('href="pr-42.html" aria-label="3 runs for PR #42">3</a></td></tr>', rendered)
+        self.assertNotIn(">Runs</th>", stats_page._reviews_table(reviews, None, None, per_pr=True))
         for row in rows:
             if "Report unavailable" in row or "other-pr.html" in row:
                 self.assertIn('data-latest="1"', row)

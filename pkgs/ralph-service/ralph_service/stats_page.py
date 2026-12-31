@@ -1214,10 +1214,16 @@ def _reviews_table(reviews, repository_url, report_base_url, *, scoped=False, pe
         key = (repo, number)
         newest = latest.get(key) is review
         pr_cell = _pr_link(review, repository_url)
+        runs_cell = ""
         if not per_pr and number:
             prefix = "" if scoped or not review.get("repository") else f"../repos/{quote(repo, safe='')}/reviews/"
             label = "1 run" if runs[key] == 1 else f"{runs[key]} runs"
-            pr_cell += '<span class="subline">' + _link(f"{prefix}pr-{number}.html", label) + "</span>"
+            runs_cell = (
+                f'<td class="numeric run-count"><a href="{prefix}pr-{number}.html" '
+                f'aria-label="{label} for PR #{number}">{runs[key]}</a></td>'
+            )
+        elif not per_pr:
+            runs_cell = "<td>—</td>"
         tag, badge = _outcome_tag(review)
         status = review.get("review_status", "unknown")
         if review.get("skipped"):
@@ -1234,21 +1240,12 @@ def _reviews_table(reviews, repository_url, report_base_url, *, scoped=False, pe
             warnings.append("unverified")
         if report_url:
             title = _link(report_url, review.get("pr_title") or "Unknown")
-        status_labels = {"concept": "Concept only", "completed": "Completed", "cyber": "Cyber refusal",
-                  "refused": "Provider refusal", "unverified": "Unverified", "provisional": "Provisional"}
-        details = [status_labels.get(status, status.capitalize())]
-        if status != "concept":
-            details.append("Coverage " + str(review.get("coverage") or "unknown"))
-        details.extend(status_labels[item] for item in warnings)
-        if not report_url:
-            details.append("Report unavailable")
-        if severities is None:
-            details.append("Severity unavailable")
+        else:
+            title = f'<span title="Report unavailable">{title}</span>'
         title_cell = (
-            f'<span class="review-title-cell">{badge}<span class="review-title">{title}</span></span>'
-            + '<span class="subline">' + _escape(" · ".join(details)) + "</span>"
+            f'<span class="review-title-cell">{badge}'
+            f'<span class="review-title" title="{_escape(review.get("pr_title") or "Unknown")}">{title}</span></span>'
         )
-        commit_cell += '<span class="subline">' + _escape(review.get("reviewed") or "Undated") + "</span>"
         row_attrs = (
             '<tr'
             + (' class="clickable-row" data-href="' + _escape(report_url) + '"' if report_url else "")
@@ -1268,6 +1265,7 @@ def _reviews_table(reviews, repository_url, report_base_url, *, scoped=False, pe
             + f"<td>{title_cell}</td>"
             + severity_cells
             + f"<td>{commit_cell}</td>"
+            + runs_cell
             + "</tr>"
         )
     return _interactive_table(
@@ -1276,6 +1274,7 @@ def _reviews_table(reviews, repository_url, report_base_url, *, scoped=False, pe
             "Title",
             *[labels.get(level, level.title()) for level in levels],
             "Commit",
+            *([] if per_pr else ["Runs"]),
         ],
         rows,
         "reviews",
@@ -1643,10 +1642,11 @@ meter::-moz-meter-bar { background: repeating-linear-gradient(to right, var(--me
 .quota-timeline-marker { position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--amber); box-shadow: 0 0 4px var(--amber); }
 .sort-button { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-transform: inherit; }
 td code { color: var(--muted); }
-.reviews-list .review-title { max-width: none; white-space: normal; overflow-wrap: anywhere; }
-.reviews-list td:nth-child(2) { width: 100%; white-space: normal; }
-.reviews-list .subline { font-size: .77rem; white-space: normal; }
-.reviews-list td:last-child .subline { white-space: nowrap; }
+.reviews-list .review-title { max-width: none; }
+.reviews-list td:nth-child(2) { width: 100%; }
+@media (min-width: 751px) {
+  .reviews-list .review-title-cell { display: flex; width: 0; min-width: 100%; }
+}
 .reviews-list td:first-child { min-width: max-content; }
 .reviews-list th, .reviews-list td { padding-inline: .45rem; }
 .outcome-tag { cursor: help; }
@@ -1709,7 +1709,7 @@ td code { color: var(--muted); }
   .review-cards thead, .outcome-cards thead { display: none; }
   .review-cards tbody tr, .outcome-cards tbody tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem 1ch; padding: .7rem 0; border-bottom: 1px solid var(--border); }
   .review-cards .table-wrap td, .outcome-cards .table-wrap td { display: block; position: static; padding: 0; border: 0; box-shadow: none; background: none; min-width: 0; white-space: normal; text-align: left; }
-  .review-cards .review-title { max-width: none; white-space: normal; }
+  .review-cards .review-title { white-space: normal; overflow-wrap: anywhere; }
   .review-cards td.severity.zero { display: none; }
   .review-cards td:nth-child(1) { order: 1; flex: 1 0 max-content; white-space: nowrap; }
   .review-cards td.severity { order: 2; flex: none; }
@@ -1721,7 +1721,9 @@ td code { color: var(--muted); }
   .review-cards .table-wrap td.severity.critical { background: var(--red); padding: 0 .5ch; }
   .review-cards td:nth-child(2) { order: 3; flex-basis: 100%; }
   .review-cards td:nth-child(n+7) { order: 4; color: var(--muted); font-size: .8rem; }
-  .review-cards td:last-child .subline { display: inline; margin-left: 1ch; }
+  .review-cards .run-count { margin-left: auto; }
+  .review-cards .run-count a::after { content: " runs"; }
+  .review-cards .run-count a[aria-label^="1 run "]::after { content: " run"; }
   .outcome-cards td:nth-child(1) { order: 1; flex: 1; }
   .outcome-cards td:nth-child(3) { order: 2; color: var(--muted); }
   .outcome-cards td:nth-child(2) { order: 3; flex-basis: 100%; }
