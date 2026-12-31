@@ -130,40 +130,43 @@ configuration incompatible.
 For per-run overrides without copying the agent tree, see
 [profiles and overrides](docs/usage.md#profiles-and-overrides).
 
-## Provider budget and model balance
+## Tier-based model router and provider balance
 
-Production runs split model load across three separate subscription pools,
-concentrating primary workload on **OpenAI (Codex Pro, $200/mo)** and
-**Gemini (Antigravity, $200/mo)** while keeping **Claude (Anthropic)**
-strictly for a few high-leverage Opus stages:
+All capability tiers, provider base weights, and quota-throttling thresholds
+live in one central file: [agents/tiers.toml](agents/tiers.toml).
 
-- **OpenAI (Codex Pro, via CLIProxyAPI):** carries the HTTP-only and paired
-  review core on `gpt-6.2-sol` (`router`, `historical_context`, `independent`,
-  `judge`, `adversarial`, `script`, `crypto`, `design`, `alternatives`,
-  `tests`, `commit_flow`, `challenger`, `reconciliation`), `gpt-6.3-astra`
-  for flagship/high-profile passes (`write_verifier`, `adversarial` high,
-  `challenger` high, `design` high, post-mortem confirmation), `gpt-6.1-sol`
-  for background `followup` and post-mortem triage, and `gpt-6-luna` for
-  `feedback`.
-- **Gemini (via `agy`):** carries parallel cross-family diversity passes
-  (`adversarial_agy` on `gemini-4-neon-xhigh`, `design_agy`,
-  `alternatives_agy`), `formal` pass 1, refusal rephrasing, `archaeologist`,
-  and `agy`-backed specialist audits (`state`, `concurrency`,
-  `public_contract`, `gui`, `build`, `symbol_usage`).
-- **Claude (Anthropic, via CLIProxyAPI):** intentionally minimal Opus-only
-  footprint (`verifier` + `concept_verifier`/`backport_assessment`,
-  `adversarial_claude`, and `formal` pass 2).
+- **5 capability tiers** (`low`, `medium`, `high`, `xhigh`, `ultra`)
+  each map up to one `(model, reasoning_effort, max_output_tokens)` entry per
+  provider (`openai`, `gemini`, `claude`), using `medium`..`xhigh` thinking
+  effort everywhere. Claude is omitted below `high`.
+- **Stage configs** (`agents/<role>/config.toml`) specify a `tier` (plus
+  optional `allowed_providers` and `distinct_from` cross-family constraints)
+  instead of hardcoding vendor model IDs. Explicit `model = "..."` overrides
+  remain supported for pinned stages and `engineConfig.stages`.
+- **Backend dispatch** (`ralph/dispatch.py`) handles OpenAI Responses, Claude
+  Messages, and Antigravity CLI (`agy`) in one place for both tool-using and
+  no-tool (`audit`) stages. Stages declare `agy_compatible` in `ralph/stages.py`
+  so HTTP-only stages (citation tools, git commits, experiments) never route to
+  `agy`.
+- **Weighted randomization & quota load-balancing:** live review jobs pass a
+  per-attempt `routing_seed` and the latest `${stateDir}/stats/subscriptions.json`
+  snapshot (written every 5 minutes by `ralph-stats`). Providers start at their
+  configured `base_weight` (**OpenAI 50 / Gemini 40 / Claude 10**) and ramp
+  linearly from `1.0` to `0.0` as `max(5-hour, weekly)` utilization climbs from
+  **65% to 95%** (or drop to `0` immediately on login/status failure). Offline
+  `engine.load()` and `ci_compare` omit `routing_seed` and stay deterministic.
 
-Keep three rules in mind when tuning stage models:
+Keep three rules in mind when tuning [agents/tiers.toml](agents/tiers.toml) or
+stage configs:
 
-1. **Preserve cross-family verification:** do not put discovery, challenge,
-   verification, and judgment on the same model family (for example,
-   `verifier` on Claude Opus sits between OpenAI/Gemini discovery and the
-   OpenAI `judge`, and `archaeologist` on Gemini Neon checks
-   `historical_context` on Sol).
-2. **Keep Gemini (`agy`) pulling its weight** on its $200 pool for
-   `agy`-compatible discovery/concept audits (`focused`/`base` stages) so
-   OpenAI keeps comfortable headroom for HTTP-only stages.
-3. **Check live utilization before rebalancing:** inspect `/stats/usage/` and
-   `/stats/tokens/` on the deployment before changing high-volume every-PR
-   stages (`independent`, `symbol_usage`, `tests`, `challenger`, `verifier`).
+1. **Upgrade models in one place:** edit [agents/tiers.toml](agents/tiers.toml)
+   when a new model drops; `python3 pkgs/ralph/review.py check-agents` validates
+   nominal resolution, `agy`-disabled resolution, and every single-provider
+   outage scenario.
+2. **Preserve cross-family constraints:** keep `distinct_from` on paired runners
+   (`adversarial_agy`, `design_agy`, `alternatives_agy`), `archaeologist`
+   (`distinct_from = ["historical_context"]`), and `judge`
+   (`distinct_from = ["verifier"]`).
+3. **Check live utilization before changing base weights:** inspect
+   `/stats/usage/` and `/stats/tokens/` on the deployment before adjusting
+   `[providers.*]` weights or `[policy]` thresholds.

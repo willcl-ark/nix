@@ -1,8 +1,7 @@
 prompt = "prompt.md"
-backend = "agy"
 tool_set = "full"
-model = "gemini-helium-medium"
-reasoning_effort = "medium"
+tier = "low"
+allowed_providers = ["openai", "gemini"]
 max_output_tokens = 12000
 max_tool_calls = { routine = 48, standard = 48, sensitive = 48 }
 max_context_calls = 8
@@ -12,6 +11,5 @@ timeout = 1800
 final_timeout = 1800
 
 [profiles.high]
-model = "gemini-helium-high"
-reasoning_effort = "high"
+tier = "medium"
 max_output_tokens = 16000

@@ -10,14 +10,20 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+from ralph import model_router
+
 from .. import config, db as db_util, evidence, job_units
 from .report import _insert_telegram_notice
 
 LOGGER = logging.getLogger(__name__)
 
 DEFAULT_FORMAL_REPO = "https://github.com/sedited/bitcoin-core-formal-methods.git"
-DEFAULT_PASS1_MODEL = "gemini-4-neon-high"
-DEFAULT_PASS2_MODEL = "claude-opus-5-6"
+DEFAULT_PASS1_MODEL = model_router.resolve_service_target(
+    "high", allowed_providers=("gemini",), agy_available=True
+).model
+DEFAULT_PASS2_MODEL = model_router.resolve_service_target(
+    "xhigh", allowed_providers=("claude",)
+).model
 PASS1_TIMEOUT_SECONDS = 2400
 PASS2_TIMEOUT_SECONDS = 900
 MAX_PATCH_BYTES = 1024 * 1024

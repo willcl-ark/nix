@@ -42,10 +42,9 @@ class ModelRouterTests(unittest.TestCase):
         tiers = model_router.load_tiers(model_router.DEFAULT_TIERS_FILE)
         self.assertEqual(
             set(tiers.tiers),
-            {"xlow", "low", "medium", "high", "xhigh", "ultra"},
+            {"low", "medium", "high", "xhigh", "ultra"},
         )
         self.assertEqual(set(tiers.providers), {"openai", "gemini", "claude"})
-        self.assertNotIn("claude", tiers.tiers["xlow"])
         self.assertNotIn("claude", tiers.tiers["low"])
         self.assertNotIn("claude", tiers.tiers["medium"])
         self.assertIn("claude", tiers.tiers["high"])
@@ -263,6 +262,7 @@ class ModelRouterTests(unittest.TestCase):
         self.assertEqual(target.provider, "openai")
         self.assertEqual(target.backend, "http")
         self.assertEqual(target.model, "gpt-6.1-sol")
+        self.assertEqual(target.reasoning_effort, "medium")
 
     def test_validate_agents_routing_passes_for_default_agents(self):
         agent_configs = profiles.load_agent_configs(config.DEFAULT_AGENTS_DIR)

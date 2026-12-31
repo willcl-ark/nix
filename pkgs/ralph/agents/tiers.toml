@@ -1,6 +1,7 @@
 # Central capability-tier catalog and provider load-balancing policy for Ralph.
 #
-# Each tier defines up to one model per provider (openai, gemini, claude).
+# Each tier defines up to one model per provider (openai, gemini, claude) using
+# medium, high, or xhigh thinking effort (no low-effort tiers).
 # Stages select a tier (plus optional allowed_providers / distinct_from rules)
 # in agents/<role>/config.toml rather than hardcoding vendor model IDs.
 
@@ -24,24 +25,14 @@ base_weight = 40
 backend = "http"
 base_weight = 10
 
-[tiers.xlow.openai]
-model = "gpt-6-luna"
-reasoning_effort = "low"
-max_output_tokens = 16000
-
-[tiers.xlow.gemini]
-model = "gemini-helium-low"
-reasoning_effort = "low"
-max_output_tokens = 12000
-
 [tiers.low.openai]
 model = "gpt-6.1-sol"
-reasoning_effort = "low"
+reasoning_effort = "medium"
 max_output_tokens = 16000
 
 [tiers.low.gemini]
-model = "gemini-helium-medium"
-reasoning_effort = "medium"
+model = "gemini-helium-high"
+reasoning_effort = "high"
 max_output_tokens = 12000
 
 [tiers.medium.openai]

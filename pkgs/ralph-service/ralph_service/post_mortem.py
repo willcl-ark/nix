@@ -11,7 +11,13 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from ralph import model, stages as ralph_stages, stats_changes, usage as usage_tracking
+from ralph import (
+    model,
+    model_router,
+    stages as ralph_stages,
+    stats_changes,
+    usage as usage_tracking,
+)
 from ralph.config import load_prompt_file
 
 from . import config, db as db_util, followup_runner
@@ -21,8 +27,12 @@ LOGGER = logging.getLogger(__name__)
 AUDITS = Path(__file__).resolve().parent.parent / "audits"
 DIRECTORY = "post-mortem"
 DATABASE = "post_mortem.sqlite3"
-TRIAGE_MODEL = "gpt-6.1-sol"
-CONFIRM_MODEL = "gpt-6.3-astra"
+TRIAGE_MODEL = model_router.resolve_service_target(
+    "low", allowed_providers=("openai",)
+).model
+CONFIRM_MODEL = model_router.resolve_service_target(
+    "xhigh", allowed_providers=("openai",)
+).model
 DAY = 86400
 WEEK = 7 * DAY
 LOOKBACK = 28 * DAY

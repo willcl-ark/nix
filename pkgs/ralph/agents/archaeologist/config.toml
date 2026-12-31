@@ -1,8 +1,8 @@
 prompt = "prompt.md"
-backend = "agy"
 tool_set = "full"
-model = "gemini-4-neon-medium"
-reasoning_effort = "medium"
+tier = "medium"
+allowed_providers = ["openai", "gemini"]
+distinct_from = ["historical_context"]
 max_output_tokens = 16000
 max_tool_calls = { routine = 24, standard = 24, sensitive = 24 }
 max_context_calls = 16

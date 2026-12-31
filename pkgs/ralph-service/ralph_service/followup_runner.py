@@ -6,7 +6,7 @@ import logging
 import subprocess
 from pathlib import Path
 
-from ralph import repository, stats_changes
+from ralph import model_router, repository, stats_changes
 from ralph import usage as usage_tracking
 from ralph.config import load_prompt_file
 
@@ -16,7 +16,9 @@ from . import config, db as db_util, evidence, followup
 DEFAULT_PROMPT_FILE = (
     Path(__file__).resolve().parent.parent / "audits/addressed_findings.md"
 )
-DEFAULT_MODEL = "gpt-6.1-sol"
+DEFAULT_MODEL = model_router.resolve_service_target(
+    "low", allowed_providers=("openai",)
+).model
 DEFAULT_BATCH_SIZE = 5
 FOLLOWUP_DIR = "followup"
 ASSESSMENTS_DB = "assessments.sqlite3"

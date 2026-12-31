@@ -1,7 +1,7 @@
 prompt = "prompt.md"
 tool_set = "research"
-model = "gpt-6.2-sol"
-reasoning_effort = "high"
+tier = "high"
+allowed_providers = ["openai"]
 max_output_tokens = 16000
 max_tool_calls = { routine = 40, standard = 40, sensitive = 40 }
 max_context_calls = 24
