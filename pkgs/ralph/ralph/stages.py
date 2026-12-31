@@ -13,6 +13,7 @@ class StageSpec:
     is_context: bool = False
     gui_contextual: bool = False
     needs_limitations: bool = False
+    agy_compatible: bool = False
 
     def __post_init__(self):
         if not self.role:
@@ -27,48 +28,117 @@ STAGE_REGISTRY: tuple[StageSpec, ...] = (
         is_context=True,
         gui_contextual=True,
     ),
-    StageSpec("independent", phase="discovery", is_discovery=True),
-    StageSpec("adversarial", phase="adversarial", is_discovery=True),
+    StageSpec(
+        "independent",
+        phase="discovery",
+        is_discovery=True,
+        agy_compatible=True,
+    ),
+    StageSpec(
+        "adversarial",
+        phase="adversarial",
+        is_discovery=True,
+        agy_compatible=True,
+    ),
     StageSpec(
         "adversarial_claude",
         role="adversarial",
         phase="adversarial",
         is_discovery=True,
+        agy_compatible=True,
     ),
     StageSpec(
         "adversarial_agy",
         role="adversarial",
         phase="adversarial",
         is_discovery=True,
+        agy_compatible=True,
     ),
-    StageSpec("script", phase="discovery", is_audit=True, is_discovery=True),
-    StageSpec("crypto", phase="discovery", is_audit=True, is_discovery=True),
-    StageSpec("concurrency", phase="discovery", is_audit=True, is_discovery=True),
-    StageSpec("gui", phase="discovery", is_audit=True, is_discovery=True),
-    StageSpec("state", phase="discovery", is_audit=True, is_discovery=True),
-    StageSpec("public_contract", phase="discovery", is_audit=True, is_discovery=True),
+    StageSpec(
+        "script",
+        phase="discovery",
+        is_audit=True,
+        is_discovery=True,
+        agy_compatible=True,
+    ),
+    StageSpec(
+        "crypto",
+        phase="discovery",
+        is_audit=True,
+        is_discovery=True,
+        agy_compatible=True,
+    ),
+    StageSpec(
+        "concurrency",
+        phase="discovery",
+        is_audit=True,
+        is_discovery=True,
+        agy_compatible=True,
+    ),
+    StageSpec(
+        "gui",
+        phase="discovery",
+        is_audit=True,
+        is_discovery=True,
+        agy_compatible=True,
+    ),
+    StageSpec(
+        "state",
+        phase="discovery",
+        is_audit=True,
+        is_discovery=True,
+        agy_compatible=True,
+    ),
+    StageSpec(
+        "public_contract",
+        phase="discovery",
+        is_audit=True,
+        is_discovery=True,
+        agy_compatible=True,
+    ),
     StageSpec("tests", phase="discovery", is_audit=True, is_discovery=True),
-    StageSpec("symbol_usage", phase="discovery", is_audit=True, is_discovery=True),
+    StageSpec(
+        "symbol_usage",
+        phase="discovery",
+        is_audit=True,
+        is_discovery=True,
+        agy_compatible=True,
+    ),
     StageSpec("commit_flow", phase="discovery", is_audit=True, is_discovery=True),
-    StageSpec("design", phase="discovery", is_audit=True, is_discovery=True),
+    StageSpec(
+        "design",
+        phase="discovery",
+        is_audit=True,
+        is_discovery=True,
+        agy_compatible=True,
+    ),
     StageSpec(
         "design_agy",
         role="design",
         phase="discovery",
         is_discovery=True,
+        agy_compatible=True,
     ),
-    StageSpec("build", phase="discovery", is_audit=True, is_discovery=True),
+    StageSpec(
+        "build",
+        phase="discovery",
+        is_audit=True,
+        is_discovery=True,
+        agy_compatible=True,
+    ),
     StageSpec(
         "archaeologist",
         phase="concept",
         is_context=True,
         gui_contextual=True,
+        agy_compatible=True,
     ),
     StageSpec(
         "alternatives",
         phase="concept",
         is_context=True,
         gui_contextual=True,
+        agy_compatible=True,
     ),
     StageSpec(
         "alternatives_agy",
@@ -76,6 +146,7 @@ STAGE_REGISTRY: tuple[StageSpec, ...] = (
         phase="concept",
         is_context=True,
         gui_contextual=True,
+        agy_compatible=True,
     ),
     StageSpec(
         "challenger",
@@ -88,6 +159,7 @@ STAGE_REGISTRY: tuple[StageSpec, ...] = (
         phase="feedback",
         is_context=True,
         gui_contextual=True,
+        agy_compatible=True,
     ),
     StageSpec(
         "verifier",

@@ -35,8 +35,20 @@ def run_manifest(path):
     if job["repo_id"] != manifest["repo_id"]:
         raise ValueError("attempt repository mismatch")
     try:
+        entry = dict(manifest["entry"])
+        if entry.get("engine", "current") == "current":
+            engine_config = dict(entry.get("engine_config", {}))
+            engine_config.setdefault(
+                "quota_snapshot_path",
+                str(root / "stats" / "subscriptions.json"),
+            )
+            engine_config.setdefault("routing_seed", manifest["token"])
+            engine_config.setdefault(
+                "agy_available", bool(engine_config.get("agy_executable"))
+            )
+            entry["engine_config"] = engine_config
         contexts = coordinator.load_contexts(
-            {job["repo_id"]: manifest["entry"]},
+            {job["repo_id"]: entry},
             root,
             Path(manifest["report_dir"]) if manifest["report_dir"] else None,
             manifest["report_base_url"],

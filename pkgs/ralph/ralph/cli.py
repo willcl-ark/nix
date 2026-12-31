@@ -168,7 +168,17 @@ def parser():
 def main(argv=None):
     args = parser().parse_args(argv)
     if args.command == "check-agents":
+        from . import model_router
+
         try:
+            agents_dir = (
+                args.agents_dir
+                if args.agents_dir is not None
+                else profiles.DEFAULT_AGENTS_DIR
+            )
+            model_router.validate_agents_routing(
+                agents_dir, profiles.load_agent_configs(agents_dir)
+            )
             for profile in profiles.PROFILE_NAMES:
                 settings = {"profile": profile}
                 if args.agents_dir is not None:

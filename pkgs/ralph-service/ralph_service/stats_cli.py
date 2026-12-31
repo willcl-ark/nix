@@ -1,6 +1,9 @@
 """Standalone CLI for publishing production Ralph statistics and PR history."""
 
 import argparse
+import json
+import os
+import tempfile
 from pathlib import Path
 
 from . import agy_usage, config, history, proxy_usage, stats, stats_cache, stats_page
@@ -76,7 +79,30 @@ def run(args, parser):
             args.report_base_url,
             archive_base_url=args.archive_base_url,
         )
+        _save_subscriptions_snapshot(
+            args.state_dir / "stats" / "subscriptions.json",
+            summary["subscriptions"],
+        )
     return 0
+
+
+def _save_subscriptions_snapshot(path, subscriptions):
+    """Atomically persist the latest subscription quota snapshot for the model router."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(subscriptions, indent=2, sort_keys=True) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def main(argv=None):

@@ -106,12 +106,38 @@ class PromptConfig:
         agents_dir=DEFAULT_AGENTS_DIR,
         profile="default",
         strategy="core",
+        *,
+        agy_available=True,
+        quota_snapshot=None,
+        routing_seed=None,
+        provider_pin=None,
     ):
+        from . import model_router
+
         strategy = ReviewStrategy.load(strategy)
         agents_dir = Path(agents_dir).resolve()
         configs = load_agent_configs(agents_dir)
-        selected = get_profile(profile, agents_dir, agent_configs=configs)
-        high = get_profile("high", agents_dir, agent_configs=configs)
+        tiers_config = model_router.load_tiers_if_present(agents_dir)
+        selected = get_profile(
+            profile,
+            agents_dir,
+            agent_configs=configs,
+            tiers_config=tiers_config,
+            agy_available=agy_available,
+            quota_snapshot=quota_snapshot,
+            routing_seed=routing_seed,
+            provider_pin=provider_pin,
+        )
+        high = get_profile(
+            "high",
+            agents_dir,
+            agent_configs=configs,
+            tiers_config=tiers_config,
+            agy_available=agy_available,
+            quota_snapshot=quota_snapshot,
+            routing_seed=routing_seed,
+            provider_pin=provider_pin,
+        )
         prompts = {}
         for name, values in configs.items():
             role = STAGE_SPECS[name].role
@@ -161,10 +187,10 @@ class PromptConfig:
             "concept_verifier",
             *(
                 name
-                for name, values in configs.items()
+                for name, settings in selected.stages.items()
                 if name not in DISCOVERY_STAGES
-                and values["tool_set"] != "none"
-                and values.get("backend", "http") != "agy"
+                and settings.tool_set != "none"
+                and settings.backend != "agy"
             ),
         ):
             prompts[name] = f"{prompts[name]}\n\n{tool_use}"

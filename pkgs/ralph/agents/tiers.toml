@@ -1,0 +1,100 @@
+# Central capability-tier catalog and provider load-balancing policy for Ralph.
+#
+# Each tier defines up to one model per provider (openai, gemini, claude).
+# Stages select a tier (plus optional allowed_providers / distinct_from rules)
+# in agents/<role>/config.toml rather than hardcoding vendor model IDs.
+
+[policy]
+# Below soft_threshold_percent, providers keep full base_weight.
+# Between soft and hard thresholds, effective weight ramps linearly down to 0.
+# At or above hard_threshold_percent (or when login != "ok"), effective weight is 0.
+soft_threshold_percent = 65
+hard_threshold_percent = 95
+snapshot_max_age_seconds = 1800
+
+[providers.openai]
+backend = "http"
+base_weight = 50
+
+[providers.gemini]
+backend = "agy"
+base_weight = 40
+
+[providers.claude]
+backend = "http"
+base_weight = 10
+
+[tiers.xlow.openai]
+model = "gpt-6-luna"
+reasoning_effort = "low"
+max_output_tokens = 16000
+
+[tiers.xlow.gemini]
+model = "gemini-helium-low"
+reasoning_effort = "low"
+max_output_tokens = 12000
+
+[tiers.low.openai]
+model = "gpt-6.1-sol"
+reasoning_effort = "low"
+max_output_tokens = 16000
+
+[tiers.low.gemini]
+model = "gemini-helium-medium"
+reasoning_effort = "medium"
+max_output_tokens = 12000
+
+[tiers.medium.openai]
+model = "gpt-6.2-sol"
+reasoning_effort = "medium"
+max_output_tokens = 25000
+
+[tiers.medium.gemini]
+model = "gemini-4-neon-medium"
+reasoning_effort = "medium"
+max_output_tokens = 16000
+
+[tiers.high.openai]
+model = "gpt-6.2-sol"
+reasoning_effort = "high"
+max_output_tokens = 25000
+
+[tiers.high.gemini]
+model = "gemini-4-neon-high"
+reasoning_effort = "high"
+max_output_tokens = 25000
+
+[tiers.high.claude]
+model = "claude-opus-5-6"
+reasoning_effort = "medium"
+max_output_tokens = 128000
+
+[tiers.xhigh.openai]
+model = "gpt-6.3-astra"
+reasoning_effort = "high"
+max_output_tokens = 64000
+
+[tiers.xhigh.gemini]
+model = "gemini-4-neon-xhigh"
+reasoning_effort = "xhigh"
+max_output_tokens = 32000
+
+[tiers.xhigh.claude]
+model = "claude-opus-5-6"
+reasoning_effort = "high"
+max_output_tokens = 64000
+
+[tiers.ultra.openai]
+model = "gpt-6.3-astra"
+reasoning_effort = "xhigh"
+max_output_tokens = 64000
+
+[tiers.ultra.gemini]
+model = "gemini-4-neon-xhigh"
+reasoning_effort = "xhigh"
+max_output_tokens = 32000
+
+[tiers.ultra.claude]
+model = "claude-opus-5-6"
+reasoning_effort = "xhigh"
+max_output_tokens = 64000

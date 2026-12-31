@@ -156,27 +156,49 @@ def load_agent_configs(agents_dir=DEFAULT_AGENTS_DIR):
     return {name: configs[name] for name in STAGE_NAMES}
 
 
-def get_profile(name="default", agents_dir=DEFAULT_AGENTS_DIR, *, agent_configs=None):
+def get_profile(
+    name="default",
+    agents_dir=DEFAULT_AGENTS_DIR,
+    *,
+    agent_configs=None,
+    tiers_config=None,
+    agy_available=True,
+    quota_snapshot=None,
+    routing_seed=None,
+    provider_pin=None,
+    return_report=False,
+):
+    from . import model_router
+
     agents_dir = Path(agents_dir)
     if name not in PROFILE_NAMES:
         raise ValueError("Unknown review profile")
     if agent_configs is None:
         agent_configs = load_agent_configs(agents_dir)
-    stages = {}
+    if tiers_config is None:
+        tiers_config = model_router.load_tiers_if_present(agents_dir)
     for stage, values in agent_configs.items():
-        values = dict(values)
-        prompt = values.pop("prompt", "prompt.md")
-        overrides = values.pop("profiles", {})
+        prompt = values.get("prompt", "prompt.md")
         path = agents_dir / STAGE_SPECS[stage].role / "config.toml"
         if not isinstance(prompt, str) or not prompt:
             raise ValueError(f"{path}: prompt must name a Markdown file")
-        if not isinstance(overrides, dict) or set(overrides) - {"high"}:
-            raise ValueError(f"{path}: only profiles.high overrides are supported")
-        selected = overrides.get(name, {})
-        if not isinstance(selected, dict):
-            raise ValueError(f"{path}: profile overrides must be a table")
+    resolved_values, report = model_router.resolve_stage_values(
+        agent_configs,
+        tiers_config,
+        profile_name=name,
+        agy_available=agy_available,
+        quota_snapshot=quota_snapshot,
+        routing_seed=routing_seed,
+        provider_pin=provider_pin,
+    )
+    stages = {}
+    for stage, values in resolved_values.items():
+        path = agents_dir / STAGE_SPECS[stage].role / "config.toml"
         try:
-            stages[stage] = StageSettings(**(values | selected))
+            stages[stage] = StageSettings(**values)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"{path} ({name}): {exc}") from exc
-    return ReviewProfile(name, stages)
+    profile = ReviewProfile(name, stages)
+    if return_report:
+        return profile, report
+    return profile

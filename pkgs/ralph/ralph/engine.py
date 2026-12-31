@@ -243,16 +243,61 @@ def configure(value):
     selected_profile = value.get("profile", "default")
     strategy = config.ReviewStrategy.load(value.get("strategy", "core"))
     prompts = value.get("prompts")
+    model_routing = value.get("model_routing")
     if prompts is None or "agents_dir" in value:
+        from . import model_router
+
+        agy_available = value.get("agy_available", True)
+        if type(agy_available) is not bool:
+            raise ValueError("agy_available must be a boolean")
+        routing_seed = value.get("routing_seed")
+        if routing_seed is not None and not isinstance(routing_seed, (str, int)):
+            raise ValueError("routing_seed must be a string or integer")
+        provider_pin = value.get("provider_pin")
+        if provider_pin is not None and provider_pin not in ("openai", "claude", "gemini"):
+            raise ValueError("provider_pin must be openai, claude, or gemini")
+        tiers_config = model_router.load_tiers_if_present(agents_dir)
+        quota_source = value.get("quota_snapshot", value.get("quota_snapshot_path"))
+        quota_snapshot = (
+            model_router.load_quota_snapshot(
+                quota_source,
+                max_age_seconds=tiers_config.policy.snapshot_max_age_seconds,
+            )
+            if tiers_config is not None and quota_source is not None
+            else None
+        )
+        profile_name = (
+            selected_profile
+            if isinstance(selected_profile, str)
+            else selected_profile["name"]
+        )
         loaded = config.PromptConfig.load(
             agents_dir,
             strategy=strategy.to_dict(),
-            profile=selected_profile
-            if isinstance(selected_profile, str)
-            else selected_profile["name"],
+            profile=profile_name,
+            agy_available=agy_available,
+            quota_snapshot=quota_snapshot,
+            routing_seed=routing_seed,
+            provider_pin=provider_pin,
         )
         profile = loaded.profile
         high_profile = loaded.high_profile
+        if tiers_config is not None and (
+            routing_seed is not None
+            or quota_snapshot is not None
+            or provider_pin is not None
+        ):
+            _, routing_report = profiles.get_profile(
+                profile_name,
+                agents_dir,
+                tiers_config=tiers_config,
+                agy_available=agy_available,
+                quota_snapshot=quota_snapshot,
+                routing_seed=routing_seed,
+                provider_pin=provider_pin,
+                return_report=True,
+            )
+            model_routing = routing_report
         if isinstance(selected_profile, dict) and "agents_dir" not in value:
             profile = profiles.ReviewProfile.from_dict(selected_profile)
         prompts = {
@@ -316,6 +361,8 @@ def configure(value):
         if not isinstance(agy_executable, str) or not agy_executable.strip():
             raise ValueError("agy_executable must be a nonempty path")
         normalized["agy_executable"] = agy_executable
+    if model_routing is not None:
+        normalized["model_routing"] = model_routing
     if normalized["routing_mode"] not in {"enabled", "shadow", "full"}:
         raise ValueError("Unknown routing mode")
     if type(normalized["blind_alternatives"]) is not bool:
@@ -389,6 +436,8 @@ def run(case, runtime, configured):
                 "archaeology requires PR context and discussion evidence or a reader"
             )
     runtime.debug["schema_version"] = 2
+    if "model_routing" in configured:
+        runtime.debug["model_routing"] = configured["model_routing"]
     result = pipeline.review_with_independent_passes(
         case,
         runtime,
