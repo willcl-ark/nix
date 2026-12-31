@@ -772,6 +772,15 @@ class StatsPageTests(unittest.TestCase):
             if "older.html" in row or "newer.html" in row:
                 self.assertIn('data-latest="0"', row)
 
+    def test_agent_role_filter_includes_related_passes(self):
+        html = stats_page._leaderboard_section({"stages": [
+            {"stage": stage, "configured_model": "test"}
+            for stage in ("adversarial", "adversarial_2", "adversarial_claude")
+        ]})
+        self.assertIn("data-role-filter", html)
+        self.assertIn("data-stage-filter", html)
+        self.assertEqual(html.count('data-role="adversarial"'), 3)
+
     def test_adversarial_comparison_groups_historical_and_multipass_by_provider(self):
         paired = stats._new_adversarial_comparison()
         for secondary in ("adversarial_gemini", "adversarial_claude"):

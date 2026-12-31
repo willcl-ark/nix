@@ -8,6 +8,8 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
+from ralph import stages as ralph_stages
+
 from . import config, formal_findings, report, theme
 
 
@@ -925,6 +927,16 @@ def _challenger_section(summary):
     )
 
 
+def _table_filter(key, values):
+    options = "".join(
+        f'<option>{_escape(value)}</option>' for value in sorted(set(values))
+    )
+    return (
+        f'<label>{key.title()} <select data-{key}-filter><option value="">All</option>'
+        + options + "</select></label>"
+    )
+
+
 def _leaderboard_section(summary):
     stages = sorted(_list(summary.get("stages")),
                     key=lambda item: item.get("accepted_findings") or 0, reverse=True)
@@ -956,12 +968,17 @@ def _leaderboard_section(summary):
             _fmt_percent(published, raised),
             _fmt_int(_mapping(stage.get("ledger")).get("request_count")),
         ])
-        rows.append(row.replace("<tr>", f'<tr data-filter="{activity}">', 1))
+        role = ralph_stages.stage_role(stage["stage"])
+        rows.append(row.replace(
+            "<tr>",
+            f'<tr data-filter="{activity}" data-role="{_escape(role)}" data-stage="{_escape(stage["stage"])}">',
+            1,
+        ))
     if not rows:
         return "<p>No agent stage statistics were recorded.</p>"
     return (
         '<section id="leaderboard"><h2>All agents</h2>'
-        '<p class="note">Search by stage or model. Activity uses eligible health samples in the last 24 hours. '
+        '<p class="note">Role groups related passes. Search by stage or model. Activity uses eligible health samples in the last 24 hours. '
         'Runs exclude skips. Accepted counts findings, unique counts sole contributions. '
         'Accept % divides published candidates by assessed candidates raised. Multiple candidates can merge into one finding. '
         'Compare agents on similar work using the paired results below.</p>'
@@ -969,6 +986,10 @@ def _leaderboard_section(summary):
             ["Agent / model", "Runs", "Completion", "Failed", "Accepted", "Unique",
              "Per run", "Raised", "Published", "Accept %", "Requests"],
             rows, "agents", [("recent", "Active in 24h"), ("older", "No sample in 24h")],
+            controls=(
+                _table_filter("role", (ralph_stages.stage_role(s["stage"]) for s in stages))
+                + _table_filter("stage", (s["stage"] for s in stages))
+            ),
         )
         + "</section>"
     )
@@ -1865,7 +1886,8 @@ document.querySelectorAll('.data-list').forEach(list => {
   const params = new URLSearchParams(location.hash.slice(1));
   const stage = list.querySelector('[data-stage-filter]');
   const model = list.querySelector('[data-model-filter]');
-  const controls = {q: search, status: filter, warning, severity, runs, sort, stage, model};
+  const role = list.querySelector('[data-role-filter]');
+  const controls = {q: search, status: filter, warning, severity, runs, sort, stage, model, role};
   for (const [name, control] of Object.entries(controls)) {
     if (!control || !params.has(name)) continue;
     control.value = params.get(name);
@@ -1903,6 +1925,7 @@ document.querySelectorAll('.data-list').forEach(list => {
       return searchable.get(row).includes(query);
     }).filter(row => (!runs || runs.value === 'all' || row.dataset.latest === '1')
       && (!filter || !filter.value || (row.dataset.status || row.dataset.filter) === filter.value)
+      && (!role || !role.value || row.dataset.role === role.value)
       && (!stage || !stage.value || row.dataset.stage === stage.value)
       && (!model || !model.value || row.dataset.model === model.value)
       && (!warning || !warning.value || row.dataset.warning.split(' ').includes(warning.value))
@@ -1926,6 +1949,11 @@ document.querySelectorAll('.data-list').forEach(list => {
     for (const [name, control] of Object.entries(controls)) {
       if (control && control.value && control.selectedIndex !== 0) queryState.set(name, control.value);
     }
+    const sortedColumn = list.querySelector('th[aria-sort]');
+    if (sortedColumn) {
+      queryState.set('column', sortedColumn.cellIndex);
+      if (sortedColumn.getAttribute('aria-sort') === 'ascending') queryState.set('ascending', '1');
+    }
     if (page) queryState.set('page', page + 1);
     if (queryState.size || location.hash.includes('=')) {
       history.replaceState(null, '', location.pathname + location.search + (queryState.size ? '#' + queryState : ''));
@@ -1934,11 +1962,20 @@ document.querySelectorAll('.data-list').forEach(list => {
       try { sessionStorage.setItem('ralph-reviews', location.pathname + location.hash); } catch {}
     }
   }
-  if (list.closest('#leaderboard')) leaderboard.addEventListener('sorted', () => {
-    rows.splice(0, rows.length, ...leaderboard.tBodies[0].rows);
-    page = 0;
-    render();
-  });
+  if (list.closest('#leaderboard')) {
+    const column = Number.parseInt(params.get('column'), 10);
+    const header = leaderboard.tHead.rows[0].cells[column];
+    if (header) {
+      if (params.get('ascending') === '1') header.setAttribute('aria-sort', 'descending');
+      header.querySelector('button').click();
+      rows.splice(0, rows.length, ...leaderboard.tBodies[0].rows);
+    }
+    leaderboard.addEventListener('sorted', () => {
+      rows.splice(0, rows.length, ...leaderboard.tBodies[0].rows);
+      page = 0;
+      render();
+    });
+  }
   const tbody = list.querySelector('tbody');
   tbody.addEventListener('click', event => {
     const row = event.target.closest('tr[data-href]');
@@ -3024,16 +3061,9 @@ def _limits_html(summary, repository_url, archive_base_url):
         rows.append(row.replace("<tr>", (
             f'<tr data-filter="{_escape(group["name"])}" data-model="{model}" data-stage="{stage}">'
         ), 1))
-    controls = ""
-    for key in ("model", "stage"):
-        options = "".join(
-            f'<option>{_escape(value)}</option>'
-            for value in sorted({group[key] for group in groups})
-        )
-        controls += (
-            f'<label>{key.title()} <select data-{key}-filter><option value="">All</option>'
-            + options + '</select></label>'
-        )
+    controls = "".join(
+        _table_filter(key, (group[key] for group in groups)) for key in ("model", "stage")
+    )
     affected_headers = ["Review", "Profile", "Stage", "Observation", "Report"]
     affected_rows = []
     for run in limits.get("recent_affected", []):
