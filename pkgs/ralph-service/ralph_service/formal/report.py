@@ -321,7 +321,7 @@ def write_formal_index(formal_report_dir, recent_jobs):
         "<link rel='stylesheet' href='theme.css'>"
         "<link rel='stylesheet' href='formal.css'>"
         "<script src='theme.js' defer></script>"
-        f"</head><body>{theme.BUTTON}<a data-back-reviews href="/stats/reviews/">← Reviews</a><h1>Ralph formal verification runs</h1>"
+        f'</head><body>{theme.BUTTON}<a data-back-reviews href="/stats/reviews/">← Reviews</a><h1>Ralph formal verification runs</h1>'
         "<table><thead><tr><th>ID</th><th>PR</th><th>Title</th><th>Models</th>"
         "<th>Verdict</th><th>Report</th><th>Completed</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table></body></html>\n"
