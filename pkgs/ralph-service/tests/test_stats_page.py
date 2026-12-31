@@ -942,6 +942,33 @@ class StatsPageTests(unittest.TestCase):
         self.assertIn('data-filter="cyber"', html)
         self.assertIn('data-filter="failed"', html)
 
+    def test_cache_rates_require_paired_input_and_cache_counts(self):
+        for model, fresh, cached, expected in (
+            ("gemini-4-neon-high", 5, 100, (105, 100)),
+            ("gpt-6.1-sol", 5, 100, (None, None)),
+            ("gpt-6.1-sol", None, 100, (None, None)),
+            ("gpt-6.1-sol", 100, None, (None, None)),
+            ("gpt-6.1-sol", 100, 0, (100, 0)),
+        ):
+            with self.subTest(model=model, fresh=fresh, cached=cached):
+                record = stats._ledger_record(
+                    "openai",
+                    {
+                        "usage_json": json.dumps(
+                            {"input_tokens": fresh, "cached_tokens": cached}
+                        ),
+                        "model": model,
+                        "review_id": "pr:42:1:1",
+                        "stage": "independent",
+                        "status": "completed",
+                        "http_status": 200,
+                        "month": "2026-10",
+                        "requested_at": 1790812800,
+                        "completed_at": 1790812810,
+                    },
+                )
+                self.assertEqual((record["cache_input"], record["cached"]), expected)
+
     def test_usage_keeps_missing_fields_and_model_providers_explicit(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
