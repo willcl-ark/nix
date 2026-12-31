@@ -490,7 +490,10 @@ def _token_cell(record, name):
         return '<td class="placeholder">N/A</td>'
     partial = "*" if exact.endswith(" (partial)") else ""
     value = _compact(_mapping(record.get("tokens")).get(name))
-    return f'<td class="numeric" title="{_escape(exact)}">{value}{partial}</td>'
+    return (
+        f'<td class="numeric"><details class="exact"><summary title="{_escape(exact)}">{value}{partial}</summary>'
+        f'{_escape(exact)}</details></td>'
+    )
 
 
 def _usage_table(records, name):
@@ -551,7 +554,7 @@ def _usage_trends_section(summary):
     ):
         period = _mapping(trends.get(key))
         cards.append(
-            _kpi(label, _fmt_int(period.get("request_count")), "Request records")
+            _kpi(label, _fmt_int(period.get("request_count")), "Reviews + follow-ups · UTC")
         )
     days = [
         [record["period"], record["request_count"]]
@@ -592,9 +595,9 @@ def _usage_section(summary):
         '<section id="requests"><h2>Review usage</h2>'
         + _section_note(
             "Review requests, without follow-up assessments. * marks totals for which some requests omitted the "
-            "field. Hover a total for the exact number."
+            "field. Select a total for the exact number."
         )
-        + "<h3>This month</h3>"
+        + f"<h3>This month · {_fmt_int(_mapping(usage.get('current_month')).get('request_count'))} review requests</h3>"
         + _provider_table(_mapping(usage.get("current_month")).get("providers"))
         + "<h3>Lifetime</h3>"
         + _provider_table(_mapping(usage.get("lifetime")).get("providers"))
@@ -1420,7 +1423,7 @@ def _charts_section(summary):
         '<button type="button" data-trend-mode="cumulative" aria-pressed="false">Cumulative</button>'
         "</div></div>"
         + _section_note(
-            "Weeks start on Monday, UTC, and * marks the current one. Each chart starts with its first recorded activity."
+            "All dates for this repository scope, independent of filters above. Weeks start Monday UTC. * marks the current week. Reviews use completion dates and addressed findings use PR commit dates."
         )
         + f'<div class="token-charts">{charts}</div>'
         + '<details class="trend-notes"><summary>Dates and missing data</summary>'
@@ -1501,6 +1504,8 @@ td { font-variant-numeric: tabular-nums; }
 .severity.suggestion { color: var(--cyan); }
 .severity.major { color: var(--amber); font-weight: 700; }
 .severity.critical { color: var(--bg); background: var(--red); font-weight: 700; }
+.exact summary { color: inherit; text-decoration: underline dotted var(--rule); }
+.exact summary::before { content: ""; }
 .numeric { text-align: right; white-space: nowrap; }
 .nowrap { white-space: nowrap; }
 td:first-child { min-width: 5rem; }
@@ -1607,6 +1612,8 @@ meter::-webkit-meter-bar { background: repeating-linear-gradient(to right, var(-
 meter::-webkit-meter-optimum-value { background: repeating-linear-gradient(to right, var(--meter) 0 .4rem, transparent .4rem .5rem); border-radius: 0; }
 meter::-moz-meter-bar { background: repeating-linear-gradient(to right, var(--meter) 0 .4rem, transparent .4rem .5rem); border-radius: 0; }
 .quota-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 1rem; margin: 1.2rem 0; }
+[data-age]:not([data-age="current"]) :is(meter,.quota-timeline-bar) { opacity: .48; }
+[data-age="stale"] :is(.note,small) { color: var(--amber); }
 .quota-card { padding: 1.1rem; border: 1px solid var(--border); background: var(--bg); }
 .quota-heading { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1rem; }
 .quota-heading h3 { margin: 0; text-transform: lowercase; font-size: 1rem; color: var(--accent); }
@@ -2305,6 +2312,13 @@ def _subscription_time(value):
     return timestamp.strftime("%Y-%m-%d %H:%M UTC") if timestamp else "Unknown"
 
 
+def _freshness(account, checked):
+    observed = _subscription_datetime(account.get("observed_at"))
+    if account.get("status") != "ok" or not checked or not observed or observed > checked:
+        return "unknown"
+    return "stale" if checked - observed > timedelta(minutes=15) else "current"
+
+
 def _quota_timeline(subscriptions):
     checked = _subscription_datetime(subscriptions.get("checked_at"))
     if checked is None:
@@ -2363,9 +2377,10 @@ def _quota_timeline(subscriptions):
             color = {"codex": " codex", "gemini": " gemini"}.get(
                 account.get("provider"), ""
             )
+            state = _freshness(account, checked)
             rows.append(
-                '<div class="quota-timeline-row"><div class="quota-timeline-label">'
-                f"{_escape(label)}<small>{remaining:.1f}% remaining · resets {_escape(reset_text)}</small></div>"
+                f'<div data-age="{state}" class="quota-timeline-row"><div class="quota-timeline-label">'
+                f"{_escape(label)}<small>{state} · resets {_escape(reset_text)}</small></div>"
                 '<div class="quota-timeline-track">'
                 f'<div class="quota-timeline-bar{color}" style="left:{left:.4f}%;width:{width:.4f}%" title="{_escape(tooltip)}">'
                 f'<i style="width:{remaining:.4f}%"></i></div>'
@@ -2373,9 +2388,8 @@ def _quota_timeline(subscriptions):
                 "</div></div>"
             )
         title = "Weekly" if weekly else "5-hour"
-        opened = " open" if not charts else ""
         charts.append(
-            f'<details{opened}><summary>{title}</summary><div class="quota-timeline-scroll">'
+            f'<details><summary>{title}</summary><div class="quota-timeline-scroll">'
             f'<div class="quota-timeline-grid" style="--quota-tick:{100 / tick_count:.4f}%"><div class="quota-timeline-row"><div></div>'
             '<div class="quota-timeline-axis">'
             + "".join(ticks)
@@ -2396,6 +2410,9 @@ def _quota_timeline(subscriptions):
 
 
 def _subscriptions_section(summary):
+    if summary.get("repository_id"):
+        return '<p><a href="../../../usage/#subscriptions">View shared subscription capacity →</a></p>'
+    counts = {"current": 0, "stale": 0, "unknown": 0}
     subscriptions = _mapping(summary.get("subscriptions"))
     cards = []
     checked = _subscription_datetime(subscriptions.get("checked_at"))
@@ -2419,14 +2436,14 @@ def _subscriptions_section(summary):
                 balance = "Unknown" if balance is None else str(balance)
             credit_note = f'<p class="note">{provider} credits: {_escape(balance)}.</p>'
         observed = _subscription_datetime(account.get("observed_at"))
-        stale = (
-            " · stale"
-            if checked and observed and checked - observed > timedelta(minutes=15)
-            else ""
-        )
+        state = _freshness(account, checked)
+        counts[state] += 1
+        stale = " · " + state
+        if checked and observed and checked >= observed:
+            stale += f" ({int((checked - observed).total_seconds() // 60)} min old)"
         observation = (
             f'<p class="note">Observed {_escape(_subscription_time(account.get("observed_at")))}{stale}. '
-            "Remaining capacity is from this observation.</p>"
+            "</p>"
             if windows or credits
             else ""
         )
@@ -2451,7 +2468,7 @@ def _subscriptions_section(summary):
                 + f"<small>Resets {_escape(_subscription_time(window.get('resets_at')))}</small></div>"
             )
         cards.append(
-            '<article class="quota-card"><div class="quota-heading">'
+            f'<article class="quota-card" data-age="{state}"><div class="quota-heading">'
             f'<h3>{provider}</h3><span class="plan">{plan}</span></div>'
             + observation
             + (
@@ -2462,7 +2479,7 @@ def _subscriptions_section(summary):
             + credit_note
             + "</article>"
         )
-    status = subscriptions.get("status", "not_configured")
+    status = " · ".join(f"{count} {label}" for label, count in counts.items()) if cards else "Capacity unavailable"
     freshness = _subscription_time(subscriptions.get("checked_at"))
     body = (
         '<div class="quota-grid">' + "".join(cards) + "</div>"
@@ -2471,16 +2488,17 @@ def _subscriptions_section(summary):
     )
     return (
         '<section id="subscriptions"><h2>Subscription capacity</h2>'
-        + f"<p>Status: {_escape(status.replace('_', ' '))}. Checked: {_escape(freshness)}.</p>"
+        + f"<p><strong>{status}</strong> · Checked {_escape(freshness)}</p>"
         + body
         + _quota_timeline(subscriptions)
+        + "<details><summary>How capacity is measured</summary>"
         + _section_note(
             "Codex and Claude quota is read from CLIProxy observations of provider responses; checking it does not refresh the provider data. "
             "Gemini quota is queried from the Antigravity CLI on each check. "
             "Observations older than 15 minutes are marked stale. Quota includes all clients using the account. "
             "Unknown capacity is not unused capacity. Token totals below measure Ralph usage, not subscription capacity."
         )
-        + "</section>"
+        + "</details></section>"
     )
 
 
@@ -2494,7 +2512,7 @@ def _usage_html(summary):
         '<h1>Usage</h1><p class="subtitle">Subscription capacity, request usage and operational diagnostics.</p>'
         + _subscriptions_section(summary)
         + _usage_trends_section(summary)
-        + _charts_section(summary)
+        + '<p><a href="../tokens/#production">Weekly and cumulative production trends →</a></p>'
         + "<noscript><p>Charts need JavaScript.</p></noscript>"
         + _usage_section(summary)
         + _assessment_usage(summary)
@@ -2663,6 +2681,8 @@ def _tokens_html(summary, repository_url, report_base_url):
         + "<th>Day</th><th>Updates</th><th>Model changes</th></tr></thead><tbody data-changes></tbody></table>"
         + "</details></section></div></div>"
         + f'<script type="module" src="{data_root}tokens.js"></script>'
+        + '<div id="production">' + _charts_section(summary) + '</div>'
+        + '<script type="module" src="../usage/usage.js"></script>'
     )
     # Filters start with the last 30 days, which the two newest files cover.
     preload = "".join(

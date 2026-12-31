@@ -606,7 +606,7 @@ class StatsPageTests(unittest.TestCase):
         )
         self.assertIn("[&quot;2026-10-27&quot;,6]", stats_page._charts_section(summary))
 
-    def test_token_totals_are_short_with_the_exact_number_on_hover(self):
+    def test_token_totals_are_short_with_an_accessible_disclosure(self):
         for value, text in (
             (999, "999"),
             (12_345, "12.3K"),
@@ -621,7 +621,7 @@ class StatsPageTests(unittest.TestCase):
         }
         self.assertEqual(
             stats_page._token_cell(record, "input"),
-            '<td class="numeric" title="12,345 (partial)">12.3K*</td>',
+            '<td class="numeric"><details class="exact"><summary title="12,345 (partial)">12.3K*</summary>12,345 (partial)</details></td>',
         )
         self.assertIn("N/A", stats_page._token_cell(record, "cached"))
 
@@ -1051,6 +1051,7 @@ class StatsPageTests(unittest.TestCase):
             },
         }
         html = stats_page._usage_html(summary)
+        self.assertIn("0 current · 1 stale · 1 unknown", html)
         self.assertIn("75.0%", html)
         self.assertIn("Observed 2026-10-27 09:00 UTC · stale", html)
         self.assertNotIn("100.0%", html)
