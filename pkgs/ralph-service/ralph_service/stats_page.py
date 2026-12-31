@@ -265,42 +265,20 @@ def _kpi(label, value, detail="", href=None):
 def _top_kpis(summary):
     overview = _mapping(summary.get("overview"))
     inventory = _mapping(summary.get("inventory"))
-    month = _mapping(_mapping(summary.get("usage")).get("current_month"))
-    counts = _mapping(_mapping(summary.get("addressed_findings")).get("status_counts"))
-    return "".join(
-        [
-            _kpi(
-                "Saved reviews",
-                _fmt_int(overview.get("saved_reviews")),
-                f"{_fmt_int(inventory.get('unique_prs'))} unique PRs",
-            ),
-            _kpi(
-                "Accepted findings",
-                _fmt_int(overview.get("published_findings")),
-                "Bot verified; not human confirmed",
-            ),
-            _kpi(
-                "Addressed after review",
-                _fmt_int(counts.get("addressed")),
-                f"{_fmt_int(counts.get('partially_addressed'))} partially addressed",
-            ),
-            _kpi(
-                "Request records this month",
-                _fmt_int(month.get("request_count")),
-                "Ledger entries, including retries",
-            ),
-            _kpi(
-                "Cyber refusals",
-                _fmt_int(overview.get("cyber_refusal_reviews")),
-                _fmt_percent(
-                    overview.get("cyber_refusal_reviews"),
-                    overview.get("saved_reviews"),
-                )
-                + " of saved reviews; each counted once",
-                "reviews/",
-            ),
-        ]
-    )
+    assessed = _mapping(summary.get("addressed_findings"))
+    counts = _mapping(assessed.get("status_counts"))
+    total = assessed.get("evaluated_findings")
+    groups = _mapping(summary.get("health")).get("groups", [])
+    return "".join([
+        _kpi("Saved reviews", _fmt_int(overview.get("saved_reviews")),
+             f"{_fmt_int(inventory.get('unique_prs'))} queued PRs · skipped runs excluded", "reviews/#runs=all"),
+        _kpi("Published findings", _fmt_int(overview.get("published_findings")),
+             "Automated decisions · view attribution", "agents/"),
+        _kpi("Addressed after review", _fmt_percent(counts.get("addressed"), total),
+             f"{_fmt_int(counts.get('addressed'))} of {_fmt_int(total)} assessed", "addressed/"),
+        _kpi("Health alerts", _fmt_int(sum(g["alert"] for g in groups)) if groups else "Unknown",
+             f"{len(groups)} stage and model groups · 24h", "health/"),
+    ])
 
 
 def _source_status(summary):
@@ -785,12 +763,12 @@ def _stage_findings_details(stage, repository_url, archive_base_url):
             [
                 _pr_link(finding, repository_url),
                 title,
-                _escape(decision),
+                _escape("Unassessed" if decision == "undisposed" else decision),
                 _escape(attribution),
                 _report_name_link(
                     _safe_report_name(finding, "archive_name"),
                     archive_base_url,
-                    "Run archive",
+                    "Execution", anchor="stage-" + stage["stage"],
                 ),
             ]
         )
@@ -944,137 +922,52 @@ def _challenger_section(summary):
     )
 
 
-def _stage_section(summary, repository_url, report_base_url):
-    stages = [
-        stage for stage in _list(summary.get("stages")) if isinstance(stage, dict)
-    ]
+def _leaderboard_section(summary):
+    stages = sorted(_list(summary.get("stages")),
+                    key=lambda item: item.get("accepted_findings") or 0, reverse=True)
+    recent = {(g["stage"], g["model"]) for g in _mapping(summary.get("health")).get("groups", [])}
+    maximum = max((stage.get("accepted_findings") or 0 for stage in stages), default=0)
     rows = []
     for stage in stages:
+        counts = _mapping(stage.get("candidate_counts"))
         statuses = _mapping(stage.get("status_counts"))
-        candidates = _mapping(stage.get("candidate_counts"))
-        ledger = _mapping(stage.get("ledger"))
-        rows.append(
-            _cells(
-                [
-                    _stage_label(stage),
-                    _fmt_int(stage.get("executed_runs")),
-                    _fmt_percent(
-                        statuses.get("completed", 0), stage.get("executed_runs")
-                    ),
-                    _fmt_int(statuses.get("failed", 0)),
-                    _fmt_int(stage.get("accepted_findings")),
-                    _fmt_percent(
-                        candidates.get("publish"),
-                        _candidate_denominator(candidates),
-                    ),
-                    _fmt_int(ledger.get("request_count")),
-                ]
-            )
-        )
+        runs = stage.get("executed_runs")
+        accepted = stage.get("accepted_findings")
+        raised = _candidate_denominator(counts)
+        published = counts.get("publish")
+        meter = ""
+        if maximum and accepted is not None:
+            meter = (f'<meter min="0" max="{maximum}" value="{accepted}" '
+                     'aria-label="Accepted findings"></meter>')
+        activity = "recent" if (stage["stage"], stage["configured_model"]) in recent else "older"
+        row = _cells([
+            _stage_label(stage),
+            _fmt_int(runs),
+            _fmt_percent(statuses.get("completed", 0), runs),
+            _fmt_int(statuses.get("failed", 0)),
+            f'<span class="finding-score">{meter}<span class="finding-count">{_fmt_int(accepted)}</span></span>',
+            _fmt_int(stage.get("sole_source_findings")),
+            _fmt_decimal(stage.get("accepted_per_executed_run"), 3),
+            _fmt_int(raised),
+            _fmt_int(published),
+            _fmt_percent(published, raised),
+            _fmt_int(_mapping(stage.get("ledger")).get("request_count")),
+        ])
+        rows.append(row.replace("<tr>", f'<tr data-filter="{activity}">', 1))
+    if not rows:
+        return "<p>No agent stage statistics were recorded.</p>"
     return (
-        '<section><h2>All agents</h2><p class="note">Choose an agent to inspect its findings, '
-        "coverage and usage. Completion is completed stages divided by executed runs; "
-        "skipped stages are excluded. Accept % is published candidates divided by assessed "
-        "candidates (publish, drop, unresolved).</p>"
-        + (
-            _interactive_table(
-                [
-                    "Agent / model",
-                    "Executed",
-                    "Completion",
-                    "Failed",
-                    "Accepted",
-                    "Accept %",
-                    "Records",
-                ],
-                rows,
-                "agents",
-            )
-            if rows
-            else "<p>No agent stage statistics were recorded.</p>"
+        '<section id="leaderboard"><h2>All agents</h2>'
+        '<p class="note">Search by stage or model. Activity uses eligible health samples in the last 24 hours. '
+        'Runs exclude skips. Accepted counts findings, unique counts sole contributions. '
+        'Accept % divides published candidates by assessed candidates raised. Multiple candidates can merge into one finding. '
+        'Compare agents on similar work using the paired results below.</p>'
+        + _interactive_table(
+            ["Agent / model", "Runs", "Completion", "Failed", "Accepted", "Unique",
+             "Per run", "Raised", "Published", "Accept %", "Requests"],
+            rows, "agents", [("recent", "Active in 24h"), ("older", "No sample in 24h")],
         )
         + "</section>"
-    )
-
-
-def _leaderboard_section(summary):
-    leaders = [
-        item
-        for item in _list(summary.get("stage_model_leaderboard"))
-        if isinstance(item, dict)
-    ]
-    stages = {
-        (stage.get("stage"), stage.get("configured_model")): stage
-        for stage in _list(summary.get("stages"))
-        if isinstance(stage, dict)
-    }
-    max_accepted = max(
-        (_number(item.get("accepted_findings")) or 0 for item in leaders), default=0
-    )
-    rows = []
-    for leader in leaders:
-        stage = stages.get((leader.get("stage"), leader.get("configured_model")))
-        statuses = _mapping(stage.get("status_counts")) if stage else {}
-        candidates = _mapping(stage.get("candidate_counts")) if stage else {}
-        raised = _candidate_denominator(candidates) if stage else None
-        published_candidates = candidates.get("publish") if stage else None
-        label = (
-            _stage_label(leader, "agents/")
-            if stage
-            else _escape(leader.get("stage", "unknown"))
-        )
-        accepted = _number(leader.get("accepted_findings"))
-        meter = ""
-        if max_accepted and accepted is not None:
-            meter = (
-                f'<meter min="0" max="{max_accepted}" value="{accepted}" '
-                'aria-label="Accepted findings"></meter>'
-            )
-        rows.append(
-            _cells(
-                [
-                    label,
-                    _fmt_int(
-                        _field(stage, "executed_runs")
-                        if stage
-                        else leader.get("executed_runs")
-                    ),
-                    _fmt_int(raised),
-                    f'<span class="finding-score">{meter}<span class="finding-count">{_fmt_int(accepted)}</span></span>',
-                    _fmt_percent(published_candidates, raised),
-                    _fmt_int(leader.get("sole_source_findings")),
-                    _fmt_percent(
-                        statuses.get("completed", 0) if stage else None,
-                        _field(stage, "executed_runs"),
-                    ),
-                ]
-            )
-        )
-    return (
-        '<section id="leaderboard"><h2>Agent leaderboard</h2>'
-        '<p class="note">Ranked by judge-accepted findings across saved reviews. Raised is '
-        "assessed candidates (publish, drop, unresolved); Accept % is published candidates "
-        "divided by raised (multiple candidates can merge into one accepted finding). Unique "
-        "means one contributing agent. Different agents may review different PRs.</p>"
-        + (
-            _data_table(
-                [
-                    "Agent / model",
-                    "Runs",
-                    "Raised",
-                    "Accepted",
-                    "Accept %",
-                    "Unique",
-                    "Completion",
-                ],
-                rows,
-            )
-            if rows
-            else "<p>No accepted finding leaderboard was recorded.</p>"
-        )
-        + "<p>"
-        + _internal_link("agents/", "Explore all agents →")
-        + "</p></section>"
     )
 
 
@@ -1578,7 +1471,7 @@ p { margin: .6rem 0 1rem; }
 .subtitle { margin: .3rem 0 1.6rem; }
 .subtitle::before { content: "# "; }
 .cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; margin: 1.5rem 0; }
-.overview-cards { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+
 .cards.usage-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
 .card, section { background: var(--surface); border: 1px solid var(--rule); padding: 1.25rem; }
 section { margin-top: 1.75rem; }
@@ -1887,6 +1780,7 @@ if (leaderboard) {
         return (ascending ? 1 : -1) * (column ? nx - ny : x.localeCompare(y));
       });
       leaderboard.tBodies[0].append(...rows);
+      leaderboard.dispatchEvent(new Event('sorted'));
     });
   });
 }
@@ -2006,6 +1900,11 @@ document.querySelectorAll('.data-list').forEach(list => {
       try { sessionStorage.setItem('ralph-reviews', location.pathname + location.hash); } catch {}
     }
   }
+  if (list.closest('#leaderboard')) leaderboard.addEventListener('sorted', () => {
+    rows.splice(0, rows.length, ...leaderboard.tBodies[0].rows);
+    page = 0;
+    render();
+  });
   const tbody = list.querySelector('tbody');
   tbody.addEventListener('click', event => {
     const row = event.target.closest('tr[data-href]');
@@ -2142,11 +2041,33 @@ def _key_value_table(values):
 
 
 def _html(summary, repository_url, report_base_url):
+    overview = _mapping(summary.get("overview"))
+    failed = _mapping(overview.get("review_status")).get("failed", 0)
+    cyber = overview.get("cyber_refusal_reviews")
+    recent = []
+    for review in _sorted_reviews(summary)[:5]:
+        target = _report_url(review, report_base_url)
+        title = review.get("pr_title") or "Untitled"
+        recent.append(_cells([
+            _pr_link(review, repository_url),
+            _link(target, title) if target else _escape(title),
+            _escape(review.get("reviewed") or "Undated"),
+        ]))
     body = (
-        '<h1>Overview</h1><p class="subtitle">Review activity and agent performance at a glance.</p>'
+        '<h1>Overview</h1><p class="subtitle">All saved history unless a period is shown.</p>'
         + f'<div class="cards overview-cards">{_top_kpis(summary)}</div>'
-        + _leaderboard_section(summary)
-        + _paired_section(summary)
+        + '<div class="split"><section><h2>Review exceptions</h2>'
+        + f'<p><a href="reviews/#status=failed&amp;runs=all">{_fmt_int(failed)} failed reviews</a></p>'
+        + f'<p><a href="reviews/#warning=cyber&amp;runs=all">{_fmt_int(cyber)} with cyber refusals</a> · '
+        + _fmt_percent(cyber, overview.get("saved_reviews")) + " of saved reviews</p>"
+        + '<p><a href="reviews/#warning=refused&amp;runs=all">Other refusals</a> · '
+        '<a href="reviews/#warning=unverified&amp;runs=all">Verification failures</a></p>'
+        '<a href="tokens/#tab=failures">Failure trends →</a></section>'
+        '<section><h2>Coverage</h2>' + _coverage_table(summary)
+        + '<p><a href="agents/">Explore agents →</a></p></section></div>'
+        '<section><h2>Recent activity</h2>'
+        + (_data_table(["PR", "Review", "Date (UTC)"], recent) if recent else "<p>No reviews yet.</p>")
+        + '<p><a href="reviews/">Latest reviews →</a></p></section>'
     )
     return _page("Overview", summary, body)
 
@@ -2154,8 +2075,6 @@ def _html(summary, repository_url, report_base_url):
 def _agents_html(summary, repository_url, report_base_url):
     body = (
         '<h1>Agents</h1><p class="subtitle">Findings and reliability by stage and configured model.</p>'
-        + _challenger_section(summary)
-        + _stage_section(summary, repository_url, report_base_url)
         + "<section><h2>Coverage snapshot</h2>"
         + _section_note(
             "Code review, historical context and verification are separate dimensions. "
@@ -2163,6 +2082,9 @@ def _agents_html(summary, repository_url, report_base_url):
         )
         + _coverage_table(summary)
         + "</section>"
+        + _leaderboard_section(summary)
+        + _paired_section(summary)
+        + _challenger_section(summary)
     )
     return _page("Agents", summary, body, "../", "Agents")
 
@@ -2178,7 +2100,7 @@ def _stage_html(summary, stage, repository_url, archive_base_url):
         candidate_section = _challenge_details(
             tracking, repository_url, archive_base_url
         )
-    if not tracking or findings:
+    if findings:
         candidate_section += (
             "<section><h2>"
             + ("Earlier discovery findings" if tracking else "Candidate findings")
@@ -2199,9 +2121,11 @@ def _stage_html(summary, stage, repository_url, archive_base_url):
             _kpi(
                 "Challenged candidates",
                 _fmt_int(len(_list(tracking.get("candidates")))),
-                f"{_fmt_int(tracking.get('runs'))} tracked runs; older discovery runs excluded",
+                f"{_fmt_int(tracking.get('runs'))} tracked runs including empty challenge records · older discovery excluded",
             )
             if tracking
+            else _kpi("Failed or invalid", _fmt_int(statuses.get("failed", 0) + statuses.get("invalid", 0)),
+                      "Executed runs only") if not findings and not stage.get("accepted_findings")
             else _kpi(
                 "Accepted findings",
                 _fmt_int(stage.get("accepted_findings")),
@@ -2243,7 +2167,7 @@ def _stage_html(summary, stage, repository_url, archive_base_url):
             "<section><h2>"
             + ("Earlier discovery decisions" if tracking else "Candidate decisions")
             + "</h2>"
-            + _key_value_table({k: _fmt_int(v) for k, v in candidates.items()})
+            + _key_value_table({("unassessed" if k == "undisposed" else k): _fmt_int(v) for k, v in candidates.items()})
             + (
                 _key_value_table(
                     {
@@ -2264,7 +2188,7 @@ def _stage_html(summary, stage, repository_url, archive_base_url):
                 else '<p class="note">These counts belong to earlier discovery runs.</p>'
             )
             + "</section>"
-            if not tracking or findings
+            if findings or any(candidates.values())
             else ""
         )
         + "<section><h2>Usage</h2>"

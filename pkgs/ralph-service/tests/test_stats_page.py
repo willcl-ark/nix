@@ -117,7 +117,7 @@ class StatsPageTests(unittest.TestCase):
             )
             page = stats_page._reviews_html(summary, None, "https://reports.example")
             overview = stats_page._html(summary, None, None)
-            self.assertIn('<a href="reviews/">2</a>', overview)
+            self.assertIn('href="reviews/#warning=cyber&amp;runs=all">2 with cyber refusals', overview)
             self.assertIn("50.0% of saved reviews", overview)
             self.assertEqual(page.count('data-filter="cyber"'), 2)
             self.assertIn('<option value="cyber">', page)
@@ -835,9 +835,9 @@ class StatsPageTests(unittest.TestCase):
         self.assertIn(">Accept %<", board)
         self.assertIn("40.0%", board)
         self.assertIn('<span class="finding-count">18</span>', board)
-        agents_table = stats_page._stage_section(summary, None, None)
-        self.assertIn(">Accept %<", agents_table)
-        self.assertIn("40.0%", agents_table)
+        agents = stats_page._agents_html(summary, None, None)
+        self.assertIn(stats_page._wrap_tables(board), agents)
+        self.assertNotIn("Agent leaderboard", stats_page._html(summary, None, None))
 
     def test_reviews_table_columns_clickable_rows_and_svg_outcome_badges(self):
         reviews = [
