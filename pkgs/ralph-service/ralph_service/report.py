@@ -1498,10 +1498,10 @@ def _formal_banner(section):
     }
     if verdict not in styles:
         return ""
-    links = f'<a href="#formal-verification">TLA+ · {verdict}</a>'
+    links = f'<a href="#formal-verification">Formal verification · {verdict}</a>'
     if verdict == "Bugs found":
         links = (
-            "<strong>Formal verification (TLA+) · Bugs found</strong>"
+            "<strong>Formal verification · Bugs found</strong>"
             ' <a href="#formal-verification">View formal findings ↓</a>'
         )
         if url := _safe_http_url(section.get("report_url")):
@@ -1574,7 +1574,10 @@ def _html_report(
     verdict = formal_section.get("status")
     formal_detail = ""
     if formal_section:
-        detail = formal_findings.annotate(formal_section["markdown"], record)
+        markdown = formal_section["markdown"].replace(
+            "### Formal verification (TLA+):", "### Formal verification:", 1
+        )
+        detail = formal_findings.annotate(markdown, record)
         verification_url = verification_url or "#formal-verification"
         formal_detail = (
             finding_marker(
@@ -1664,6 +1667,10 @@ def _html_report(
     for marker, markup in finding_markers.items():
         content = content.replace(f"<p>{marker}</p>", markup)
     navigation = ""
+    if verdict == "Bugs found":
+        count = len(formal_section.get("findings") or [])
+        label = f"Formal findings ({count})" if count else "Formal findings"
+        finding_links.insert(0, f'<li><a href="#formal-verification">{label}</a></li>')
     if len(finding_links) >= 5:
         navigation = (
             '<nav aria-label="Findings"><details>'

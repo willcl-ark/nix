@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from . import config, report, theme
+from . import config, formal_findings, report, theme
 
 
 MISSING = object()
@@ -2147,7 +2147,8 @@ def _formal_runs_section(runs, report_base_url):
     for run in runs:
         head = _escape(str(run.get("head") or "")[:12])
         models = _escape(", ".join(run.get("models") or []))
-        verdict = _escape(str(run.get("verdict") or "CLEAN"))
+        verdict = formal_findings.verdict_label(run.get("verdict"))
+        checks = _escape(run.get("checks") or "Check coverage unavailable")
         relpath = str(run.get("report_relpath") or "").lstrip("/")
         link = (
             f'<a href="{_escape(f"{base}/{relpath}")}">Formal report</a>'
@@ -2162,11 +2163,11 @@ def _formal_runs_section(runs, report_base_url):
         )
         rows.append(
             f"<tr><td><code>{head}</code></td><td><code>{models}</code></td>"
-            f"<td><strong>{verdict}</strong></td><td>{_escape(when)}</td>"
+            f"<td><strong>{verdict}</strong><br>{checks}</td><td>{_escape(when)}</td>"
             f"<td>{link}</td></tr>"
         )
     return (
-        '<section class="formal-runs"><h2>Formal verification (TLA+)</h2>'
+        '<section class="formal-runs"><h2>Formal verification</h2>'
         "<table><thead><tr><th>Commit</th><th>Models</th><th>Verdict</th>"
         "<th>Completed</th><th>Report</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody></table></section>"

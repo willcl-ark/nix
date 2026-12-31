@@ -14,7 +14,7 @@ class FormalFindingTests(unittest.TestCase):
             "**Second** (`minor`, `CODE-READING`)\n"
         )
         rendered = formal_findings.annotate(section, {})
-        self.assertIn("**First** · **TLA+ model checking**", rendered)
+        self.assertIn("**First** · **Model checking**", rendered)
         self.assertIn("**Second** · **Source inspection**", rendered)
         self.assertIn("Keep the literal `MODEL-FOUND`", rendered)
         self.assertIn("`should_fix`, `a`", rendered)
@@ -40,7 +40,7 @@ class FormalFindingTests(unittest.TestCase):
             "pass2_model": "second",
         }
         rendered = render_formal_report_html(trace, "")
-        self.assertEqual(rendered.count("TLA+ model checking"), 1)
+        self.assertEqual(rendered.count("Model checking"), 1)
         self.assertEqual(rendered.count("Source inspection"), 1)
         self.assertIn("Origin unavailable", rendered)
 
@@ -122,7 +122,7 @@ class FormalFindingTests(unittest.TestCase):
         self.assertEqual(link.count("<a "), 2)
         self.assertIn(f'href="{url}#finding-case%3A1"', link)
         self.assertIn("Nearby formal finding", link)
-        self.assertIn("TLA+ model checking", link)
+        self.assertIn("Model checking", link)
         self.assertIn("Source inspection", link)
         self.assertNotIn("confirmed", link.lower())
         for bad_url in (None, "javascript:alert(1)", "https://user@host/"):

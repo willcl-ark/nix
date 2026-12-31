@@ -21,6 +21,7 @@ from ralph import stages as ralph_stages
 from ralph import trace as core_trace
 
 from . import config, db as db_util, evidence, health, stats_cache, tokens
+from .formal_findings import check_label
 from .report import _provisional_findings, _source_repository_url, public_limits
 from .stats_cache import TOKEN_FIELDS
 
@@ -78,7 +79,7 @@ def collect_stats(
     return summary
 
 
-def _formal_runs(path):
+def _formal_runs(path, directory=None):
     if not path.is_file():
         return []
     try:
@@ -104,7 +105,8 @@ def _formal_runs(path):
                 "number": row["number"],
                 "head": row["head_sha"],
                 "models": models if isinstance(models, list) else [],
-                "verdict": row["verdict"] or "CLEAN",
+                "verdict": row["verdict"],
+                "checks": check_label(directory, row["report_relpath"]),
                 "report_relpath": row["report_relpath"],
                 "completed_at": row["completed_at"],
             }
@@ -114,7 +116,7 @@ def _formal_runs(path):
 
 def _read_sources(state_dir, report_dir, cache):
     jobs, jobs_missing = _job_summaries(state_dir / "jobs.sqlite3", cache)
-    formal_runs = _formal_runs(state_dir / "formal" / "queue.sqlite3")
+    formal_runs = _formal_runs(state_dir / "formal" / "queue.sqlite3", report_dir / "formal")
     followup_dir = state_dir / "followup"
     followups, followups_missing, malformed_followups = _followup_rows(
         followup_dir / "assessments.sqlite3", cache

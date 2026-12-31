@@ -12,7 +12,7 @@ from ralph.final_comment import literal_excerpt
 
 from .. import config, db as db_util, delivery, forgejo, history, theme
 from .. import report as review_report
-from ..formal_findings import origin_label
+from ..formal_findings import check_label, origin_label, verdict_label
 
 LOGGER = logging.getLogger(__name__)
 
@@ -97,8 +97,8 @@ def _run_navigation(trace):
 
 
 def render_formal_report_html(trace_data, model_patch):
-    bugs = trace_data["verdict"] == "BUGS FOUND"
-    verdict = "Bugs found" if bugs else "No surviving findings"
+    bugs = trace_data.get("verdict") == "BUGS FOUND"
+    verdict = verdict_label(trace_data.get("verdict"))
     badge_cls = "bug" if bugs else ""
     pr = trace_data["number"]
     title = html.escape(trace_data["pr_title"])
@@ -221,7 +221,7 @@ def render_formal_report_html(trace_data, model_patch):
   <h2>Surviving findings ({len(surviving)})</h2>
   {_finding_cards(surviving)}
   <h2 id="checks">Verification by model</h2>
-  {_verification_cards(verification["checks"])}
+  <details><summary>Show check evidence</summary>{_verification_cards(verification["checks"])}</details>
   <h2>Adversarial audit</h2>
   <p class="prose">{_prose(pass2["output"].get("summary", ""))}</p>
   <details><summary>Discarded candidates ({len(dropped)})</summary>
@@ -295,9 +295,8 @@ def write_formal_index(formal_report_dir, recent_jobs):
             if job.get("completed_at")
             else ""
         )
-        verdict = job.get("verdict") or _failure_label(job)
-        if verdict == "CLEAN":
-            verdict = "No surviving findings"
+        verdict = _failure_label(job) if job.get("status") == "failed" else verdict_label(job.get("verdict"))
+        checks = check_label(formal_report_dir, job.get("report_relpath"))
         link = (
             f'<a href="{html.escape(job["report_relpath"])}">report</a>'
             if job.get("report_relpath")
@@ -307,10 +306,10 @@ def write_formal_index(formal_report_dir, recent_jobs):
         rows.append(
             "<tr>"
             f"<td>{job['id']}</td>"
-            f"<td>{html.escape(job['repo_id'])}#{job['number']}</td>"
+            f"<td>{html.escape('bitcoin' if job['repo_id'] == 'core' else job['repo_id'])}#{job['number']}</td>"
             f"<td>{html.escape(job['pr_title'])}</td>"
             f"<td><code>{html.escape(models)}</code></td>"
-            f"<td><strong>{html.escape(verdict)}</strong></td>"
+            f"<td><strong>{html.escape(verdict)}</strong><br>{checks}</td>"
             f"<td>{link}</td>"
             f"<td>{ts}</td>"
             "</tr>"
@@ -413,7 +412,9 @@ def render_formal_completed_section(
     footer = " · ".join(footer_parts)
 
     verdict = job.get("verdict")
-    if verdict != "BUGS FOUND":
+    if verdict not in ("CLEAN", "BUGS FOUND"):
+        return "### Formal verification (TLA+): Incomplete\n\nVerdict unavailable."
+    if verdict == "CLEAN":
         lines = [
             "### Formal verification (TLA+): No surviving findings",
             "",
@@ -695,11 +696,7 @@ def _publish_formal_finished(
     verification = trace.get("verification")
     url = None
     if job["status"] == "complete":
-        status = (
-            "Bugs found"
-            if job.get("verdict") == "BUGS FOUND"
-            else "No surviving findings"
-        )
+        status = verdict_label(job.get("verdict")) if job.get("verdict") in ("CLEAN", "BUGS FOUND") else "Incomplete"
         if report_base_url and relpath:
             url = review_report._safe_http_url(
                 f"{report_base_url.rstrip('/')}/{relpath}"

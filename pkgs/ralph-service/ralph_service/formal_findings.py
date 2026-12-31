@@ -1,6 +1,8 @@
 """Presentation of findings from the saved formal verification section."""
 
 import html
+import json
+from pathlib import Path
 import re
 from urllib.parse import quote
 
@@ -10,9 +12,28 @@ _HEADER = re.compile(
 _LOCATION = re.compile(r"^(Location|PR head|Merge): \[?`([^`]+):([1-9][0-9]{0,8})`")
 
 
+def verdict_label(verdict):
+    return {"CLEAN": "No surviving findings", "BUGS FOUND": "Bugs found"}.get(
+        verdict, "Verdict unavailable"
+    )
+
+
+def check_label(directory, relpath):
+    """The queue verdict describes findings, not model check completeness."""
+    if directory and relpath and re.fullmatch(r"[A-Za-z0-9_-]+/report[.]html", relpath):
+        try:
+            trace = json.loads((directory / relpath).with_name("trace.json").read_text())
+            complete = trace["verification"]["complete"]
+            if type(complete) is bool:
+                return "Required checks passed" if complete else "Verification incomplete"
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+    return "Check coverage unavailable"
+
+
 def origin_label(provenance):
     return {
-        "MODEL-FOUND": "TLA+ model checking",
+        "MODEL-FOUND": "Model checking",
         "CODE-READING": "Source inspection",
     }.get(provenance, "Origin unavailable")
 

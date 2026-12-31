@@ -473,6 +473,19 @@ class FormalVerificationTests(unittest.TestCase):
                 "Could not fetch https://[redacted]@example.org/pkg",
             )
 
+    def test_index_separates_findings_and_incomplete_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "run").mkdir()
+            (root / "run/trace.json").write_text('{"verification":{"complete":false}}')
+            job = dict(id=1, number=2, repo_id="core", pr_title="Test",
+                       report_relpath="run/report.html", status="complete")
+            formal.write_formal_index(root, [dict(job, verdict="CLEAN"), job])
+            page = (root / "index.html").read_text()
+            self.assertIn("Verification incomplete", page)
+            self.assertIn("Verdict unavailable", page)
+            self.assertEqual(page.count("No surviving findings"), 1)
+
     def test_formal_infrastructure_failure_is_not_a_finding(self):
         job = {
             "id": 1,
@@ -766,7 +779,7 @@ class FormalVerificationTests(unittest.TestCase):
                     repositories, job, reports, review_urls=urls
                 )
                 self.assertIn(
-                    "Formal verification (TLA+): In progress", page.read_text()
+                    "Formal verification: In progress", page.read_text()
                 )
                 formal.report._publish_formal_finished(
                     repositories,
@@ -779,7 +792,7 @@ class FormalVerificationTests(unittest.TestCase):
                 self.assertNotIn("Models checked", publish.call_args.args[4])
                 self.assertNotIn("model.patch", publish.call_args.args[4])
             self.assertNotIn(
-                "Formal verification (TLA+)",
+                "Formal verification",
                 (reports / "reports" / f"{other_id}.html").read_text(),
             )
             self.assertNotIn(
@@ -789,7 +802,7 @@ class FormalVerificationTests(unittest.TestCase):
             html_text = page.read_text()
             self.assertNotIn("In progress", html_text)
             self.assertIn(
-                "<h2>Formal verification (TLA+): No surviving findings</h2>", html_text
+                "<h2>Formal verification: No surviving findings</h2>", html_text
             )
             self.assertIn('href="#formal-verification"', html_text)
             self.assertIn(
@@ -803,7 +816,7 @@ class FormalVerificationTests(unittest.TestCase):
             self.assertIn("https://review.fish.foo/traces/36149/", html_text)
             report.save_report(reports, 36149, {}, report_id, refresh=True)
             self.assertIn(
-                "Formal verification (TLA+): No surviving findings", page.read_text()
+                "Formal verification: No surviving findings", page.read_text()
             )
 
     def test_baseline_check_alerts_on_drift_dedups_and_notifies_recovery(self):
@@ -1061,7 +1074,7 @@ class FormalVerificationTests(unittest.TestCase):
                 "https://review.fish.foo/report",
                 number=36149,
             )
-            self.assertIn("Formal verification (TLA+)", html_page)
+            self.assertIn("Formal verification", html_page)
             self.assertIn(
                 "https://review.fish.foo/formal/36149-532ffaa26d05-1/report.html",
                 html_page,
