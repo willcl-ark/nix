@@ -255,6 +255,15 @@ _FORMAL_CSS = """body { margin: 2rem auto; max-width: 72rem; padding: 0 1rem; fo
 :not(pre, a) > code { background: var(--raised); border: 1px solid var(--border); padding: 0 .35ch; }
 .card :not(pre, a) > code { border-color: var(--rule); }
 th, td { vertical-align: top; }
+@media (max-width: 850px) {
+  table, tbody, td { display: block; }
+  thead { display: none; }
+  tr { display: grid; gap: .5rem; padding: 1rem; margin-bottom: 1rem; border: 1px solid var(--rule); }
+  td { padding: 0; border: 0; }
+  td:first-child::before { content: "Run "; }
+  td:nth-child(2) { color: var(--accent); }
+  td:nth-child(4), td:last-child { order: 1; color: var(--muted); font-size: .85rem; }
+}
 pre { overflow-x: auto; background: var(--raised); border: 1px solid var(--border); padding: 1rem; font-size: .85rem; }
 .diff .add { color: var(--accent); }
 .diff .del { color: var(--red); }

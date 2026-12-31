@@ -1561,7 +1561,7 @@ section { margin-top: 1.75rem; }
 .card:nth-child(4) { --card-accent: var(--cyan); }
 .kpi-label { color: var(--muted); font-size: .72rem; text-transform: lowercase; }
 .kpi-label::before { content: "> "; color: var(--card-accent, var(--accent)); }
-.kpi-value, .big { font-size: 2.2rem; font-weight: 700; color: var(--card-accent, var(--accent)); text-shadow: 0 0 .5em var(--glow); font-variant-numeric: tabular-nums; }
+.kpi-value, .big { overflow-wrap: anywhere; font-size: clamp(1.5rem, 2.5vw, 2.2rem); font-weight: 700; color: var(--card-accent, var(--accent)); text-shadow: 0 0 .5em var(--glow); font-variant-numeric: tabular-nums; }
 .kpi-detail { font-size: .8rem; }
 .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1.25rem; }
 .split > section { min-width: 0; }
@@ -1574,7 +1574,7 @@ tbody tr:hover { background: var(--raised); box-shadow: inset 2px 0 var(--accent
 td { font-variant-numeric: tabular-nums; }
 .reviews-list td { padding-top: .35rem; padding-bottom: .35rem; white-space: nowrap; }
 .review-title { display: block; max-width: 50ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.severity.zero { color: var(--border); }
+.severity.zero { color: var(--muted); }
 .severity.minor { color: var(--violet); }
 .severity.suggestion { color: var(--cyan); }
 .severity.major { color: var(--amber); font-weight: 700; }
@@ -1738,7 +1738,7 @@ td code { color: var(--muted); }
   footer { margin-left: 0; }
   section, .card { padding: 1rem; }
   .cards { gap: .65rem; }
-  .kpi-value { font-size: 1.8rem; }
+  .kpi-value { font-size: clamp(1.15rem, 6.4vw, 1.8rem); }
   .finding-score meter { display: none; }
   .finding-count { min-width: 0; }
   #tokens form { position: static; }
@@ -1764,13 +1764,13 @@ td code { color: var(--muted); }
   .review-cards .table-wrap td, .outcome-cards .table-wrap td { display: block; position: static; padding: 0; border: 0; box-shadow: none; background: none; min-width: 0; white-space: normal; text-align: left; }
   .review-cards .review-title { max-width: none; white-space: normal; }
   .review-cards td.severity.zero { display: none; }
-  .review-cards td:nth-child(1) { order: 1; flex: 1; white-space: nowrap; }
-  .review-cards td.severity { order: 2; }
+  .review-cards td:nth-child(1) { order: 1; flex: 1 0 max-content; white-space: nowrap; }
+  .review-cards td.severity { order: 2; flex: none; }
   .review-cards td.severity::before { content: "["; }
   .review-cards td.severity.critical::after { content: " critical]"; }
   .review-cards td.severity.major::after { content: " major]"; }
   .review-cards td.severity.minor::after { content: " minor]"; }
-  .review-cards td.severity.suggestion::after { content: " suggestion]"; }
+  .review-cards td.severity.suggestion::after { content: " suggestions]"; }
   .review-cards .table-wrap td.severity.critical { background: var(--red); padding: 0 .5ch; }
   .review-cards td:nth-child(2) { order: 3; flex-basis: 100%; }
   .review-cards td:nth-child(n+7) { order: 4; color: var(--muted); font-size: .8rem; }
@@ -2070,7 +2070,8 @@ def _stage_html(summary, stage, repository_url, archive_base_url):
         )
         + _kpi(
             "Input tokens",
-            _fmt_tokens(ledger, "input"),
+            _compact(ledger["tokens"]["input"]) if _fmt_tokens(ledger, "input") != "N/A" else "N/A",
+            "Partial · exact count below" if _fmt_tokens(ledger, "input").endswith("(partial)") else "Exact count below",
         )
         + "</div>"
         + candidate_section
