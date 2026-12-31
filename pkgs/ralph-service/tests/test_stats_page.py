@@ -796,6 +796,42 @@ class StatsPageTests(unittest.TestCase):
         self.assertEqual(paired["shared_accepted"]["gemini"], 1)
         self.assertEqual(paired["shared_accepted"]["claude"], 1)
 
+    def test_leaderboard_shows_raised_accept_percent_and_aligned_finding_count(self):
+        summary = {
+            "stages": [
+                {
+                    "stage": "design",
+                    "configured_model": "gpt-6.2-sol",
+                    "executed_runs": 100,
+                    "status_counts": {"completed": 98, "failed": 2},
+                    "candidate_counts": {"publish": 20, "drop": 25, "unresolved": 5},
+                    "accepted_findings": 18,
+                    "sole_source_findings": 7,
+                    "shared_findings": 11,
+                    "ledger": {"request_count": 100},
+                }
+            ],
+            "stage_model_leaderboard": [
+                {
+                    "stage": "design",
+                    "configured_model": "gpt-6.2-sol",
+                    "accepted_findings": 18,
+                    "sole_source_findings": 7,
+                    "shared_findings": 11,
+                    "executed_runs": 100,
+                }
+            ],
+        }
+        board = stats_page._leaderboard_section(summary)
+        self.assertIn(">Runs<", board)
+        self.assertIn(">Raised<", board)
+        self.assertIn(">Accept %<", board)
+        self.assertIn("40.0%", board)
+        self.assertIn('<span class="finding-count">18</span>', board)
+        agents_table = stats_page._stage_section(summary, None, None)
+        self.assertIn(">Accept %<", agents_table)
+        self.assertIn("40.0%", agents_table)
+
     def test_usage_keeps_missing_fields_and_model_providers_explicit(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

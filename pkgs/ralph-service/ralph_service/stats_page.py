@@ -632,7 +632,10 @@ def _stage_label(stage, prefix=""):
 
 def _data_table(headers, rows):
     numeric = {
+        "Runs",
+        "Raised",
         "Accepted",
+        "Accept %",
         "Unique",
         "Shared",
         "Completion",
@@ -931,6 +934,7 @@ def _stage_section(summary, repository_url, report_base_url):
     rows = []
     for stage in stages:
         statuses = _mapping(stage.get("status_counts"))
+        candidates = _mapping(stage.get("candidate_counts"))
         ledger = _mapping(stage.get("ledger"))
         rows.append(
             _cells(
@@ -942,6 +946,10 @@ def _stage_section(summary, repository_url, report_base_url):
                     ),
                     _fmt_int(statuses.get("failed", 0)),
                     _fmt_int(stage.get("accepted_findings")),
+                    _fmt_percent(
+                        candidates.get("publish"),
+                        _candidate_denominator(candidates),
+                    ),
                     _fmt_int(ledger.get("request_count")),
                 ]
             )
@@ -949,7 +957,8 @@ def _stage_section(summary, repository_url, report_base_url):
     return (
         '<section><h2>All agents</h2><p class="note">Choose an agent to inspect its findings, '
         "coverage and usage. Completion is completed stages divided by executed runs; "
-        "skipped stages are excluded.</p>"
+        "skipped stages are excluded. Accept % is published candidates divided by assessed "
+        "candidates (publish, drop, unresolved).</p>"
         + (
             _interactive_table(
                 [
@@ -958,6 +967,7 @@ def _stage_section(summary, repository_url, report_base_url):
                     "Completion",
                     "Failed",
                     "Accepted",
+                    "Accept %",
                     "Records",
                 ],
                 rows,
@@ -988,6 +998,9 @@ def _leaderboard_section(summary):
     for leader in leaders:
         stage = stages.get((leader.get("stage"), leader.get("configured_model")))
         statuses = _mapping(stage.get("status_counts")) if stage else {}
+        candidates = _mapping(stage.get("candidate_counts")) if stage else {}
+        raised = _candidate_denominator(candidates) if stage else None
+        published_candidates = candidates.get("publish") if stage else None
         label = (
             _stage_label(leader, "agents/")
             if stage
@@ -1004,9 +1017,15 @@ def _leaderboard_section(summary):
             _cells(
                 [
                     label,
-                    f'<span class="finding-score">{meter}{_fmt_int(accepted)}</span>',
+                    _fmt_int(
+                        _field(stage, "executed_runs")
+                        if stage
+                        else leader.get("executed_runs")
+                    ),
+                    _fmt_int(raised),
+                    f'<span class="finding-score">{meter}<span class="finding-count">{_fmt_int(accepted)}</span></span>',
+                    _fmt_percent(published_candidates, raised),
                     _fmt_int(leader.get("sole_source_findings")),
-                    _fmt_int(leader.get("shared_findings")),
                     _fmt_percent(
                         statuses.get("completed", 0) if stage else None,
                         _field(stage, "executed_runs"),
@@ -1016,16 +1035,19 @@ def _leaderboard_section(summary):
         )
     return (
         '<section id="leaderboard"><h2>Agent leaderboard</h2>'
-        '<p class="note">Ranked by judge-accepted findings across saved reviews. Unique means '
-        "one contributing agent; shared findings count for each contributor. Different agents "
-        "may review different PRs.</p>"
+        '<p class="note">Ranked by judge-accepted findings across saved reviews. Raised is '
+        "assessed candidates (publish, drop, unresolved); Accept % is published candidates "
+        "divided by raised (multiple candidates can merge into one accepted finding). Unique "
+        "means one contributing agent. Different agents may review different PRs.</p>"
         + (
             _data_table(
                 [
                     "Agent / model",
+                    "Runs",
+                    "Raised",
                     "Accepted",
+                    "Accept %",
                     "Unique",
-                    "Shared",
                     "Completion",
                 ],
                 rows,
@@ -1594,9 +1616,10 @@ footer::before { content: "-- "; }
 [data-table] .review-title { max-width: 26ch; }
 .token-lower { text-transform: lowercase; }
 [data-table] th, [data-table] td { padding-left: .5rem; padding-right: .5rem; }
-#leaderboard td:first-child { width: 38%; }
+#leaderboard td:first-child { width: 30%; }
 .finding-score { display: flex; align-items: center; justify-content: flex-end; gap: .8rem; font-variant-numeric: tabular-nums; }
-.finding-score meter { width: 5rem; height: .6rem; }
+.finding-score meter { width: 5rem; height: .6rem; flex: 0 0 auto; }
+.finding-count { min-width: 5.5ch; text-align: right; }
 meter { --meter: var(--accent); appearance: none; border: 0; height: .7rem; background: repeating-linear-gradient(to right, var(--raised) 0 .4rem, transparent .4rem .5rem); }
 meter::-webkit-meter-bar { background: repeating-linear-gradient(to right, var(--raised) 0 .4rem, transparent .4rem .5rem); border: 0; border-radius: 0; height: inherit; }
 meter::-webkit-meter-optimum-value { background: repeating-linear-gradient(to right, var(--meter) 0 .4rem, transparent .4rem .5rem); border-radius: 0; }
@@ -1657,6 +1680,7 @@ td code { color: var(--muted); }
   .cards { gap: .65rem; }
   .kpi-value { font-size: 1.8rem; }
   .finding-score meter { display: none; }
+  .finding-count { min-width: 0; }
   #tokens form { position: static; }
   #tokens .usage-cards { grid-template-columns: 1fr 1fr; gap: .6rem; }
   #tokens .card { padding: .8rem; min-width: 0; }
