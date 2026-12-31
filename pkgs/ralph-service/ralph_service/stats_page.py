@@ -1243,8 +1243,8 @@ def _reviews_table(reviews, repository_url, report_base_url, *, scoped=False, pe
         else:
             title = f'<span title="Report unavailable">{title}</span>'
         title_cell = (
-            f'<span class="review-title-cell">{badge}'
-            f'<span class="review-title" title="{_escape(review.get("pr_title") or "Unknown")}">{title}</span></span>'
+            f'<span class="review-title-cell">'
+            f'<span class="review-title" title="{_escape(review.get("pr_title") or "Unknown")}">{title}</span>{badge}</span>'
         )
         row_attrs = (
             '<tr'

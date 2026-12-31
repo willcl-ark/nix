@@ -124,6 +124,7 @@ class StatsPageTests(unittest.TestCase):
             self.assertEqual(page.count('data-filter="refused"'), 1)
             self.assertIn("Provider refusal: router / test-model", page)
             self.assertEqual(page.count(">[cyber]</span>"), 2)
+            self.assertIn('</a></span><span class="outcome-badge', page)
             self.assertIn(
                 'title="Review failed. Cyber refusal: '
                 'judge / test-model; write_verifier / test-model"',
