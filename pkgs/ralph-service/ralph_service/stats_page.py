@@ -1790,8 +1790,11 @@ td code { color: var(--muted); }
 }
 @media (min-width: 1800px) { main { margin-right: auto; } }
 @media (max-width: 1200px) { #requests :is(th, td), #models :is(th, td) { padding-left: .35rem; padding-right: .35rem; } }
-@media (max-width: 1000px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 750px) {
+@media (min-width: 751px) and (max-width: 1100px) {
+  .reviews-list th, .reviews-list td { padding-inline: .25rem; }
+}
+@media (max-width: 1000px) {
+  .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   header { position: static; width: auto; padding: 1rem; border-right: 0; border-bottom: 1px solid var(--rule); }
   .header-top { padding: 0 0 .75rem; }
   .nav-label { display: none; }
@@ -1800,6 +1803,20 @@ td code { color: var(--muted); }
   .sidebar-tools { padding: .8rem 0 0; display: flex; align-items: center; justify-content: space-between; }
   main { margin: 0; padding: 1.5rem 1rem; }
   footer { margin-left: 0; }
+  header { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: .5rem 1rem; padding: .75rem 1rem; }
+  .header-top { padding: 0; }
+  header nav, .preview { grid-column: 1 / -1; margin: 0; }
+  header:has(.mobile-menu) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .5rem; }
+  header:has(.mobile-menu) nav { display: none; }
+  .mobile-menu { display: block; min-width: 0; width: 100%; font-size: .8rem; }
+  .sidebar-tools { justify-self: end; }
+  nav[aria-label="Repositories"] { margin: 0; font-size: .78rem; }
+  nav[aria-label="Repositories"] a[aria-current] { background: none; color: var(--accent); }
+  nav[aria-label="Repositories"] a[aria-current]::before { color: var(--accent); }
+  .sidebar-tools { grid-row: 1; grid-column: 2; padding: 0; }
+  .sidebar-tools a[download] { display: none; }
+}
+@media (max-width: 750px) {
   section, .card { padding: 1rem; }
   .cards { gap: .65rem; }
   .kpi-value { font-size: clamp(1.15rem, 6.4vw, 1.8rem); }
@@ -1820,18 +1837,6 @@ td code { color: var(--muted); }
   .preview { order: 1; font-size: .75rem; }
   .as-of { font-size: .7rem; }
   .subtitle { font-size: .79rem; }
-  header { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: .5rem 1rem; padding: .75rem 1rem; }
-  .header-top { padding: 0; }
-  header nav, .preview { grid-column: 1 / -1; margin: 0; }
-  header:has(.mobile-menu) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .5rem; }
-  header:has(.mobile-menu) nav { display: none; }
-  .mobile-menu { display: block; min-width: 0; width: 100%; font-size: .8rem; }
-  .sidebar-tools { justify-self: end; }
-  nav[aria-label="Repositories"] { margin: 0; font-size: .78rem; }
-  nav[aria-label="Repositories"] a[aria-current] { background: none; color: var(--accent); }
-  nav[aria-label="Repositories"] a[aria-current]::before { color: var(--accent); }
-  .sidebar-tools { grid-row: 1; grid-column: 2; padding: 0; }
-  .sidebar-tools a[download] { display: none; }
   .table-wrap th, .table-wrap td { padding: .45rem .6rem; }
   .table-wrap tr > :first-child { position: sticky; left: 0; z-index: 1; background: var(--surface); box-shadow: 1px 0 0 var(--border); }
   .table-wrap tbody tr:hover > :first-child { background: var(--raised); }
