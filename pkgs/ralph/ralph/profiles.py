@@ -4,7 +4,14 @@ import tomllib
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 
-from .stages import ROLE_DIRECTORIES, STAGE_NAMES, STAGE_SPECS
+from .stages import (
+    ROLE_DIRECTORIES,
+    STAGE_NAMES,
+    STAGE_SPECS,
+    parse_pass_stage,
+    pass_stage_name,
+    stage_role,
+)
 from .tools import TOOL_SETS
 
 DEFAULT_AGENTS_DIR = Path(__file__).resolve().parent.parent / "agents"
@@ -68,11 +75,32 @@ class ReviewProfile:
     def __post_init__(self):
         if self.name not in PROFILE_NAMES:
             raise ValueError("Unknown review profile")
-        if set(self.stages) != set(STAGE_NAMES):
+        missing = set(STAGE_NAMES) - set(self.stages)
+        if missing:
             raise ValueError("Profile must name every review stage")
-        settings = self.stages["feedback"]
-        if settings.tool_set != "none" or any(settings.max_tool_calls.values()):
-            raise ValueError("feedback does not support tools")
+        pass_indices: dict[str, set[int]] = {}
+        for name in self.stages:
+            parsed = parse_pass_stage(name)
+            if parsed is None:
+                raise ValueError(f"Unknown review stage: {name}")
+            role, index = parsed
+            pass_indices.setdefault(role, set()).add(index)
+        for role, indices in pass_indices.items():
+            if indices != set(range(1, len(indices) + 1)):
+                raise ValueError(f"Non-contiguous pass indices for stage: {role}")
+        for name in self.stage_passes("feedback"):
+            settings = self.stages[name]
+            if settings.tool_set != "none" or any(settings.max_tool_calls.values()):
+                raise ValueError("feedback does not support tools")
+
+    def stage_passes(self, role):
+        """Return ordered pass stage keys for a logical role (e.g. ('design', 'design_2'))."""
+        passes = []
+        index = 1
+        while (key := pass_stage_name(role, index)) in self.stages:
+            passes.append(key)
+            index += 1
+        return tuple(passes)
 
     def to_dict(self):
         return asdict(self)
@@ -130,23 +158,11 @@ def load_agent_configs(agents_dir=DEFAULT_AGENTS_DIR):
     for role in sorted(ROLE_DIRECTORIES):
         path = agents_dir / role / "config.toml"
         values = dict(read_toml(path))
-        runners = values.pop("runners", {})
-        if not isinstance(runners, dict):
-            raise ValueError(f"{path}: runners must be a table")
+        if "runners" in values:
+            raise ValueError(
+                f"{path}: [runners.*] has been replaced by passes = N"
+            )
         configs[role] = values
-        for runner_name, runner_values in runners.items():
-            if not isinstance(runner_values, dict):
-                raise ValueError(f"{path}: runners.{runner_name} must be a table")
-            if runner_name in configs:
-                raise ValueError(f"{path}: duplicate stage {runner_name}")
-            spec = STAGE_SPECS.get(runner_name)
-            if spec is None or spec.role != role:
-                raise ValueError(
-                    f"{path}: unknown runner {runner_name} for role {role}"
-                )
-            merged = dict(runner_values)
-            merged.setdefault("prompt", values.get("prompt", "prompt.md"))
-            configs[runner_name] = merged
     if set(configs) != set(STAGE_NAMES):
         missing = sorted(set(STAGE_NAMES) - set(configs))
         unknown = sorted(set(configs) - set(STAGE_NAMES))
@@ -193,7 +209,7 @@ def get_profile(
     )
     stages = {}
     for stage, values in resolved_values.items():
-        path = agents_dir / STAGE_SPECS[stage].role / "config.toml"
+        path = agents_dir / STAGE_SPECS[stage_role(stage)].role / "config.toml"
         try:
             stages[stage] = StageSettings(**values)
         except (TypeError, ValueError) as exc:

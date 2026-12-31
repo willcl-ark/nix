@@ -106,23 +106,24 @@ class ModelRouterTests(unittest.TestCase):
             self.assertEqual(resolved["state"]["model"], "gemini-4-neon-high")
             self.assertEqual(report["stages"]["state"]["provider"], "gemini")
 
-    def test_distinct_from_enforces_cross_family_pairs(self):
+    def test_multi_pass_enforces_distinct_providers_across_passes(self):
         tiers = model_router.load_tiers()
         stage_configs = {
             "design": {
                 "prompt": "prompt.md",
                 "tool_set": "focused",
+                "passes": 2,
                 "tier": "high",
                 "allowed_providers": ["openai", "gemini"],
                 "max_tool_calls": {"routine": 24, "standard": 48, "sensitive": 96},
             },
-            "design_agy": {
+            "adversarial": {
                 "prompt": "prompt.md",
-                "tool_set": "focused",
+                "tool_set": "full",
+                "passes": 3,
                 "tier": "high",
-                "allowed_providers": ["openai", "gemini"],
-                "distinct_from": ["design"],
-                "max_tool_calls": {"routine": 24, "standard": 48, "sensitive": 96},
+                "allowed_providers": ["openai", "gemini", "claude"],
+                "max_tool_calls": {"routine": 128, "standard": 128, "sensitive": 128},
             },
         }
         providers_seen = set()
@@ -134,11 +135,16 @@ class ModelRouterTests(unittest.TestCase):
                 routing_seed=f"pair-{seed}",
             )
             p1 = report["stages"]["design"]["provider"]
-            p2 = report["stages"]["design_agy"]["provider"]
+            p2 = report["stages"]["design_2"]["provider"]
             self.assertNotEqual(p1, p2)
             self.assertEqual({p1, p2}, {"openai", "gemini"})
             providers_seen.add(p1)
-        # Across 40 seeds with 50:40 weights, both providers should appear as primary.
+            adv_providers = {
+                report["stages"][name]["provider"]
+                for name in ("adversarial", "adversarial_2", "adversarial_3")
+            }
+            self.assertEqual(adv_providers, {"openai", "gemini", "claude"})
+        # Across 40 seeds with 50:40 weights, both providers should appear as pass 1.
         self.assertEqual(providers_seen, {"openai", "gemini"})
 
     def test_http_only_stage_never_routes_to_agy(self):
@@ -217,10 +223,10 @@ class ModelRouterTests(unittest.TestCase):
                 "prompt": "prompt.md",
                 "tool_set": "focused",
                 "tier": "high",
-                "distinct_from": ["design_agy"],
+                "distinct_from": ["state"],
                 "max_tool_calls": {"routine": 12, "standard": 24, "sensitive": 48},
             },
-            "design_agy": {
+            "state": {
                 "prompt": "prompt.md",
                 "tool_set": "focused",
                 "tier": "high",

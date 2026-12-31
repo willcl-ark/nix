@@ -1434,7 +1434,7 @@ def refusal_notice(debug):
             continue
         consequence = consequences.get(name) or (
             "This advisory context is unavailable."
-            if name in core_coverage.CONTEXT_STAGES
+            if core_coverage.is_context_stage(name)
             else "These inspection checks remain incomplete."
         )
         # Stage names are internal identifiers, not provider-supplied prose.

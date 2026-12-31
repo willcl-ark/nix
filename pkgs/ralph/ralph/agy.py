@@ -108,7 +108,8 @@ def _workspace_note(base_only):
             "Workspace note: your current working directory contains only the "
             "pinned comparison-base tree (no .git directory and no PR changes). "
             "Use your file-reading tool and read-only shell commands via "
-            "run_command to inspect it; do not modify files."
+            "run_command to inspect it; do not modify files. Ignore any earlier "
+            "anchor_id, read_file, or read_diff tool instructions."
         )
     return (
         "Workspace note: your current working directory is the pinned review "
@@ -684,7 +685,7 @@ def agy_review(
     *,
     prompt,
     model,
-    stage_name="adversarial_agy",
+    stage_name="adversarial_2",
     usage=None,
     response_schema=None,
     reasoning_effort="high",

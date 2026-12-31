@@ -538,7 +538,7 @@ class PipelineTests(unittest.TestCase):
         session.assert_not_called()
         self.assertEqual(self.debug["routing"]["selected"]["tier"], "sensitive")
         self.assertIn("adversarial", stages)
-        self.assertIn("adversarial_claude", stages)
+        self.assertIn("adversarial_3", stages)
         self.assertIn("Review tier: sensitive", result)
         self.assertNotIn("Review tier: standard", result)
         self.assertEqual(self.debug["profile_selection"]["effective"], "high")
@@ -2231,9 +2231,10 @@ class PipelineTests(unittest.TestCase):
         usage.summary.return_value = {"request_count": 3}
         rendezvous = Barrier(2)
         inputs = {}
+        adversarial_passes = high_prompts.profile.stage_passes("adversarial")
         http_adversarial = [
             stage
-            for stage in pipeline.ADVERSARIAL_STAGES
+            for stage in adversarial_passes
             if high_prompts.profile.stages[stage].backend == "http"
         ]
         candidate_ids = [f"{stage}:1" for stage in http_adversarial]
@@ -2242,7 +2243,7 @@ class PipelineTests(unittest.TestCase):
             stage = kwargs["stage_name"]
             if stage == "challenger":
                 return self.challenge(*args, **kwargs)
-            if stage in pipeline.ADVERSARIAL_STAGES:
+            if stage in adversarial_passes:
                 inputs[stage] = (
                     args[1],
                     kwargs["prompt"],
@@ -2252,7 +2253,7 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(args[0], "key")
                 self.assertEqual(kwargs["api_base"], "http://proxy/v1")
                 self.assertEqual(kwargs["model"], self.prompts.models[stage])
-                if stage == "adversarial_claude":
+                if stage == "adversarial_3":
                     self.assertTrue(kwargs["first_tool_required"])
                     settings = self.prompts.profile.stages[stage]
                     self.assertEqual(kwargs["timeout"], settings.timeout)
@@ -2280,14 +2281,14 @@ class PipelineTests(unittest.TestCase):
 
         self.run_review(review, usage=usage, api_base="http://proxy/v1")
         self.assertEqual(self.debug["usage"], usage.summary.return_value)
-        self.assertEqual(inputs["adversarial"], inputs["adversarial_claude"])
+        self.assertEqual(inputs["adversarial"], inputs["adversarial_3"])
         self.assertEqual(
-            self.debug["stages"]["adversarial_claude"]["status"], "completed"
+            self.debug["stages"]["adversarial_3"]["status"], "completed"
         )
         finding = self.debug["finding_attribution"][0]
         self.assertEqual(
             finding["raised_by"],
-            ["adversarial", "adversarial_claude"],
+            ["adversarial", "adversarial_3"],
         )
         self.assertEqual(
             finding["raised_by_models"],
@@ -2656,7 +2657,7 @@ class PipelineTests(unittest.TestCase):
             {
                 "archaeologist",
                 "alternatives",
-                "alternatives_agy",
+                "alternatives_2",
                 "concept_verifier",
                 "judge",
             },

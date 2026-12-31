@@ -1,21 +1,9 @@
 prompt = "prompt.md"
 tool_set = "base"
+passes = 2
 tier = "medium"
 allowed_providers = ["openai", "gemini"]
 max_output_tokens = 16000
-max_tool_calls = { routine = 24, standard = 24, sensitive = 24 }
-max_context_calls = 8
-max_history_calls = 8
-max_web_search_calls_per_response = 2
-timeout = 1800
-final_timeout = 1800
-
-[runners.alternatives_agy]
-tool_set = "base"
-tier = "high"
-allowed_providers = ["openai", "gemini"]
-distinct_from = ["alternatives"]
-max_output_tokens = 12000
 max_tool_calls = { routine = 24, standard = 24, sensitive = 24 }
 max_context_calls = 8
 max_history_calls = 8

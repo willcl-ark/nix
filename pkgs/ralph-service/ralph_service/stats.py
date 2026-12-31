@@ -16,6 +16,7 @@ from pathlib import Path
 from ralph.final_comment import report_findings
 from ralph import refusals
 from ralph import coverage as core_coverage
+from ralph import dispatch as core_dispatch
 from ralph import stages as ralph_stages
 from ralph import trace as core_trace
 
@@ -26,7 +27,7 @@ from .stats_cache import TOKEN_FIELDS
 
 SNAPSHOT_MODEL = re.compile(r"(.+)-\d{4}-\d{2}-\d{2}")
 # Include the retired Gemini stage when aggregating historical reviews.
-ADVERSARIAL_STAGES = (*ralph_stages.ADVERSARIAL_STAGES, "adversarial_gemini")
+ADVERSARIAL_PROVIDERS = ("openai", "gemini", "claude")
 PUBLIC_LIMITATION_NOTES = [
     "This month uses request month.",
     "Model seconds are summed model turn elapsed_seconds, not wall time.",
@@ -2043,32 +2044,49 @@ def _stage_leaderboard(stages):
     )
 
 
+def _adversarial_provider(stage_name, stage_record):
+    model_name = (stage_record or {}).get("model") or ""
+    backend = (stage_record or {}).get("backend") or ""
+    if model_name:
+        if model_name.startswith("gemini-"):
+            return "gemini"
+        return core_dispatch.provider_for_target(model_name, backend or "http")
+    if "claude" in stage_name:
+        return "claude"
+    if "agy" in stage_name or "gemini" in stage_name:
+        return "gemini"
+    return "openai"
+
+
 def _new_adversarial_comparison():
     return {
         "completed_reviews": 0,
-        "sole_accepted": dict.fromkeys(ADVERSARIAL_STAGES, 0),
-        "shared_accepted": dict.fromkeys(ADVERSARIAL_STAGES, 0),
-        "note": "Observed reviews with completed Codex and Claude (historically Gemini) adversarial stages only; this is not causal recall.",
+        "sole_accepted": dict.fromkeys(ADVERSARIAL_PROVIDERS, 0),
+        "shared_accepted": dict.fromkeys(ADVERSARIAL_PROVIDERS, 0),
+        "note": "Observed reviews with at least two completed adversarial passes across providers; grouped by provider family across current multi-pass and historical runs.",
     }
 
 
 def _add_adversarial_comparison(paired, debug):
     stages = debug.get("stages") or {}
     completed = {
-        name
-        for name in ADVERSARIAL_STAGES
-        if isinstance(stages.get(name), dict)
-        and stages[name].get("status") == "completed"
+        name: _adversarial_provider(name, stage)
+        for name, stage in stages.items()
+        if ralph_stages.stage_role(name) == "adversarial"
+        and isinstance(stage, dict)
+        and stage.get("status") == "completed"
     }
-    if "adversarial" not in completed or len(completed) < 2:
+    if len(completed) < 2:
         return
     metrics = core_trace.stage_metrics(debug)
     paired["completed_reviews"] += 1
-    for name in completed:
-        paired["sole_accepted"][name] += metrics.get(name, {}).get(
+    for name, provider in completed.items():
+        if provider not in paired["sole_accepted"]:
+            continue
+        paired["sole_accepted"][provider] += metrics.get(name, {}).get(
             "sole_source_findings", 0
         )
-        paired["shared_accepted"][name] += metrics.get(name, {}).get(
+        paired["shared_accepted"][provider] += metrics.get(name, {}).get(
             "shared_findings", 0
         )
 

@@ -8,7 +8,7 @@ import tomllib
 from pathlib import Path
 
 from . import dispatch
-from .stages import STAGE_NAMES, STAGE_SPECS
+from .stages import STAGE_NAMES, STAGE_SPECS, pass_stage_name, stage_role
 
 DEFAULT_TIERS_FILE = Path(__file__).resolve().parent.parent / "agents" / "tiers.toml"
 EFFORTS = ("low", "medium", "high", "xhigh")
@@ -447,40 +447,51 @@ def resolve_stage_values(
     provider_pin=None,
     disabled_providers=(),
 ):
-    """Resolve raw agent TOML tables into concrete StageSettings dicts + routing report."""
-    # Extract merged raw config per stage for the requested profile.
+    """Resolve raw agent TOML tables (including passes = N) into concrete StageSettings dicts + routing report."""
+    # Extract merged raw config per role and expand passes = N into numbered passes.
+    expanded_order = []
     merged = {}
     deps = {}
-    for stage, raw in stage_configs.items():
+    for role, raw in stage_configs.items():
         values = dict(raw)
         values.pop("prompt", None)
         overrides = values.pop("profiles", {})
         if not isinstance(overrides, dict) or set(overrides) - {"high"}:
             raise ValueError(
-                f"Stage '{stage}': only profiles.high overrides are supported"
+                f"Stage '{role}': only profiles.high overrides are supported"
             )
         selected = overrides.get(profile_name, {})
         if not isinstance(selected, dict):
-            raise ValueError(f"Stage '{stage}': profile overrides must be a table")
+            raise ValueError(f"Stage '{role}': profile overrides must be a table")
         combined = dict(values)
         combined.update(selected)
-        # If profile override sets an explicit model on a tiered stage, treat as explicit.
         if "model" in selected and "tier" not in selected:
             combined.pop("tier", None)
-        # If profile override sets a tier on a pinned stage, treat as tiered.
         if "tier" in selected and "model" not in selected:
             combined.pop("model", None)
+        passes = combined.pop("passes", 1)
+        if type(passes) is not int or passes < 1:
+            raise ValueError(f"Stage '{role}': passes must be a positive integer")
         distinct_from = combined.get("distinct_from", ())
         if isinstance(distinct_from, str) or not isinstance(
             distinct_from, (list, tuple)
         ):
             raise ValueError(
-                f"Stage '{stage}': distinct_from must be a list of stage names"
+                f"Stage '{role}': distinct_from must be a list of stage names"
             )
-        deps[stage] = tuple(distinct_from)
-        merged[stage] = (combined, values, selected)
+        base_distinct = tuple(distinct_from)
+        prior_passes = []
+        for index in range(1, passes + 1):
+            stage = pass_stage_name(role, index)
+            pass_combined = dict(combined)
+            pass_distinct = (*base_distinct, *prior_passes)
+            pass_combined["distinct_from"] = pass_distinct
+            expanded_order.append(stage)
+            deps[stage] = pass_distinct
+            merged[stage] = (pass_combined, values, selected)
+            prior_passes.append(stage)
 
-    order = _topological_order(list(stage_configs), deps)
+    order = _topological_order(expanded_order, deps)
     weights, used = (
         effective_weights(
             tiers_config,
@@ -505,7 +516,6 @@ def resolve_stage_values(
         distinct_from = combined.pop("distinct_from", None)
 
         if tier_name is None:
-            # Explicit model path (also supports [profiles.high] overriding model on a tiered root).
             if (
                 "model" in selected_override
                 and "tier" in base_values
@@ -545,7 +555,7 @@ def resolve_stage_values(
             raise ValueError(
                 f"Stage '{stage}' cannot specify both 'tier' and 'model'"
             )
-        spec = STAGE_SPECS[stage]
+        spec = STAGE_SPECS[stage_role(stage)]
         entries = _eligible_entries(
             tiers_config,
             tier_name,
@@ -598,10 +608,10 @@ def resolve_stage_values(
         "quota_checked_at": quota_snapshot.checked_at if quota_snapshot else None,
         "quota_stale": quota_snapshot.stale if quota_snapshot else True,
         "effective_weights": {k: round(v, 3) for k, v in weights.items()},
-        "stages": {name: decisions[name] for name in STAGE_NAMES if name in decisions},
+        "stages": {name: decisions[name] for name in expanded_order if name in decisions},
         "warnings": warnings,
     }
-    return {name: resolved[name] for name in stage_configs}, report
+    return {name: resolved[name] for name in expanded_order}, report
 
 
 def resolve_service_target(

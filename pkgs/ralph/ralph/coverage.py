@@ -19,6 +19,10 @@ _SCOPE_NOTE = re.compile(
 )
 
 CONTEXT_STAGES = set(stages.CONTEXT_STAGES) | {"concept_verifier"}
+
+
+def is_context_stage(name):
+    return name in CONTEXT_STAGES or stages.stage_role(name) in CONTEXT_STAGES
 FAILURES = {"failed", "invalid"}
 
 
@@ -115,7 +119,7 @@ def summarize(debug):
             continue
         category = (
             "context"
-            if name in CONTEXT_STAGES or (draft and name == "judge")
+            if is_context_stage(name) or (draft and name == "judge")
             else "verification"
             if name in {"verifier", "backport_assessment", "judge"}
             else "inspection"

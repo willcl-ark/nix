@@ -126,13 +126,26 @@ class StageConfigurationTests(unittest.TestCase):
             stages = {**prompts.audit_prompts, "independent": prompts.instructions}
             expected = {
                 name
-                for name, settings in prompts.profile.stages.items()
+                for name in config.STAGE_NAMES
                 if name not in config.DISCOVERY_STAGES
-                and settings.tool_set != "none"
-                and settings.backend != "agy"
+                and prompts.profile.stages[name].tool_set != "none"
+                and any(
+                    prompts.profile.stages[pass_name].backend != "agy"
+                    for pass_name in prompts.profile.stage_passes(name)
+                )
             } | {"common", "concept_verifier"}
-            for name in ("adversarial_agy", "design_agy", "alternatives_agy"):
-                self.assertNotIn(name, expected)
+            self.assertEqual(
+                prompts.profile.stage_passes("adversarial"),
+                ("adversarial", "adversarial_2", "adversarial_3"),
+            )
+            self.assertEqual(
+                prompts.profile.stage_passes("design"),
+                ("design", "design_2"),
+            )
+            self.assertEqual(
+                prompts.profile.stage_passes("alternatives"),
+                ("alternatives", "alternatives_2"),
+            )
             for name, prompt in stages.items():
                 with self.subTest(strategy=strategy, stage=name):
                     self.assertEqual(prompt.count(instruction), name in expected)

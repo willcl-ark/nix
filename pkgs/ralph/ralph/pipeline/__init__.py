@@ -14,8 +14,6 @@ from .judgment import (
     finalize_review,
 )
 from .state import (
-    ADVERSARIAL_STAGES as ADVERSARIAL_STAGES,
-    ALTERNATIVES_STAGES as ALTERNATIVES_STAGES,
     DISCOVERY_ORDER as DISCOVERY_ORDER,
     DISCOVERY_WORKERS as DISCOVERY_WORKERS,
     FULL_CONTEXT_STAGES as FULL_CONTEXT_STAGES,
@@ -28,6 +26,7 @@ from .state import (
     _record_validation_failure as _record_validation_failure,
     _run_stage as _run_stage,
     _stage_tools as _stage_tools,
+    discovery_order as discovery_order,
 )
 from .verification import (
     EXPERIMENT_EVIDENCE_CHARS as EXPERIMENT_EVIDENCE_CHARS,

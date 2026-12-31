@@ -140,9 +140,13 @@ live in one central file: [agents/tiers.toml](agents/tiers.toml).
   provider (`openai`, `gemini`, `claude`), using `medium`..`xhigh` thinking
   effort everywhere. Claude is omitted below `high`.
 - **Stage configs** (`agents/<role>/config.toml`) specify a `tier` (plus
-  optional `allowed_providers` and `distinct_from` cross-family constraints)
-  instead of hardcoding vendor model IDs. Explicit `model = "..."` overrides
-  remain supported for pinned stages and `engineConfig.stages`.
+  optional `passes = N`, `allowed_providers`, and `distinct_from` cross-family
+  constraints) instead of hardcoding vendor model IDs or separate `*_agy` /
+  `*_claude` runner blocks. Setting `passes = N` runs `N` parallel passes
+  (`role`, `role_2`, ..., `role_N`) automatically choosing distinct providers
+  without replacement (e.g. `adversarial` `passes = 3`, `design` `passes = 2`,
+  `alternatives` `passes = 2`). Explicit `model = "..."` overrides remain
+  supported for pinned stages and `engineConfig.stages`.
 - **Backend dispatch** (`ralph/dispatch.py`) handles OpenAI Responses, Claude
   Messages, and Antigravity CLI (`agy`) in one place for both tool-using and
   no-tool (`audit`) stages. Stages declare `agy_compatible` in `ralph/stages.py`

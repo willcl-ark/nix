@@ -760,7 +760,7 @@ class StatsPageTests(unittest.TestCase):
             if "older.html" in row:
                 self.assertNotIn('class="latest"', row)
 
-    def test_adversarial_comparison_keeps_historical_gemini_and_counts_claude(self):
+    def test_adversarial_comparison_groups_historical_and_multipass_by_provider(self):
         paired = stats._new_adversarial_comparison()
         for secondary in ("adversarial_gemini", "adversarial_claude"):
             debug = {
@@ -772,9 +772,29 @@ class StatsPageTests(unittest.TestCase):
                 ],
             }
             stats._add_adversarial_comparison(paired, debug)
-        self.assertEqual(paired["completed_reviews"], 2)
-        self.assertEqual(paired["sole_accepted"]["adversarial_claude"], 1)
-        self.assertEqual(paired["sole_accepted"]["adversarial_gemini"], 1)
+        # Current numbered passes resolve provider from model/backend.
+        multipass = {
+            "stages": {
+                "adversarial": {"status": "completed", "model": "gpt-6.2-sol"},
+                "adversarial_2": {
+                    "status": "completed",
+                    "model": "gemini-4-neon-high",
+                    "backend": "agy",
+                },
+                "adversarial_3": {"status": "completed", "model": "claude-opus-5-6"},
+            },
+            "finding_attribution": [
+                {"finding_id": "f1", "raised_by": ["adversarial"]},
+                {"finding_id": "f2", "raised_by": ["adversarial_2", "adversarial_3"]},
+            ],
+        }
+        stats._add_adversarial_comparison(paired, multipass)
+        self.assertEqual(paired["completed_reviews"], 3)
+        self.assertEqual(paired["sole_accepted"]["openai"], 1)
+        self.assertEqual(paired["sole_accepted"]["gemini"], 1)
+        self.assertEqual(paired["sole_accepted"]["claude"], 1)
+        self.assertEqual(paired["shared_accepted"]["gemini"], 1)
+        self.assertEqual(paired["shared_accepted"]["claude"], 1)
 
     def test_usage_keeps_missing_fields_and_model_providers_explicit(self):
         with tempfile.TemporaryDirectory() as directory:

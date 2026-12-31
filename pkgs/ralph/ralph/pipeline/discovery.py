@@ -7,12 +7,10 @@ from .. import dispatch, feedback, protocol, stages as stage_registry
 from ..errors import StaleReview
 from ..repository import audit_developer_notes, focused_review_input
 from .state import (
-    ADVERSARIAL_STAGES,
-    ALTERNATIVES_STAGES,
-    DISCOVERY_ORDER,
     DISCOVERY_WORKERS,
     FULL_CONTEXT_STAGES,
     _record_validation_failure,
+    discovery_order,
 )
 from .verification import _challenge_candidates
 
@@ -115,28 +113,27 @@ def _developer_notes(run):
 
 def _discover(run, name, required_test_paths=None):
     prompt_config, plan = run.snapshot_config()
-    prompt_name = "tests" if name == "tests_followup" else name
+    role = stage_registry.stage_role(name)
+    prompt_name = "tests" if name == "tests_followup" else role
     required_test_paths = (
         run.test_paths if required_test_paths is None else required_test_paths
     )
     prompt = (
         prompt_config.instructions
-        if name == "independent"
+        if role == "independent"
         else prompt_config.audit_prompts[prompt_name]
     )
-    if name in ADVERSARIAL_STAGES and plan["profiles"]:
+    if role == "adversarial" and plan["profiles"]:
         prompt += "\n\n" + "\n\n".join(
             prompt_config.audit_prompts[profile] for profile in plan["profiles"]
         )
     prompt += "\n\n" + prompt_config.audit_prompts["common"]
-    spec = stage_registry.STAGE_SPECS.get(name)
-    focus_name = spec.role if spec is not None else prompt_name
     input_text = (
         run.review
-        if name in FULL_CONTEXT_STAGES
-        else focused_review_input(run.review, run.snapshot, focus_name)
+        if role in FULL_CONTEXT_STAGES
+        else focused_review_input(run.review, run.snapshot, role)
     )
-    if name in stage_registry.DESIGN_STAGES:
+    if role == "design":
         input_text += "\n\nComparison-base doc/developer-notes.md index:\n" + (
             _developer_notes(run)
         )
@@ -247,6 +244,7 @@ def _run_archaeologist(run):
 
 def _run_research(run):
     prompt_config, _ = run.snapshot_config()
+    alt_passes = prompt_config.profile.stage_passes("alternatives")
     concept = None
     if run.archaeology:
         concept = _run_archaeologist(run)
@@ -254,7 +252,7 @@ def _run_research(run):
         reason = "Archaeology was not requested."
         with run._lock:
             run.debug["concept_assessment"] = {"status": "skipped", "reason": reason}
-            for name in ("archaeologist", *ALTERNATIVES_STAGES):
+            for name in ("archaeologist", *alt_passes):
                 run.stages[name] = {
                     "model": prompt_config.models[name],
                     "status": "skipped",
@@ -264,7 +262,7 @@ def _run_research(run):
                 }
     if run.backport_evidence is not None:
         with run._lock:
-            for name in ALTERNATIVES_STAGES:
+            for name in alt_passes:
                 run.stages[name] = {
                     "model": prompt_config.models[name],
                     "status": "skipped",
@@ -285,7 +283,7 @@ def _run_research(run):
                 answer = run.run_stage(
                     name,
                     alternative_input,
-                    current_config.audit_prompts[name],
+                    current_config.audit_prompts["alternatives"],
                     protocol.ALTERNATIVES_SCHEMA,
                 )
                 result = protocol.blind_alternatives(answer)
@@ -303,14 +301,14 @@ def _run_research(run):
                         record.update(status="invalid", error_type=type(exc).__name__)
                 return None
 
-        with ThreadPoolExecutor(max_workers=len(ALTERNATIVES_STAGES)) as alt_pool:
+        with ThreadPoolExecutor(max_workers=len(alt_passes)) as alt_pool:
             futures = {
                 name: alt_pool.submit(run_alternative_stage, name)
-                for name in ALTERNATIVES_STAGES
+                for name in alt_passes
             }
             merged = []
             succeeded = False
-            for name in ALTERNATIVES_STAGES:
+            for name in alt_passes:
                 options = futures[name].result()
                 if options is not None:
                     succeeded = True
@@ -318,7 +316,7 @@ def _run_research(run):
         return concept, (merged if succeeded else None)
     elif run.blind_alternatives and run.archaeology:
         with run._lock:
-            for name in ALTERNATIVES_STAGES:
+            for name in alt_passes:
                 run.stages[name] = {
                     "model": prompt_config.models[name],
                     "status": "skipped",
@@ -343,22 +341,20 @@ def _escalate_review(run, name, requested):
     with run._lock:
         if not requested or run.plan["tier"] == "sensitive":
             return
-        if name in {"script", "crypto", "independent"}:
-            run.selected.update(
-                audit
-                for audit in run.strategy.audits
-                if audit not in {"script", "crypto"}
-            )
+        profile = run.prompt_config.profile
+        if stage_registry.stage_role(name) in {"script", "crypto", "independent"}:
+            for audit in run.strategy.audits:
+                if audit not in {"script", "crypto"}:
+                    run.selected.update(profile.stage_passes(audit))
             profiles = list(run.strategy.adversarial_profiles)
             evidence = "Overview requested sensitive review"
         else:
-            run.selected.update(("state", "concurrency"))
+            for audit in ("state", "concurrency"):
+                run.selected.update(profile.stage_passes(audit))
             profiles = run.plan["profiles"] or list(run.strategy.adversarial_profiles)
             evidence = f"{name} requested sensitive review"
             run.debug["routing"]["escalated_by"] = name
-        run.selected.update(ADVERSARIAL_STAGES)
-        if "design" in run.selected:
-            run.selected.add("design_agy")
+        run.selected.update(profile.stage_passes("adversarial"))
         run.plan = {
             **run.plan,
             "tier": "sensitive",
@@ -368,6 +364,8 @@ def _escalate_review(run, name, requested):
         }
         run.debug["routing"]["selected"] = run.plan
         run.select_profile()
+        for role in ("independent", *run.plan["audits"], "adversarial"):
+            run.selected.update(run.prompt_config.profile.stage_passes(role))
         run.log_plan("escalation", source=name)
 
 
@@ -442,8 +440,12 @@ def run_discovery_phase(run):
     running = {}
     completed = set()
 
+    def current_order():
+        prompt_config, _ = run.snapshot_config()
+        return discovery_order(prompt_config.profile)
+
     def launch(executor):
-        for name in DISCOVERY_ORDER:
+        for name in current_order():
             if name in run.selected and name not in running and name not in completed:
                 running[name] = executor.submit(_discover, run, name)
 
@@ -459,7 +461,7 @@ def run_discovery_phase(run):
                 wait(running.values(), return_when=FIRST_COMPLETED)
                 for name in [
                     name
-                    for name in DISCOVERY_ORDER
+                    for name in current_order()
                     if name in running and running[name].done()
                 ]:
                     result = running.pop(name).result()
@@ -480,7 +482,8 @@ def run_discovery_phase(run):
         finally:
             for future in (research_future, *running.values()):
                 future.cancel()
-    for name in DISCOVERY_ORDER:
+    final_order = current_order()
+    for name in final_order:
         if name != "tests_followup" and name not in completed:
             run.stages[name] = {
                 "model": run.prompt_config.models[name],
@@ -488,7 +491,7 @@ def run_discovery_phase(run):
                 "turns": [],
                 "tools": [],
             }
-    order = {name: index for index, name in enumerate(DISCOVERY_ORDER)}
+    order = {name: index for index, name in enumerate(final_order)}
     run.candidates.sort(key=lambda finding: order[run.candidate_sources[finding["id"]]])
     return concept_candidate, alternatives_candidate
 
@@ -516,6 +519,7 @@ def _map_feedback(run):
             reasoning_effort=settings.reasoning_effort,
             debug_record=record,
             timeout=settings.timeout,
+            **({"backend": settings.backend} if settings.backend != "http" else {}),
         )
         if response["status"] != "completed":
             raise protocol.InvalidReview("Feedback response was incomplete")
@@ -525,6 +529,10 @@ def _map_feedback(run):
             record["coverage"] = {"status": "complete", "limitations": []}
             run.debug["stage_outputs"]["feedback"] = answer
         return feedback.parse_feedback(answer, run.feedback_packet, run.candidates)
+    except dispatch.BackendUnavailable as exc:
+        with run._lock:
+            record.update(backend=settings.backend, status="skipped", reason=str(exc))
+        return None
     except StaleReview:
         raise
     except Exception as exc:

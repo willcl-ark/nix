@@ -393,12 +393,12 @@ print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response":
                 )
 
             self.assertIsInstance(result.content, str)
-            agy_stage = runtime.debug["stages"]["adversarial_agy"]
+            agy_stage = runtime.debug["stages"]["adversarial_2"]
             self.assertEqual(agy_stage["status"], "failed")
             self.assertEqual(agy_stage["error_type"], "AgyError")
             self.assertIn("quota exhausted", agy_stage["error_detail"])
             self.assertEqual(
-                coverage.lost_stages(runtime.debug["coverage"]), ["adversarial_agy"]
+                coverage.lost_stages(runtime.debug["coverage"]), ["adversarial_2"]
             )
 
     def test_design_agy_and_alternatives_agy_run_in_parallel_with_base_only_isolation(
@@ -422,7 +422,7 @@ entry = {{
 }}
 with open({str(log_path)!r}, "a", encoding="utf-8") as handle:
     handle.write(json.dumps(entry) + "\\n")
-if stage == "alternatives_agy":
+if stage == "alternatives_2":
     output = {{
         "coverage": {{"status": "complete", "limitations": []}},
         "alternatives": [{{
@@ -592,23 +592,23 @@ print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS", "structur
                     for line in log_path.read_text(encoding="utf-8").splitlines()
                 )
             }
-            self.assertIn("design_agy", logged)
-            self.assertTrue(logged["design_agy"]["has_add_dir"])
-            self.assertIn("new_head_only.py", logged["design_agy"]["cwd_files"])
-            self.assertIn("alternatives_agy", logged)
-            self.assertFalse(logged["alternatives_agy"]["has_add_dir"])
+            self.assertIn("design_2", logged)
+            self.assertTrue(logged["design_2"]["has_add_dir"])
+            self.assertIn("new_head_only.py", logged["design_2"]["cwd_files"])
+            self.assertIn("alternatives_2", logged)
+            self.assertFalse(logged["alternatives_2"]["has_add_dir"])
             self.assertNotIn(
-                "new_head_only.py", logged["alternatives_agy"]["cwd_files"]
+                "new_head_only.py", logged["alternatives_2"]["cwd_files"]
             )
             self.assertEqual(
                 [item["name"] for item in seen_blind],
                 ["GPT blind option", "Neon blind option"],
             )
             self.assertEqual(
-                runtime.debug["stages"]["design_agy"]["status"], "completed"
+                runtime.debug["stages"]["design_2"]["status"], "completed"
             )
             self.assertEqual(
-                runtime.debug["stages"]["alternatives_agy"]["status"], "completed"
+                runtime.debug["stages"]["alternatives_2"]["status"], "completed"
             )
 
     def test_discovery_schema_rewrites_and_resolves_anchors(self):

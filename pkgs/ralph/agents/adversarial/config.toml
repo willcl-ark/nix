@@ -1,7 +1,8 @@
 prompt = "prompt.md"
 tool_set = "full"
+passes = 3
 tier = "high"
-allowed_providers = ["openai", "gemini"]
+allowed_providers = ["openai", "gemini", "claude"]
 max_tool_calls = { routine = 128, standard = 128, sensitive = 128 }
 max_context_calls = 8
 max_history_calls = 8
@@ -11,26 +12,3 @@ final_timeout = 1800
 
 [profiles.high]
 tier = "xhigh"
-
-[runners.adversarial_claude]
-tool_set = "full"
-tier = "ultra"
-allowed_providers = ["claude"]
-max_tool_calls = { routine = 128, standard = 128, sensitive = 128 }
-max_context_calls = 8
-max_history_calls = 8
-max_web_search_calls_per_response = 2
-timeout = 1800
-final_timeout = 1800
-
-[runners.adversarial_agy]
-tool_set = "full"
-tier = "xhigh"
-allowed_providers = ["openai", "gemini"]
-distinct_from = ["adversarial"]
-max_tool_calls = { routine = 128, standard = 128, sensitive = 128 }
-max_context_calls = 8
-max_history_calls = 8
-max_web_search_calls_per_response = 2
-timeout = 1800
-final_timeout = 1800

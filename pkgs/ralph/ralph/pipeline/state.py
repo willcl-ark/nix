@@ -19,13 +19,13 @@ from .. import (
 )
 from ..errors import StaleReview
 
-# Discovery stages never read each other's output and share a bounded pool.
+# Discovery roles never read each other's output and share a bounded pool.
 # This sequence orders pooled candidates before the challenger examines them.
 DISCOVERY_ORDER = (
     "script",
     "crypto",
     "independent",
-    *stage_registry.ADVERSARIAL_STAGES,
+    "adversarial",
     "concurrency",
     "gui",
     "state",
@@ -35,12 +35,10 @@ DISCOVERY_ORDER = (
     "tests_followup",
     "symbol_usage",
     "commit_flow",
-    *stage_registry.DESIGN_STAGES,
+    "design",
 )
 DISCOVERY_WORKERS = 6
-ADVERSARIAL_STAGES = stage_registry.ADVERSARIAL_STAGES
-ALTERNATIVES_STAGES = stage_registry.ALTERNATIVES_STAGES
-POOLED_STAGES = frozenset({*DISCOVERY_ORDER, "archaeologist", *ALTERNATIVES_STAGES})
+POOLED_STAGES = frozenset({*DISCOVERY_ORDER, "archaeologist", "alternatives"})
 FULL_CONTEXT_STAGES = {
     "commit_flow",
     "script",
@@ -48,7 +46,7 @@ FULL_CONTEXT_STAGES = {
     "symbol_usage",
     "independent",
     "challenger",
-    *ADVERSARIAL_STAGES,
+    "adversarial",
     "verifier",
     "concept_verifier",
     "reconciliation",
@@ -56,6 +54,17 @@ FULL_CONTEXT_STAGES = {
     "write_verifier",
     "judge",
 }
+
+
+def discovery_order(profile):
+    """Expand logical discovery role order into concrete stage/pass names for a profile."""
+    ordered = []
+    for role in DISCOVERY_ORDER:
+        if role == "tests_followup":
+            ordered.append("tests_followup")
+        else:
+            ordered.extend(profile.stage_passes(role))
+    return tuple(ordered)
 
 
 def _backport_input(input_text, evidence):
@@ -75,13 +84,14 @@ def _stage_tools(name, runtime, settings):
         tools = [
             tool for tool in tools if tool.get("name") != "read_current_pr_discussion"
         ]
-    if name in ALTERNATIVES_STAGES:
+    role = stage_registry.stage_role(name)
+    if role == "alternatives":
         # Blind alternatives can only inspect the comparison base.
         tools = [tool for tool in tools if tool in model.BASE_TOOLS]
     if (
         tools
         and runtime.case.backport_evidence is not None
-        and name not in ALTERNATIVES_STAGES
+        and role != "alternatives"
     ):
         tools = [*tools, *model.BACKPORT_TOOLS]
     return model.available_tools(
@@ -110,7 +120,8 @@ def _run_stage(
     debug = runtime.debug
     stages = debug["stages"]
     outputs = debug["stage_outputs"]
-    if name not in POOLED_STAGES:
+    role = stage_registry.stage_role(name)
+    if role not in POOLED_STAGES:
         debug["pipeline_stage"] = name
     settings = prompt_config.profile.stages[
         {
@@ -145,7 +156,7 @@ def _run_stage(
                 max_history_calls=min(settings.max_history_calls, 2),
                 max_output_tokens=min(settings.max_output_tokens, 4000),
             )
-    if name in ADVERSARIAL_STAGES:
+    if role == "adversarial":
         record["profiles"] = list(plan["profiles"])
     try:
         effort, output_tokens = settings.reasoning_effort, settings.max_output_tokens
@@ -169,9 +180,8 @@ def _run_stage(
                 reasoning_effort=effort,
                 first_tool_required=bool(available_tools)
                 and (
-                    name in FULL_CONTEXT_STAGES
-                    or name
-                    in {"historical_context", "archaeologist", *ALTERNATIVES_STAGES}
+                    role in FULL_CONTEXT_STAGES
+                    or role in {"historical_context", "archaeologist", "alternatives"}
                 ),
                 response_schema=schema,
                 timeout=settings.timeout,
@@ -469,13 +479,14 @@ class PipelineRun:
             mode="draft" if self.concept_only else self.routing_mode,
             strategy=self.strategy.name,
         )
-        self.selected = (
-            set() if self.concept_only else {"independent", *self.plan["audits"]}
-        )
-        if "design" in self.selected:
-            self.selected.add("design_agy")
-        if self.plan["tier"] == "sensitive":
-            self.selected.update(ADVERSARIAL_STAGES)
+        self.selected = set()
+        if not self.concept_only:
+            for role in ("independent", *self.plan["audits"]):
+                self.selected.update(self.prompt_config.profile.stage_passes(role))
+            if self.plan["tier"] == "sensitive":
+                self.selected.update(
+                    self.prompt_config.profile.stage_passes("adversarial")
+                )
 
     def select_profile(self):
         if (
@@ -494,9 +505,12 @@ class PipelineRun:
             )
 
     def log_plan(self, event, **fields):
-        agents = set() if self.concept_only else {"independent", *self.plan["audits"]}
-        if self.plan["tier"] == "sensitive":
-            agents.update(ADVERSARIAL_STAGES)
+        agents = set()
+        if not self.concept_only:
+            for role in ("independent", *self.plan["audits"]):
+                agents.update(self.prompt_config.profile.stage_passes(role))
+            if self.plan["tier"] == "sensitive":
+                agents.update(self.prompt_config.profile.stage_passes("adversarial"))
         progress.emit(
             event,
             context=self.runtime.log_context,
@@ -527,9 +541,9 @@ class PipelineRun:
         check_answer=None,
     ):
         prompt_config, plan = self.snapshot_config()
-        if self.historical_context is not None and name not in {
+        if self.historical_context is not None and stage_registry.stage_role(name) not in {
             "historical_context",
-            *ALTERNATIVES_STAGES,
+            "alternatives",
         }:
             input_text = (
                 "Historical design context and captured sources:\n"

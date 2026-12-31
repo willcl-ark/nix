@@ -187,10 +187,13 @@ class PromptConfig:
             "concept_verifier",
             *(
                 name
-                for name, settings in selected.stages.items()
+                for name in STAGE_NAMES
                 if name not in DISCOVERY_STAGES
-                and settings.tool_set != "none"
-                and settings.backend != "agy"
+                and selected.stages[name].tool_set != "none"
+                and any(
+                    selected.stages[pass_name].backend != "agy"
+                    for pass_name in selected.stage_passes(name)
+                )
             ),
         ):
             prompts[name] = f"{prompts[name]}\n\n{tool_use}"
