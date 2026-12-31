@@ -3,7 +3,7 @@ tool_set = "focused"
 tier = "medium"
 allowed_providers = ["openai"]
 max_output_tokens = 16000
-max_tool_calls = { routine = 12, standard = 24, sensitive = 48 }
+max_tool_calls = { routine = 16, standard = 32, sensitive = 64 }
 max_context_calls = 8
 max_history_calls = 8
 max_web_search_calls_per_response = 2
