@@ -3,13 +3,26 @@
 KINDS = {"cyber_refusal", "provider_refusal"}
 
 
+_PROVIDER_REFUSAL_MARKERS = (
+    "content_policy_violation",
+    "content_filter",
+    "prohibited_content",
+    "blocked by safety",
+    "safety filter",
+)
+
+
 def failure_kind(record):
     kind = record.get("failure_kind")
     if kind in KINDS:
         return kind
     error = record.get("error")
     error = error if isinstance(error, dict) else {}
-    messages = [record.get("error_message"), error.get("message")]
+    messages = [
+        record.get("error_message"),
+        record.get("error_detail"),
+        error.get("message"),
+    ]
     refused = any(
         error.get(key) in {"refusal", "content_policy_violation", "content_filter"}
         for key in ("code", "type")
@@ -27,7 +40,11 @@ def failure_kind(record):
         for message in messages
     ):
         return "cyber_refusal"
-    if refused:
+    if refused or any(
+        isinstance(message, str)
+        and any(marker in message.casefold() for marker in _PROVIDER_REFUSAL_MARKERS)
+        for message in messages
+    ):
         return "provider_refusal"
     # Older records retained terminal provider errors on turns, not stages.
     kinds = {

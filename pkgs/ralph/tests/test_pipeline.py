@@ -1063,6 +1063,7 @@ class PipelineTests(unittest.TestCase):
         judge=None,
         historian=None,
         rephrase=None,
+        review_text="PR diff",
     ):
         def review_with_experiments(*args, **kwargs):
             if kwargs["stage_name"] == "historical_context":
@@ -1136,7 +1137,7 @@ class PipelineTests(unittest.TestCase):
             ),
         ):
             case = engine.ReviewCase(
-                "PR diff",
+                review_text,
                 self.snapshot,
                 self.source,
                 backport_evidence=backport_evidence,
@@ -2740,6 +2741,183 @@ class PipelineTests(unittest.TestCase):
         content = self.run_review(review)
         self.assertEqual(seen, ["independent"])
         self.assertNotIn(final_comment.DRAFT_NOTICE, content)
+
+    def test_judge_omits_inline_patch_and_filters_refuted_payload(self):
+        self.tier, self.audits = "routine", []
+        review_text = (
+            "Title: Demo PR\nDescription:\nSummary\nCommits:\nabc\n\n"
+            "Patch:\n+UNIQUE_INLINE_DIFF_SENTINEL();\n"
+        )
+        seen_judge_input = {}
+
+        def review(*args, **kwargs):
+            stage = kwargs["stage_name"]
+            if stage == "independent":
+                return discovery([candidate("Keep me"), candidate("Drop me")])
+            if stage == "challenger":
+                return self.challenge(*args, **kwargs)
+            if stage == "verifier":
+                return verification(
+                    [
+                        {
+                            "candidate_ids": ["independent:1"],
+                            "disposition": "supported",
+                            "reason": "Supported.",
+                            "finding": self.published,
+                        },
+                        {
+                            "candidate_ids": ["independent:2"],
+                            "disposition": "refuted",
+                            "reason": "Refuted.",
+                            "finding": None,
+                        },
+                    ]
+                )
+            return discovery()
+
+        def judge(*args, **kwargs):
+            seen_judge_input["raw"] = args[1]
+            seen_judge_input["payload"] = json.loads(
+                args[1].split("Judgment input:\n")[1]
+            )
+            return self.judge(*args, **kwargs)
+
+        self.run_review(review, judge=judge, review_text=review_text)
+        self.assertNotIn("UNIQUE_INLINE_DIFF_SENTINEL", seen_judge_input["raw"])
+        self.assertIn("Inline patch omitted for judgment.", seen_judge_input["raw"])
+        self.assertIn("src/example.cpp", seen_judge_input["raw"])
+        payload = seen_judge_input["payload"]
+        self.assertEqual(
+            [c["candidate_id"] for c in payload["challenges"]],
+            ["independent:1"],
+        )
+        self.assertEqual(len(payload["verification"]), 1)
+        self.assertEqual(payload["verification"][0]["candidate_ids"], ["independent:1"])
+        self.assertNotIn("finding", payload["verification"][0])
+
+    def test_judge_chunks_findings_on_context_window_overflow(self):
+        self.tier, self.audits = "routine", []
+        findings = [
+            {**self.published, "severity": "minor", "title": f"Issue {i}"}
+            for i in range(1, 5)
+        ]
+        batch_sizes = []
+
+        def review(*args, **kwargs):
+            stage = kwargs["stage_name"]
+            if stage == "independent":
+                return discovery([candidate(f"Lead {i}") for i in range(1, 5)])
+            if stage == "challenger":
+                return self.challenge(*args, **kwargs)
+            if stage == "verifier":
+                return verification(
+                    [
+                        {
+                            "candidate_ids": [f"independent:{i}"],
+                            "disposition": "supported",
+                            "reason": "Supported.",
+                            "finding": finding,
+                        }
+                        for i, finding in enumerate(findings, 1)
+                    ]
+                )
+            return discovery()
+
+        def judge(*args, **kwargs):
+            payload = json.loads(args[1].split("Judgment input:\n")[1])
+            batch_sizes.append(len(payload["findings"]))
+            if len(payload["findings"]) > 2:
+                err = {
+                    "code": "context_length_exceeded",
+                    "message": "Your input exceeds the context window of this model. Please adjust your input and try again.",
+                }
+                args[3].update(status="failed", error=err, error_message=err["message"])
+                raise transport.StreamError(err)
+            return self.judge(*args, **kwargs)
+
+        self.run_review(review, judge=judge)
+        self.assertEqual(batch_sizes, [4, 2, 2])
+        self.assertEqual(len(self.result.findings), 4)
+        self.assertEqual(self.debug["stages"]["judge"]["status"], "completed")
+        self.assertEqual(len(self.debug["stages"]["judge"]["batches"]), 2)
+        self.assertEqual(self.debug["coverage"]["status"], "complete")
+
+    def test_write_verifier_refusal_falls_back_to_claude_after_rephrase_fails(self):
+        self.tier, self.audits = "routine", []
+        calls = []
+
+        def writer(*args, **kwargs):
+            calls.append((kwargs["model"], kwargs["prompt"]))
+            if kwargs["model"] == "gpt-6.3-astra":
+                return refuse_review(*args, **kwargs)
+            payload = json.loads(args[1].split("Experiment input:\n")[1])
+            return json.dumps(
+                {
+                    "results": [
+                        {
+                            "finding_id": finding["id"],
+                            "outcome": "inconclusive",
+                            "reason": "No practical experiment",
+                            "command_ids": [],
+                        }
+                        for finding in payload["findings"]
+                    ]
+                }
+            )
+
+        self.run_review(
+            self.major_review,
+            writer=writer,
+            rephrase=lambda _exe, prompt, **_kw: "Rephrased: " + prompt,
+        )
+        self.assertEqual(
+            [m for m, _ in calls],
+            ["gpt-6.3-astra", "gpt-6.3-astra", "claude-opus-5-6"],
+        )
+        self.assertTrue(calls[1][1].startswith("Rephrased: "))
+        # Alternate provider receives the clean original prompt, not the rephrased one.
+        self.assertEqual(calls[2][1], calls[0][1])
+        stage = self.debug["stages"]["write_verifier"]
+        self.assertEqual(stage["status"], "completed")
+        self.assertEqual(stage["model"], "claude-opus-5-6")
+        self.assertTrue(stage["refusal_fallback"])
+        self.assertEqual(stage["refusal_retries"], 2)
+
+    def test_crypto_refusal_falls_back_through_gemini_to_hydrogen(self):
+        self.tier, self.audits = "sensitive", ["crypto"]
+        crypto_calls = []
+
+        def review(*args, **kwargs):
+            if kwargs["stage_name"] == "crypto":
+                crypto_calls.append((kwargs["model"], kwargs["reasoning_effort"]))
+                if kwargs["model"] == "gpt-6.2-sol":
+                    return refuse_review(*args, **kwargs)
+                if kwargs["model"] == "gemini-4-neon-high":
+                    args[3]["error_detail"] = "Request blocked by safety filter"
+                    raise agy.AgyError("Request blocked by safety filter")
+                return discovery()
+            return discovery()
+
+        self.run_review(
+            review,
+            rephrase=lambda _exe, prompt, **_kw: "Rephrased: " + prompt,
+        )
+
+        self.assertEqual(
+            crypto_calls,
+            [
+                ("gpt-6.2-sol", "high"),
+                ("gpt-6.2-sol", "high"),
+                ("gemini-4-neon-high", "high"),
+                ("gemini-4-hydrogen-xhigh", "xhigh"),
+            ],
+        )
+        stage = self.debug["stages"]["crypto"]
+        self.assertEqual(stage["status"], "completed")
+        self.assertEqual(stage["model"], "gemini-4-hydrogen-xhigh")
+        self.assertTrue(stage["refusal_fallback"])
+        self.assertEqual(stage["refusal_fallback_backend"], "agy")
+        self.assertEqual(stage["refusal_retries"], 3)
 
 
 if __name__ == "__main__":

@@ -32,8 +32,42 @@ class StageSettings:
     timeout: int = 1800
     final_timeout: int = 1800
     backend: str = "http"
+    refusal_fallbacks: tuple[dict, ...] = ()
 
     def __post_init__(self):
+        if isinstance(self.refusal_fallbacks, list):
+            object.__setattr__(
+                self, "refusal_fallbacks", tuple(self.refusal_fallbacks)
+            )
+        if not isinstance(self.refusal_fallbacks, tuple):
+            raise ValueError("refusal_fallbacks must be a list of target dicts")
+        normalized_fallbacks = []
+        for entry in self.refusal_fallbacks:
+            if not isinstance(entry, dict):
+                raise ValueError("Each refusal_fallback must be a dict")
+            fb_backend = entry.get("backend", "http")
+            if fb_backend not in {"http", "agy"}:
+                raise ValueError("Unknown refusal_fallback backend")
+            fb_model = entry.get("model")
+            if not isinstance(fb_model, str) or not fb_model.strip():
+                raise ValueError("refusal_fallback model must be a nonempty string")
+            fb_effort = entry.get("reasoning_effort", self.reasoning_effort)
+            if fb_effort not in {"low", "medium", "high", "xhigh"}:
+                raise ValueError("Unknown refusal_fallback reasoning effort")
+            fb_tokens = entry.get("max_output_tokens", self.max_output_tokens)
+            if type(fb_tokens) is not int or fb_tokens <= 0:
+                raise ValueError(
+                    "refusal_fallback max_output_tokens must be a positive integer"
+                )
+            normalized_fallbacks.append(
+                {
+                    "model": fb_model,
+                    "backend": fb_backend,
+                    "reasoning_effort": fb_effort,
+                    "max_output_tokens": fb_tokens,
+                }
+            )
+        object.__setattr__(self, "refusal_fallbacks", tuple(normalized_fallbacks))
         if self.backend not in {"http", "agy"}:
             raise ValueError("Unknown stage backend")
         if not isinstance(self.model, str) or not self.model.strip():
@@ -103,7 +137,11 @@ class ReviewProfile:
         return tuple(passes)
 
     def to_dict(self):
-        return asdict(self)
+        data = asdict(self)
+        for stage_data in data["stages"].values():
+            if "refusal_fallbacks" in stage_data:
+                stage_data["refusal_fallbacks"] = list(stage_data["refusal_fallbacks"])
+        return data
 
     @classmethod
     def from_dict(cls, value):

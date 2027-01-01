@@ -7,7 +7,274 @@ from ..final_comment import render_report as render
 from .. import coverage, protocol
 from ..errors import StaleReview
 from .state import ReviewResult, _record_validation_failure
-from .verification import _experiment_evidence
+from .verification import EXPERIMENT_EVIDENCE_CHARS, _experiment_evidence
+
+MAX_JUDGE_INPUT_BYTES = 180_000
+_CONTEXT_LIMIT_MARKERS = (
+    "context window",
+    "context_length_exceeded",
+    "maximum context length",
+    "too many tokens",
+    "prompt is too long",
+    "input is too long",
+)
+
+
+def _judge_review_header(review, snapshot):
+    """Strip the inline PR patch for judge; judge inspects decisive source via tools."""
+    header, sep, _patch = review.partition("\nPatch:\n")
+    if not sep:
+        if review.startswith("Patch:\n"):
+            header = ""
+        else:
+            return review
+    changed = "\n".join(sorted(getattr(snapshot, "changed_paths", ())))
+    note = (
+        "Inline patch omitted for judgment. Use read_diff, read_file, "
+        "read_base_file, read_pr_commit, and read_pr_commit_file to inspect "
+        "decisive source."
+    )
+    if changed:
+        note += f"\nChanged files:\n{changed}"
+    return f"{header}\n\n{note}" if header else note
+
+
+def _is_context_length_error(exc, record):
+    messages = [str(exc)]
+    exc_error = getattr(exc, "error", None)
+    if isinstance(exc_error, dict):
+        messages.extend(
+            str(exc_error[key])
+            for key in ("code", "type", "message")
+            if exc_error.get(key)
+        )
+    if isinstance(record, dict):
+        for key in ("error_message", "error_detail"):
+            if record.get(key):
+                messages.append(str(record[key]))
+        rec_error = record.get("error")
+        if isinstance(rec_error, dict):
+            messages.extend(
+                str(rec_error[key])
+                for key in ("code", "type", "message")
+                if rec_error.get(key)
+            )
+        for turn in record.get("turns") or []:
+            if isinstance(turn, dict):
+                if turn.get("error_message"):
+                    messages.append(str(turn["error_message"]))
+                turn_error = turn.get("error")
+                if isinstance(turn_error, dict):
+                    messages.extend(
+                        str(turn_error[key])
+                        for key in ("code", "type", "message")
+                        if turn_error.get(key)
+                    )
+    combined = " ".join(messages).casefold()
+    return any(marker in combined for marker in _CONTEXT_LIMIT_MARKERS)
+
+
+def _judge_input_text(
+    review_header,
+    batch_findings,
+    candidate_ids,
+    batch_concept,
+    debug,
+    *,
+    max_experiment_chars=EXPERIMENT_EVIDENCE_CHARS,
+):
+    stages = debug["stages"]
+    finding_ids = {finding["id"] for finding in batch_findings}
+    relevant_candidates = {
+        candidate_id
+        for finding_id in finding_ids
+        for candidate_id in candidate_ids.get(finding_id, ())
+    }
+    filtered_candidates = {
+        finding_id: candidate_ids[finding_id]
+        for finding_id in candidate_ids
+        if finding_id in finding_ids
+    }
+    challenges = [
+        challenge
+        for challenge in debug.get("challenges", [])
+        if challenge.get("candidate_id") in relevant_candidates
+    ]
+    verification = [
+        {key: value for key, value in decision.items() if key != "finding"}
+        for decision in stages["verifier"]["decisions"]
+        if any(
+            candidate_id in relevant_candidates
+            for candidate_id in decision.get("candidate_ids", ())
+        )
+    ]
+    payload = {
+        "findings": batch_findings,
+        "finding_candidates": filtered_candidates,
+        "concept_assessment": batch_concept,
+        "challenges": challenges,
+        "verification": verification,
+        "experiment_evidence": _experiment_evidence(
+            stages["write_verifier"],
+            finding_ids=finding_ids,
+            max_chars=max_experiment_chars,
+        ),
+        "inspection_gaps": [
+            issue
+            for issue in coverage.summarize(debug)["issues"]
+            if issue["category"] == "inspection"
+        ],
+    }
+    return review_header + "\n\nJudgment input:\n" + json.dumps(payload)
+
+
+def _pack_judge_batches(review_header, verified, debug, max_bytes=MAX_JUDGE_INPUT_BYTES):
+    """Split verified findings into batches that fit within max_bytes."""
+    batches = []
+    current = []
+    for finding in verified.findings:
+        trial = [*current, finding]
+        trial_concept = verified.concept if not batches else None
+        text = _judge_input_text(
+            review_header, trial, verified.candidate_ids, trial_concept, debug
+        )
+        if current and len(text.encode()) > max_bytes:
+            batches.append((current, verified.concept if not batches else None))
+            current = [finding]
+        else:
+            current = trial
+    if current:
+        batches.append((current, verified.concept if not batches else None))
+    elif verified.concept is not None:
+        batches.append(([], verified.concept))
+    return batches
+
+
+def _unresolved_batch(batch_findings, batch_concept, reason):
+    decisions = [
+        {
+            "finding_id": finding["id"],
+            "disposition": "unresolved",
+            "reason": reason,
+        }
+        for finding in batch_findings
+    ]
+    concept = (
+        {
+            "disposition": "unresolved",
+            "reason": "Concept publication withheld because judging did not complete.",
+        }
+        if batch_concept is not None
+        else None
+    )
+    return decisions, concept
+
+
+def _run_judge_batches(
+    run_stage,
+    prompt_config,
+    review_header,
+    snapshot,
+    verified,
+    debug,
+    batches,
+    *,
+    draft=False,
+):
+    stages = debug["stages"]
+    queue = list(batches)
+    all_decisions = []
+    all_findings = []
+    final_concept = None
+    final_concept_summary = None
+    limitations = []
+    validation_errors = []
+    batch_records = []
+    all_turns = []
+    all_tools = []
+    any_partial = False
+    any_completed = False
+    last_model = prompt_config.models["judge"]
+
+    while queue:
+        batch_findings, batch_concept = queue.pop(0)
+        batch_input = _judge_input_text(
+            review_header,
+            batch_findings,
+            verified.candidate_ids,
+            batch_concept,
+            debug,
+        )
+        try:
+            answer = run_stage(
+                "judge",
+                batch_input,
+                prompt_config.audit_prompts["judge"],
+                protocol.JUDGE_SCHEMA,
+            )
+            record = dict(stages["judge"])
+            result, published, concept_summary = protocol.judgment(
+                answer, batch_findings, batch_concept, snapshot, draft=draft
+            )
+            record.update(result)
+            batch_records.append(record)
+            last_model = record.get("model", last_model)
+            all_turns.extend(record.get("turns") or [])
+            all_tools.extend(record.get("tools") or [])
+            all_decisions.extend(result["decisions"])
+            all_findings.extend(published)
+            if batch_concept is not None:
+                final_concept = result["concept"]
+                final_concept_summary = concept_summary
+            limitations.extend(result["coverage"].get("limitations") or [])
+            validation_errors.extend(result.get("validation_errors") or [])
+            if result["coverage"].get("status") != "complete":
+                any_partial = True
+            any_completed = True
+        except StaleReview:
+            raise
+        except Exception as exc:
+            record = dict(stages.get("judge") or {})
+            if _is_context_length_error(exc, record) and len(batch_findings) > 1:
+                mid = len(batch_findings) // 2
+                queue.insert(0, (batch_findings[mid:], None))
+                queue.insert(0, (batch_findings[:mid], batch_concept))
+                continue
+            _record_validation_failure(stages["judge"], exc)
+            record = dict(stages["judge"])
+            batch_records.append(record)
+            last_model = record.get("model", last_model)
+            all_turns.extend(record.get("turns") or [])
+            all_tools.extend(record.get("tools") or [])
+            any_partial = True
+            limitations.append(
+                f"Judge batch failed ({type(exc).__name__}); affected findings withheld."
+            )
+            unresolved_decisions, unresolved_concept = _unresolved_batch(
+                batch_findings,
+                batch_concept,
+                "Publication withheld because judging did not complete.",
+            )
+            all_decisions.extend(unresolved_decisions)
+            if batch_concept is not None:
+                final_concept = unresolved_concept
+
+    merged_record = {
+        "model": last_model,
+        "status": "completed" if any_completed else "failed",
+        "turns": all_turns,
+        "tools": all_tools,
+        "batches": batch_records,
+        "decisions": all_decisions,
+        "concept": final_concept,
+        "coverage": {
+            "status": "partial" if any_partial or limitations else "complete",
+            "limitations": list(dict.fromkeys(limitations)),
+        },
+        "validation_errors": validation_errors,
+    }
+    stages["judge"] = merged_record
+    return all_decisions, all_findings, final_concept, final_concept_summary
 
 
 def _judge_findings(
@@ -19,54 +286,74 @@ def _judge_findings(
     decisions = []
     concept = None
     if verified.findings or verified.concept is not None:
-        try:
-            answer = run_stage(
-                "judge",
-                review
-                + "\n\nJudgment input:\n"
-                + json.dumps(
-                    {
-                        "findings": verified.findings,
-                        "finding_candidates": verified.candidate_ids,
-                        "concept_assessment": verified.concept,
-                        "challenges": debug.get("challenges", []),
-                        "verification": stages["verifier"]["decisions"],
-                        "experiment_evidence": _experiment_evidence(
-                            stages["write_verifier"]
-                        ),
-                        "inspection_gaps": [
-                            issue
-                            for issue in coverage.summarize(debug)["issues"]
-                            if issue["category"] == "inspection"
-                        ],
-                    }
-                ),
-                prompt_config.audit_prompts["judge"],
-                protocol.JUDGE_SCHEMA,
+        review_header = _judge_review_header(review, snapshot)
+        input_text = _judge_input_text(
+            review_header,
+            verified.findings,
+            verified.candidate_ids,
+            verified.concept,
+            debug,
+        )
+        if (
+            len(verified.findings) > 1
+            and len(input_text.encode()) > MAX_JUDGE_INPUT_BYTES
+        ):
+            batches = _pack_judge_batches(
+                review_header, verified, debug, max_bytes=MAX_JUDGE_INPUT_BYTES
             )
-            result, findings, concept_summary = protocol.judgment(
-                answer, verified.findings, verified.concept, snapshot, draft=draft
+            decisions, findings, concept, concept_summary = _run_judge_batches(
+                run_stage,
+                prompt_config,
+                review_header,
+                snapshot,
+                verified,
+                debug,
+                batches,
+                draft=draft,
             )
-            stages["judge"].update(result)
-            decisions = result["decisions"]
-            concept = result["concept"]
-        except StaleReview:
-            raise
-        except Exception as exc:
-            _record_validation_failure(stages["judge"], exc)
-            decisions = [
-                {
-                    "finding_id": finding["id"],
-                    "disposition": "unresolved",
-                    "reason": "Publication withheld because judging did not complete.",
-                }
-                for finding in verified.findings
-            ]
-            if verified.concept is not None:
-                concept = {
-                    "disposition": "unresolved",
-                    "reason": "Concept publication withheld because judging did not complete.",
-                }
+        else:
+            try:
+                answer = run_stage(
+                    "judge",
+                    input_text,
+                    prompt_config.audit_prompts["judge"],
+                    protocol.JUDGE_SCHEMA,
+                )
+                result, findings, concept_summary = protocol.judgment(
+                    answer, verified.findings, verified.concept, snapshot, draft=draft
+                )
+                stages["judge"].update(result)
+                decisions = result["decisions"]
+                concept = result["concept"]
+            except StaleReview:
+                raise
+            except Exception as exc:
+                if (
+                    _is_context_length_error(exc, stages.get("judge"))
+                    and len(verified.findings) > 1
+                ):
+                    mid = len(verified.findings) // 2
+                    batches = [
+                        (verified.findings[:mid], verified.concept),
+                        (verified.findings[mid:], None),
+                    ]
+                    decisions, findings, concept, concept_summary = _run_judge_batches(
+                        run_stage,
+                        prompt_config,
+                        review_header,
+                        snapshot,
+                        verified,
+                        debug,
+                        batches,
+                        draft=draft,
+                    )
+                else:
+                    _record_validation_failure(stages["judge"], exc)
+                    decisions, concept = _unresolved_batch(
+                        verified.findings,
+                        verified.concept,
+                        "Publication withheld because judging did not complete.",
+                    )
     else:
         stages["judge"] = {
             "model": prompt_config.models["judge"],

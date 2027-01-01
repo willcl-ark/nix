@@ -4,7 +4,7 @@ tier = "high"
 allowed_providers = ["openai"]
 distinct_from = ["verifier"]
 max_output_tokens = 25000
-max_tool_calls = { routine = 72, standard = 72, sensitive = 72 }
+max_tool_calls = { routine = 72, standard = 96, sensitive = 128 }
 max_context_calls = 8
 max_history_calls = 8
 max_web_search_calls_per_response = 2

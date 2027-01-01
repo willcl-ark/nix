@@ -329,19 +329,29 @@ def _challenge_candidates(
 EXPERIMENT_EVIDENCE_CHARS = 48000
 
 
-def _experiment_evidence(record):
+def _experiment_evidence(record, *, finding_ids=None, max_chars=EXPERIMENT_EVIDENCE_CHARS):
     # Keep the runner's complete artifacts in the trace. The judge gets
     # a bounded excerpt and must not infer anything from omitted evidence.
-    evidence = json.dumps(
-        {
-            key: record[key]
-            for key in ("status", "results", "execution", "reason", "error_type")
-            if key in record
-        }
-    )
-    if len(evidence) > EXPERIMENT_EVIDENCE_CHARS:
+    payload = {
+        key: record[key]
+        for key in ("status", "results", "execution", "reason", "error_type")
+        if key in record
+    }
+    if finding_ids is not None and isinstance(payload.get("results"), list):
+        wanted = set(finding_ids)
+        payload["results"] = [
+            item
+            for item in payload["results"]
+            if isinstance(item, dict) and item.get("finding_id") in wanted
+        ]
+        if not payload["results"]:
+            payload.pop("execution", None)
+    if payload.get("status") != "completed":
+        payload.pop("execution", None)
+    evidence = json.dumps(payload)
+    if len(evidence) > max_chars:
         evidence = (
-            evidence[:EXPERIMENT_EVIDENCE_CHARS] + "\n[Experiment evidence truncated]"
+            evidence[:max_chars] + "\n[Experiment evidence truncated]"
         )
     return evidence
 

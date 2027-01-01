@@ -277,6 +277,51 @@ class ModelRouterTests(unittest.TestCase):
         )
         self.assertIsNotNone(tiers)
 
+    def test_refusal_fallbacks_for_write_verifier_and_crypto(self):
+        agent_configs = profiles.load_agent_configs(config.DEFAULT_AGENTS_DIR)
+        tiers = model_router.load_tiers()
+
+        profile = profiles.get_profile("default", agy_available=True)
+        wv = profile.stages["write_verifier"]
+        self.assertEqual(wv.model, "gpt-6.3-astra")
+        self.assertEqual(
+            [fb["model"] for fb in wv.refusal_fallbacks],
+            ["claude-opus-5-6"],
+        )
+        self.assertEqual(wv.refusal_fallbacks[0]["backend"], "http")
+
+        crypto = profile.stages["crypto"]
+        self.assertEqual(crypto.model, "gpt-6.2-sol")
+        self.assertEqual(
+            [(fb["model"], fb["backend"], fb["reasoning_effort"]) for fb in crypto.refusal_fallbacks],
+            [
+                ("gemini-4-neon-high", "agy", "high"),
+                ("gemini-4-hydrogen-xhigh", "agy", "xhigh"),
+            ],
+        )
+
+        # When OpenAI is disabled, crypto starts on Gemini and falls back to OpenAI then Hydrogen.
+        resolved, _ = model_router.resolve_stage_values(
+            agent_configs,
+            tiers,
+            profile_name="default",
+            agy_available=True,
+            disabled_providers=("openai",),
+        )
+        self.assertEqual(resolved["crypto"]["model"], "gemini-4-neon-high")
+        self.assertEqual(
+            [fb["model"] for fb in resolved["crypto"]["refusal_fallbacks"]],
+            ["gpt-6.2-sol", "gemini-4-hydrogen-xhigh"],
+        )
+
+        # Without agy, agy fallbacks (including Hydrogen) are omitted.
+        no_agy = profiles.get_profile("default", agy_available=False)
+        self.assertEqual(no_agy.stages["crypto"].refusal_fallbacks, ())
+        self.assertEqual(
+            [fb["model"] for fb in no_agy.stages["write_verifier"].refusal_fallbacks],
+            ["claude-opus-5-6"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

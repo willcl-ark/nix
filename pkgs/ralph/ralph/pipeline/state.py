@@ -115,6 +115,11 @@ def _run_stage(
     experiment_session=None,
     check_answer=None,
     refused_attempt=None,
+    original_prompt=None,
+    settings_override=None,
+    fallback_index=0,
+    rephrased=False,
+    retry_count=0,
     lock=None,
 ):
     debug = runtime.debug
@@ -123,21 +128,26 @@ def _run_stage(
     role = stage_registry.stage_role(name)
     if role not in POOLED_STAGES:
         debug["pipeline_stage"] = name
-    settings = prompt_config.profile.stages[
+    base_settings = prompt_config.profile.stages[
         {
             "tests_followup": "tests",
             "backport_assessment": "verifier",
             "concept_verifier": "verifier",
         }.get(name, name)
     ]
+    settings = settings_override if settings_override is not None else base_settings
     stage_model = settings.model
     record = {"model": stage_model, "status": "running", "turns": [], "tools": []}
     if refused_attempt is not None:
         record["refused_attempt"] = refused_attempt
-        record["refusal_retries"] = 1
-        record["prompt_rephrased"] = True
-        record["rephrase_model"] = agy.REPHRASE_MODEL
-        record["prompt"] = prompt
+        record["refusal_retries"] = retry_count or 1
+        if rephrased:
+            record["prompt_rephrased"] = True
+            record["rephrase_model"] = agy.REPHRASE_MODEL
+            record["prompt"] = prompt
+        if settings_override is not None:
+            record["refusal_fallback"] = True
+            record["refusal_fallback_backend"] = settings.backend
     if lock is not None:
         with lock:
             stages[name] = record
@@ -232,7 +242,7 @@ def _run_stage(
                 stage=name,
                 model=stage_model,
                 outcome="completed",
-                refusal_retries=1,
+                refusal_retries=retry_count or 1,
             )
         return answer
     except dispatch.BackendUnavailable as exc:
@@ -258,10 +268,11 @@ def _run_stage(
                 stage=name,
                 model=stage_model,
                 outcome="failed",
-                refusal_retries=1,
+                refusal_retries=retry_count or 1,
                 failure_kind=kind,
             )
         agy_executable = getattr(runtime, "agy_executable", None)
+        rephrase_failed = False
         if (
             refused_attempt is None
             and settings.backend != "agy"
@@ -274,7 +285,7 @@ def _run_stage(
                 stage=name,
                 model=agy.REPHRASE_MODEL,
                 failure_kind=kind,
-                refusal_retries=1,
+                refusal_retries=retry_count + 1,
             )
             rephrased_prompt = None
             try:
@@ -293,6 +304,7 @@ def _run_stage(
                 raise
             except Exception as rephrase_exc:
                 record["rephrase_error"] = str(rephrase_exc)
+                rephrase_failed = True
             if rephrased_prompt:
                 if lock is not None:
                     with lock:
@@ -311,6 +323,69 @@ def _run_stage(
                     experiment_session=experiment_session,
                     check_answer=check_answer,
                     refused_attempt=record,
+                    original_prompt=original_prompt or prompt,
+                    settings_override=settings_override,
+                    fallback_index=fallback_index,
+                    rephrased=True,
+                    retry_count=retry_count + 1,
+                    lock=lock,
+                )
+        if kind and base_settings.refusal_fallbacks:
+            next_fallback = None
+            next_index = fallback_index
+            for idx in range(fallback_index, len(base_settings.refusal_fallbacks)):
+                candidate_fb = base_settings.refusal_fallbacks[idx]
+                if candidate_fb["backend"] == "agy" and (
+                    not agy_executable or rephrase_failed
+                ):
+                    continue
+                if (candidate_fb["model"], candidate_fb["backend"]) == (
+                    stage_model,
+                    settings.backend,
+                ):
+                    continue
+                next_fallback = candidate_fb
+                next_index = idx + 1
+                break
+            if next_fallback is not None:
+                progress.emit(
+                    "refusal_fallback",
+                    context=getattr(runtime, "log_context", None),
+                    stage=name,
+                    model=next_fallback["model"],
+                    backend=next_fallback["backend"],
+                    failure_kind=kind,
+                    refusal_retries=retry_count + 1,
+                )
+                if lock is not None:
+                    with lock:
+                        debug["refusal_retries"] = debug.get("refusal_retries", 0) + 1
+                else:
+                    debug["refusal_retries"] = debug.get("refusal_retries", 0) + 1
+                fallback_settings = replace(
+                    base_settings,
+                    model=next_fallback["model"],
+                    backend=next_fallback["backend"],
+                    reasoning_effort=next_fallback["reasoning_effort"],
+                    max_output_tokens=next_fallback["max_output_tokens"],
+                )
+                return _run_stage(
+                    runtime,
+                    prompt_config,
+                    plan,
+                    name,
+                    input_text,
+                    original_prompt or prompt,
+                    schema,
+                    tools=tools,
+                    experiment_session=experiment_session,
+                    check_answer=check_answer,
+                    refused_attempt=record,
+                    original_prompt=original_prompt or prompt,
+                    settings_override=fallback_settings,
+                    fallback_index=next_index,
+                    rephrased=False,
+                    retry_count=retry_count + 1,
                     lock=lock,
                 )
         if record.get("raw_output"):

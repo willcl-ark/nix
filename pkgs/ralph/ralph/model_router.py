@@ -514,6 +514,44 @@ def resolve_stage_values(
         allowed_providers = combined.pop("allowed_providers", None)
         allowed_backends = combined.pop("allowed_backends", None)
         distinct_from = combined.pop("distinct_from", None)
+        raw_fallback = combined.pop("refusal_fallback", None)
+        raw_fallbacks = combined.pop("refusal_fallbacks", None)
+        if raw_fallback is not None and raw_fallbacks is not None:
+            raise ValueError(
+                f"Stage '{stage}': specify at most one of refusal_fallback or refusal_fallbacks"
+            )
+        explicit_fallbacks = []
+        if raw_fallback is not None:
+            if not isinstance(raw_fallback, dict):
+                raise ValueError(
+                    f"Stage '{stage}': refusal_fallback must be a table"
+                )
+            explicit_fallbacks = [raw_fallback]
+        elif raw_fallbacks is not None:
+            if not isinstance(raw_fallbacks, list) or not all(
+                isinstance(item, dict) for item in raw_fallbacks
+            ):
+                raise ValueError(
+                    f"Stage '{stage}': refusal_fallbacks must be a list of tables"
+                )
+            explicit_fallbacks = list(raw_fallbacks)
+        spec = STAGE_SPECS[stage_role(stage)]
+        for fb in explicit_fallbacks:
+            unknown_fb = set(fb) - {
+                "model",
+                "backend",
+                "reasoning_effort",
+                "max_output_tokens",
+            }
+            if unknown_fb:
+                raise ValueError(
+                    f"Stage '{stage}': unknown refusal_fallback keys: "
+                    f"{', '.join(sorted(unknown_fb))}"
+                )
+            if fb.get("backend", "http") == "agy" and not spec.agy_compatible:
+                raise ValueError(
+                    f"Stage '{stage}': agy refusal_fallback is not supported on HTTP-only stage"
+                )
 
         if tier_name is None:
             if (
@@ -538,6 +576,22 @@ def resolve_stage_values(
             backend = combined.get("backend", "http")
             provider = dispatch.provider_for_target(combined.get("model", ""), backend)
             assigned_provider[stage] = provider
+            resolved_fallbacks = [
+                {
+                    "model": fb["model"],
+                    "backend": fb.get("backend", "http"),
+                    "reasoning_effort": fb.get(
+                        "reasoning_effort", combined.get("reasoning_effort", "high")
+                    ),
+                    "max_output_tokens": fb.get(
+                        "max_output_tokens", combined.get("max_output_tokens", 16000)
+                    ),
+                }
+                for fb in explicit_fallbacks
+                if agy_available or fb.get("backend", "http") != "agy"
+            ]
+            if resolved_fallbacks:
+                combined["refusal_fallbacks"] = tuple(resolved_fallbacks)
             resolved[stage] = combined
             decisions[stage] = {
                 "mode": "pinned",
@@ -555,7 +609,6 @@ def resolve_stage_values(
             raise ValueError(
                 f"Stage '{stage}' cannot specify both 'tier' and 'model'"
             )
-        spec = STAGE_SPECS[stage_role(stage)]
         entries = _eligible_entries(
             tiers_config,
             tier_name,
@@ -592,6 +645,61 @@ def resolve_stage_values(
         stage_settings["backend"] = chosen.backend
         stage_settings.setdefault("reasoning_effort", chosen.reasoning_effort)
         stage_settings.setdefault("max_output_tokens", chosen.max_output_tokens)
+
+        seen_targets = {(chosen.model, chosen.backend)}
+        resolved_fallbacks = []
+        if provider_pin is None:
+            alt_entries = [
+                entry
+                for entry in entries
+                if entry.provider != chosen.provider
+                and entry.provider not in excluded
+                and (agy_available or entry.backend != "agy")
+            ]
+            alt_entries.sort(
+                key=lambda entry: (
+                    -weights.get(entry.provider, 0.0),
+                    used.get(entry.provider, 100.0),
+                )
+            )
+            for entry in alt_entries:
+                key = (entry.model, entry.backend)
+                if key not in seen_targets:
+                    seen_targets.add(key)
+                    resolved_fallbacks.append(
+                        {
+                            "model": entry.model,
+                            "backend": entry.backend,
+                            "reasoning_effort": combined.get(
+                                "reasoning_effort", entry.reasoning_effort
+                            ),
+                            "max_output_tokens": combined.get(
+                                "max_output_tokens", entry.max_output_tokens
+                            ),
+                        }
+                    )
+        for fb in explicit_fallbacks:
+            fb_backend = fb.get("backend", "http")
+            if not agy_available and fb_backend == "agy":
+                continue
+            key = (fb["model"], fb_backend)
+            if key not in seen_targets:
+                seen_targets.add(key)
+                resolved_fallbacks.append(
+                    {
+                        "model": fb["model"],
+                        "backend": fb_backend,
+                        "reasoning_effort": fb.get(
+                            "reasoning_effort", stage_settings["reasoning_effort"]
+                        ),
+                        "max_output_tokens": fb.get(
+                            "max_output_tokens", stage_settings["max_output_tokens"]
+                        ),
+                    }
+                )
+        if resolved_fallbacks:
+            stage_settings["refusal_fallbacks"] = tuple(resolved_fallbacks)
+
         resolved[stage] = stage_settings
         decisions[stage] = {
             "mode": "tiered",
@@ -600,6 +708,11 @@ def resolve_stage_values(
             "backend": chosen.backend,
             "model": chosen.model,
             "reasoning_effort": stage_settings["reasoning_effort"],
+            **(
+                {"refusal_fallbacks": [fb["model"] for fb in resolved_fallbacks]}
+                if resolved_fallbacks
+                else {}
+            ),
         }
 
     report = {
