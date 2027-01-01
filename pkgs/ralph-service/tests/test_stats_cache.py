@@ -10,7 +10,16 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ralph.usage import Ledger
-from ralph_service import evidence, followup_runner, jobs, stats, stats_cache, status
+from ralph_service import (
+    evidence,
+    followup_runner,
+    jobs,
+    stats,
+    stats_cache,
+    stats_review,
+    stats_usage,
+    status,
+)
 
 
 class StatsCacheTests(unittest.TestCase):
@@ -157,12 +166,12 @@ class StatsCacheTests(unittest.TestCase):
             # No-change cycles never parse historical result payloads or requests.
             with (
                 patch.object(
-                    stats,
+                    stats_review,
                     "_review_summary",
                     side_effect=AssertionError("historical read"),
                 ),
                 patch.object(
-                    stats,
+                    stats_usage,
                     "_ledger_record",
                     side_effect=AssertionError("historical read"),
                 ),
@@ -174,7 +183,7 @@ class StatsCacheTests(unittest.TestCase):
             other = ledger.start("judge", "test-model", "pr:core:43:99:1")
             ledger.fail(other, http_status=429)
             with patch.object(
-                stats, "_ledger_record", wraps=stats._ledger_record
+                stats_usage, "_ledger_record", wraps=stats_usage._ledger_record
             ) as recount:
                 lifetime = collect()["usage"]["lifetime"]
             self.assertEqual(
